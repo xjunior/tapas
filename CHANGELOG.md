@@ -2,6 +2,13 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1](https://github.com/xjunior/tapas/compare/v1.0.0...v1.0.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* roll back the target's transaction on Ctrl+C and on failure ([#20](https://github.com/xjunior/tapas/issues/20)) ([2ed37a2](https://github.com/xjunior/tapas/commit/2ed37a2698c4032f199eb0bfcacb5083d0f8dedf))
+
 ## [1.0.0](https://github.com/xjunior/tapas/compare/v0.3.0...v1.0.0) (2026-11-28)
 
 
