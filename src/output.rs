@@ -6,7 +6,7 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use mysql_async::prelude::Queryable;
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
+use crate::interrupt::Interrupt;
 use crate::postgres;
 use crate::sql::{self, Dialect};
 
@@ -75,13 +76,14 @@ pub enum Sink {
 
 impl Sink {
     /// Opens `output` for the INSERTs into `tables`, written in `dialect`. With `debug`, a
-    /// statement the target refuses shows in full in the error. Returns the sink and the sender
-    /// to send statements through.
+    /// statement the target refuses shows in full in the error. A target database stops and rolls
+    /// back when `interrupt` fires. Returns the sink and the sender to send statements through.
     pub async fn open(
         output: &Output,
         dialect: Dialect,
         tables: &[&str],
         debug: bool,
+        interrupt: Interrupt,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         Ok(match (output, dialect) {
             (Output::File(path), Dialect::MySql | Dialect::Postgres) => {
@@ -89,11 +91,12 @@ impl Sink {
                 (Sink::File(file), sender)
             }
             (Output::Database(url), Dialect::MySql) => {
-                let (target, sender) = MySqlTarget::connect(url, debug).await?;
+                let (target, sender) = MySqlTarget::connect(url, debug, interrupt).await?;
                 (Sink::MySql(target), sender)
             }
             (Output::Database(url), Dialect::Postgres) => {
-                let (target, sender) = PostgresTarget::connect(url, tables, debug).await?;
+                let (target, sender) =
+                    PostgresTarget::connect(url, tables, debug, interrupt).await?;
                 (Sink::Postgres(target), sender)
             }
         })
@@ -227,8 +230,8 @@ fn write_statements<W: io::Write>(
 }
 
 /// Runs INSERT statements against a MySQL target database over one connection, inside one
-/// transaction. `finish` commits it only once the whole sample worked, so a failed run leaves
-/// the target as it was.
+/// transaction. `finish` commits it only once the whole sample worked. Any failure, or Ctrl+C,
+/// rolls it back and closes the connection, so the target stays as it was.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct MySqlTarget {
     task: TaskHandle<Result<Conn>>,
@@ -236,9 +239,14 @@ pub struct MySqlTarget {
 
 impl MySqlTarget {
     /// Connects to the database at `url`, starts a transaction, and starts the task that runs
-    /// the statements. With `debug`, a refused statement shows in full in the error. Returns the
+    /// the statements. With `debug`, a refused statement shows in full in the error. When
+    /// `interrupt` fires, it finishes the statement it runs, rolls back and stops. Returns the
     /// target and the sender to send statements through.
-    pub async fn connect(url: &str, debug: bool) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
+    pub async fn connect(
+        url: &str,
+        debug: bool,
+        mut interrupt: Interrupt,
+    ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         let connection_options = Opts::from_url(url).context("parsing the target URL")?;
         let mut connection = Conn::new(connection_options)
             .await
@@ -258,12 +266,22 @@ impl MySqlTarget {
 
         let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(256);
         let task = tokio::spawn(async move {
-            while let Some(statement) = receiver.recv().await {
+            loop {
+                let statement = tokio::select! {
+                    biased;
+                    () = interrupt.first() => {
+                        return Err(abandon_mysql(connection, anyhow!("interrupted")).await);
+                    }
+                    statement = receiver.recv() => statement,
+                };
+                let Some(statement) = statement else {
+                    return Ok(connection);
+                };
                 if let Err(error) = connection.query_drop(statement.as_slice()).await {
-                    return Err(mysql_refusal(&mut connection, &statement, error, debug).await);
+                    let refusal = mysql_refusal(&mut connection, &statement, error, debug).await;
+                    return Err(abandon_mysql(connection, refusal).await);
                 }
             }
-            Ok(connection)
         });
         Ok((Self { task }, sender))
     }
@@ -308,11 +326,13 @@ pub struct PostgresTarget {
 impl PostgresTarget {
     /// Connects to the database at `url`, starts a transaction, and starts the task that runs
     /// the INSERTs into `tables`. With `debug`, a refused statement shows in full in the error.
-    /// Returns the target and the sender to send statements through.
+    /// When `interrupt` fires, it finishes the statement it runs, rolls back and stops. Returns
+    /// the target and the sender to send statements through.
     pub async fn connect(
         url: &str,
         tables: &[&str],
         debug: bool,
+        mut interrupt: Interrupt,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         let config = postgres::config(url).context("parsing the target URL")?;
         let client = postgres::connect(&config)
@@ -333,9 +353,25 @@ impl PostgresTarget {
 
         let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(256);
         let task = tokio::spawn(async move {
-            while let Some(statement) = receiver.recv().await {
+            loop {
+                let statement = tokio::select! {
+                    biased;
+                    () = interrupt.first() => {
+                        return Err(abandon_postgres(&client, anyhow!("interrupted")).await);
+                    }
+                    statement = receiver.recv() => statement,
+                };
+                let Some(statement) = statement else {
+                    return Ok(client);
+                };
                 // Postgres sends text, so its values, and the statements made of them, are UTF-8.
-                let statement = str::from_utf8(&statement).context("a statement isn't UTF-8")?;
+                let statement = match str::from_utf8(&statement) {
+                    Ok(statement) => statement,
+                    Err(error) => {
+                        let error = anyhow::Error::new(error).context("a statement isn't UTF-8");
+                        return Err(abandon_postgres(&client, error).await);
+                    }
+                };
                 // A refused statement aborts the transaction. With debug, a savepoint before it
                 // lets its rows run again one at a time.
                 let ran = if debug {
@@ -346,10 +382,10 @@ impl PostgresTarget {
                     client.batch_execute(statement).await
                 };
                 if let Err(error) = ran {
-                    return Err(postgres_refusal(&client, statement, error, debug).await);
+                    let refusal = postgres_refusal(&client, statement, error, debug).await;
+                    return Err(abandon_postgres(&client, refusal).await);
                 }
             }
-            Ok(client)
         });
         Ok((Self { task, footer }, sender))
     }
@@ -383,6 +419,21 @@ impl PostgresTarget {
         }
         Ok(())
     }
+}
+
+/// Rolls back and closes `connection`, so a failed or interrupted run leaves no transaction
+/// open on the target, and returns `error`.
+async fn abandon_mysql(mut connection: Conn, error: anyhow::Error) -> anyhow::Error {
+    connection.query_drop("ROLLBACK").await.ok();
+    connection.disconnect().await.ok();
+    error
+}
+
+/// Rolls back `client`'s transaction, like `abandon_mysql`, and returns `error`. The connection
+/// closes when the client drops.
+async fn abandon_postgres(client: &Client, error: anyhow::Error) -> anyhow::Error {
+    client.batch_execute("ROLLBACK").await.ok();
+    error
 }
 
 /// The savepoint a Postgres target sets before each statement with `debug`.

@@ -46,7 +46,7 @@ struct Args {
     /// Database to write the sample straight into, of the same kind as the source, as
     /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
     /// Its tables must exist. Everything goes in one transaction, committed only if the whole
-    /// sample worked.
+    /// sample worked; a failure or Ctrl+C rolls it back.
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     target: Option<String>,
 
