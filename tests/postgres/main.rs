@@ -3,9 +3,11 @@
 //! Without it the tests skip themselves, unless CI is set, where a missing URL is a failure.
 
 use std::collections::BTreeMap;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::{env, fs, process};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
@@ -655,4 +657,90 @@ INSERT INTO orders VALUES (1, 1, 3), (2, 2, 1), (3, 2, 2);
 
     drop_databases(&admin, databases).await?;
     Ok(())
+}
+
+/// Polls `query` until it returns a number that `done` accepts. Fails after ten seconds.
+async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) -> Result<()> {
+    for _ in 0..200 {
+        if done(scalar(client, query).await?.parse()?) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("`{query}` never gave the number the test waits for")
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_interrupt_source", "tapas_pg_interrupt_target"];
+    let admin = create_databases(&base, databases).await?;
+
+    // Another session holds an uncommitted country 3, so tapas's INSERT waits for it.
+    let blocker = connect(&format!("{base}/{}", databases[1])).await?;
+    blocker
+        .batch_execute("BEGIN; INSERT INTO countries VALUES (3, 'XX')")
+        .await?;
+
+    let config = env::temp_dir().join(format!("tapas-pg-interrupt-{}.yml", process::id()));
+    fs::write(&config, "samplers:\n  - table: countries\n    limit: all\n")?;
+    // nextest sets the variable to wherever it unpacked the binary.
+    let binary =
+        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
+    let tapas = Command::new(binary)
+        .arg(&config)
+        .args(["--source", &format!("{base}/{}", databases[0])])
+        .args(["--target", &format!("{base}/{}", databases[1])])
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    wait_for(
+        &admin,
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+        |waiting| waiting > 0,
+    )
+    .await?;
+    let signalled = Command::new("kill")
+        .args(["-INT", &tapas.id().to_string()])
+        .status()?;
+    assert!(signalled.success(), "kill sends the signal");
+    // Let tapas see the signal, then free the statement it is stuck on.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    blocker.batch_execute("ROLLBACK").await?;
+    drop(blocker);
+
+    let output = tokio::task::spawn_blocking(move || tapas.wait_with_output()).await??;
+    fs::remove_file(&config)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "tapas exits with an error instead of dying to the signal: {stderr}"
+    );
+    assert!(
+        stderr.contains("interrupted"),
+        "says why it stopped: {stderr}"
+    );
+
+    let target = connect(&format!("{base}/{}", databases[1])).await?;
+    assert_eq!(
+        scalar(&target, "SELECT count(*) FROM countries").await?,
+        "0"
+    );
+    drop(target);
+    wait_for(
+        &admin,
+        &format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = '{}'",
+            databases[1]
+        ),
+        |open| open == 0,
+    )
+    .await
+    .context("tapas left its connection to the target open")?;
+
+    drop_databases(&admin, databases).await
 }

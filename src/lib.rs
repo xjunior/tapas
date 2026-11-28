@@ -4,6 +4,7 @@
 pub mod config;
 pub mod extract;
 pub mod fake;
+pub mod interrupt;
 pub mod output;
 pub mod plan;
 pub mod postgres;

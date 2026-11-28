@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use mysql_async::Opts;
 
 use crate::extract::{self, Options};
+use crate::interrupt::CtrlC;
 use crate::output::{Outcome, Output, Sink};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
@@ -15,6 +16,9 @@ use crate::sql::Dialect;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
 /// database. Returns the number of rows written per table.
+///
+/// Ctrl+C stops the run with an error. A target database rolls back and closes its connection
+/// first, once the statement it runs ends. A second Ctrl+C stops waiting for that.
 ///
 /// # Panics
 ///
@@ -52,14 +56,27 @@ pub async fn run(
         }
     };
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
-    let (sink, sender) = Sink::open(output, dialect, &tables, options.debug).await?;
-    let extracted = extract::extract(plan, source.clone(), options, sanitizer, sender).await;
+    let ctrl_c = CtrlC::listen();
+    let mut interrupt = ctrl_c.interrupt();
+    let (sink, sender) =
+        Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await?;
+    let extracted = tokio::select! {
+        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender) => extracted,
+        () = interrupt.first() => Err(anyhow!("interrupted")),
+    };
     let outcome = if extracted.is_ok() {
         Outcome::Keep
     } else {
         Outcome::Discard
     };
-    let written = sink.finish(outcome).await;
+    let written = tokio::select! {
+        written = sink.finish(outcome) => written,
+        () = interrupt.second() => {
+            Err(anyhow!(
+                "interrupted again, so the target rolls back once it notices the closed connection"
+            ))
+        }
+    };
     source.disconnect().await;
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error

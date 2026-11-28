@@ -46,6 +46,9 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 - Its tables must already exist. tapas only inserts; it never creates, empties or drops anything.
 - Everything goes in one transaction, committed only once the whole sample worked. A failed run leaves the target as
   it was.
+- Ctrl+C rolls the transaction back and closes the connection, then exits with an error. tapas first lets the
+  statement it is running finish, which can take a while if that statement waits on a lock. A second Ctrl+C stops
+  waiting and exits; the target then rolls back once it notices the closed connection.
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 
@@ -58,6 +61,39 @@ GRANT SET ON PARAMETER session_replication_role TO tapas_writer;
 
 Before committing, tapas moves the sequence of each `serial` and identity column to the column's highest value, so
 rows the application inserts next don't clash with copied ones. MySQL's `AUTO_INCREMENT` does this by itself.
+
+### Stuck transactions
+
+A killed tapas (`kill -9`, a lost terminal or SSH session) can leave its transaction open on a server that hasn't
+noticed the connection is gone yet. Its row locks then block the next run with `Lock wait timeout exceeded` (MySQL) or
+a hang (Postgres). Find it on the target, or on the source, where a long-running read can block migrations.
+
+MySQL:
+
+```sql
+-- Open transactions, oldest first. The thread id is the one KILL takes.
+SELECT trx_mysql_thread_id, trx_started, trx_state, trx_rows_locked, trx_query
+FROM information_schema.innodb_trx ORDER BY trx_started;
+-- Who waits for whom.
+SELECT waiting_pid, waiting_query, blocking_pid, blocking_query FROM sys.innodb_lock_waits;
+-- Everything one user has open, including idle sessions.
+SELECT id, db, command, time, state FROM information_schema.processlist WHERE user = 'tapas_user';
+KILL 1234;
+```
+
+Postgres:
+
+```sql
+-- Open transactions, oldest first, including "idle in transaction" ones.
+SELECT pid, usename, state, xact_start, wait_event_type, left(query, 80) AS query
+FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start;
+-- Who waits for whom.
+SELECT pid, pg_blocking_pids(pid) AS blocked_by FROM pg_stat_activity
+WHERE cardinality(pg_blocking_pids(pid)) > 0;
+SELECT pg_terminate_backend(1234);
+```
+
+Killing a session rolls its transaction back. Only kill sessions you recognize.
 
 ## Connection URLs
 

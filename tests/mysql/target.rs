@@ -1,10 +1,15 @@
 //! Writes a sample straight into a target database.
 
-use anyhow::Result;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use std::{env, fs, process};
+
+use anyhow::{Context, Result, bail};
+use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, scalar, url};
+use super::support::{connect, recreate, scalar, url};
 
 const SCHEMA: &str = r#"
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100));
@@ -207,6 +212,111 @@ async fn debug_shows_the_row_the_target_refused() -> Result<()> {
 
     connection
         .query_drop("DROP DATABASE tapas_row_source; DROP DATABASE tapas_row_target")
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+/// Polls `query` until it returns a number that `done` accepts, and returns it. Fails after ten
+/// seconds.
+async fn wait_for(connection: &mut Conn, query: &str, done: impl Fn(u64) -> bool) -> Result<u64> {
+    for _ in 0..200 {
+        let value = scalar(connection, query).await?;
+        if done(value) {
+            return Ok(value);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("`{query}` never gave the number the test waits for")
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+
+    let mut connection = connect(&base).await?;
+    for database in ["tapas_interrupt_source", "tapas_interrupt_target"] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name VARCHAR(100))"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop("INSERT INTO tapas_interrupt_source.users VALUES (1, 'ana'), (2, 'bo')")
+        .await?;
+
+    // Another session holds an uncommitted user 2, so tapas's INSERT waits for it.
+    let mut blocker = connect(&base).await?;
+    blocker
+        .query_drop(
+            "START TRANSACTION; INSERT INTO tapas_interrupt_target.users VALUES (2, 'held')",
+        )
+        .await?;
+
+    let config = env::temp_dir().join(format!("tapas-interrupt-{}.yml", process::id()));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n")?;
+    // nextest sets the variable to wherever it unpacked the binary.
+    let binary =
+        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
+    let tapas = Command::new(binary)
+        .arg(&config)
+        .args(["--source", &format!("{base}/tapas_interrupt_source")])
+        .args(["--target", &format!("{base}/tapas_interrupt_target")])
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    wait_for(
+        &mut connection,
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits",
+        |waiting| waiting > 0,
+    )
+    .await?;
+    let signalled = Command::new("kill")
+        .args(["-INT", &tapas.id().to_string()])
+        .status()?;
+    assert!(signalled.success(), "kill sends the signal");
+    // Let tapas see the signal, then free the statement it is stuck on.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    blocker.query_drop("ROLLBACK").await?;
+
+    let output = tokio::task::spawn_blocking(move || tapas.wait_with_output()).await??;
+    fs::remove_file(&config)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "tapas exits with an error instead of dying to the signal: {stderr}"
+    );
+    assert!(
+        stderr.contains("interrupted"),
+        "says why it stopped: {stderr}"
+    );
+
+    assert_eq!(
+        scalar(
+            &mut connection,
+            "SELECT COUNT(*) FROM tapas_interrupt_target.users"
+        )
+        .await?,
+        0,
+        "nothing was kept"
+    );
+    wait_for(
+        &mut connection,
+        "SELECT COUNT(*) FROM information_schema.processlist WHERE db = 'tapas_interrupt_target'",
+        |open| open == 0,
+    )
+    .await
+    .context("tapas left its connection to the target open")?;
+
+    blocker.disconnect().await?;
+    connection
+        .query_drop("DROP DATABASE tapas_interrupt_source; DROP DATABASE tapas_interrupt_target")
         .await?;
     connection.disconnect().await?;
     Ok(())
