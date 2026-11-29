@@ -10,6 +10,8 @@ pub struct Model {
     pub tables: Vec<TableInfo>,
     /// By index into `Plan::samplers`.
     pub samplers: Vec<SamplerInfo>,
+    /// Each group of tables that depend on each other, by name.
+    pub cycles: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -19,8 +21,8 @@ pub struct TableInfo {
     pub samplers: Vec<usize>,
     pub parents: Vec<String>,
     pub children: Vec<String>,
-    /// It depends on itself, directly or through other tables.
-    pub in_cycle: bool,
+    /// The index into `Model::cycles` of the group this table depends on itself through.
+    pub cycle: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,11 +64,15 @@ impl Model {
                     samplers: table.samplers.clone(),
                     parents: table.parents.iter().cloned().collect(),
                     children: table.children.iter().cloned().collect(),
-                    in_cycle: table.cycle.is_some(),
+                    cycle: table.cycle,
                 }
             })
             .collect();
-        Self { tables, samplers }
+        Self {
+            tables,
+            samplers,
+            cycles: plan.cycles.clone(),
+        }
     }
 
     /// Returns the indexes of the samplers that take rows, which is what progress counts.
@@ -117,6 +123,36 @@ samplers:
             sampler.origin
         );
         assert_eq!(model.extracting().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn knows_which_tables_share_a_cycle() -> anyhow::Result<()> {
+        let config: Config = "
+samplers:
+  - table: users
+    limit: all
+  - table: employees
+    limit: all
+    where: id = 40
+    deps:
+      manager_id: employees.id
+"
+        .parse()?;
+        let plan = Plan::try_new(config, None)?;
+
+        let model = Model::from_plan(&plan);
+
+        assert_eq!(model.cycles, [["employees"]]);
+        let cycle_of = |name: &str| {
+            model
+                .tables
+                .iter()
+                .find(|table| table.name == name)
+                .map(|table| table.cycle)
+        };
+        assert_eq!(cycle_of("employees"), Some(Some(0)));
+        assert_eq!(cycle_of("users"), Some(None));
         Ok(())
     }
 }

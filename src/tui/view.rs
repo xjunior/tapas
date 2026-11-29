@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
 use crate::board::{SamplerProgress, State, Summary};
+use crate::plan::summarize_cycles;
 
 /// Below this many columns the sidebar replaces the list instead of sitting beside it.
 const WIDE: u16 = 80;
@@ -104,7 +105,7 @@ impl Status {
         } else if summary.done == summary.samplers {
             Self::Done
         } else if summary.running > 0 || summary.done > 0 {
-            if table.in_cycle {
+            if table.cycle.is_some() {
                 Self::Cycling
             } else {
                 Self::Running
@@ -147,6 +148,11 @@ fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
         }
     }
     let fraction = total.fraction.unwrap_or(1.0);
+    let mut tables_line =
+        format!("        tables: {done} done · {running} running · {waiting} waiting");
+    if let Some(cycles) = summarize_cycles(&report.model.cycles) {
+        tables_line.push_str(&format!(" · {cycles}"));
+    }
     let lines = vec![
         Line::from(format!(
             " Total  {} {:>3}%   {}/{} samplers   {} rows",
@@ -156,9 +162,7 @@ fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
             total.samplers,
             thousands(total.written),
         )),
-        Line::from(format!(
-            "        tables: {done} done · {running} running · {waiting} waiting"
-        )),
+        Line::from(tables_line),
     ];
     let block = Block::new()
         .borders(Borders::ALL)
@@ -181,9 +185,13 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, show
             (_, Some(fraction)) => format!("{:>3}%", percent(fraction)),
             (_, None) => "—".to_string(),
         };
+        let name = match table.cycle {
+            Some(cycle) => format!("{} {} (cycle {})", status.glyph(), table.name, cycle + 1),
+            None => format!("{} {}", status.glyph(), table.name),
+        };
         rows.push(
             Row::new([
-                Cell::from(format!("{} {}", status.glyph(), table.name)),
+                Cell::from(name),
                 Cell::from(bar(fraction, TABLE_BAR)),
                 Cell::from(measure),
                 Cell::from(thousands(summary.written)),
@@ -242,8 +250,15 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, report: &Report, table: &TableInf
         )),
         Line::from(format!("parents: {}", relatives(report, &table.parents))),
         Line::from(format!("children: {}", names_or_none(&table.children))),
-        Line::from(""),
     ];
+    if let Some(cycle) = table.cycle {
+        lines.push(Line::from(format!(
+            "cycle {}: {}",
+            cycle + 1,
+            relatives(report, &report.model.cycles[cycle])
+        )));
+    }
+    lines.push(Line::from(""));
     for &index in &table.samplers {
         let progress = &report.progress[index];
         let info = &report.model.samplers[index];
@@ -254,7 +269,7 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, report: &Report, table: &TableInf
         };
         let glyph = match progress.state {
             State::Done => '✓',
-            State::Running if table.in_cycle => '↻',
+            State::Running if table.cycle.is_some() => '↻',
             State::Running => '▶',
             State::Waiting => '·',
         };
@@ -406,7 +421,7 @@ mod tests {
             samplers: samplers.to_vec(),
             parents: parents.iter().map(|name| (*name).to_string()).collect(),
             children: children.iter().map(|name| (*name).to_string()).collect(),
-            in_cycle: false,
+            cycle: None,
         }
     }
 
@@ -431,6 +446,7 @@ mod tests {
                 info("orders sampler #2", &["users"]),
                 info("invoices sampler", &["orders"]),
             ],
+            cycles: Vec::new(),
         };
         let progress = vec![
             sampler(State::Done, 1, 1, 1_000_000),
@@ -448,10 +464,35 @@ mod tests {
 
     fn screen_of(app: &mut App, width: u16, height: u16, finished: bool) -> String {
         let (model, progress) = run();
+        draw_text(app, width, height, finished, &model, &progress)
+    }
+
+    /// Like `run`, but orders and invoices follow each other in one cycle.
+    fn run_with_cycle() -> (Model, Vec<SamplerProgress>) {
+        let (mut model, progress) = run();
+        model.tables[1].cycle = Some(0);
+        model.tables[2].cycle = Some(0);
+        model.cycles = vec![vec!["orders".to_string(), "invoices".to_string()]];
+        (model, progress)
+    }
+
+    fn screen_with_cycle(app: &mut App, width: u16, height: u16) -> String {
+        let (model, progress) = run_with_cycle();
+        draw_text(app, width, height, false, &model, &progress)
+    }
+
+    fn draw_text(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        finished: bool,
+        model: &Model,
+        progress: &[SamplerProgress],
+    ) -> String {
         let report = Report {
             title: "shop.yml",
-            model: &model,
-            progress: &progress,
+            model,
+            progress,
             elapsed: Duration::from_secs(161),
             finished,
         };
@@ -505,6 +546,40 @@ mod tests {
         assert!(text.contains("1/4 samplers"), "{text}");
         assert!(text.contains("1,234,567 rows"), "{text}");
         assert!(text.contains("1 done · 1 running · 1 waiting"), "{text}");
+    }
+
+    #[test]
+    fn the_header_counts_the_cycles_and_the_tables_in_them() {
+        let text = screen_with_cycle(&mut App::default(), 100, 24);
+        assert!(text.contains("cycles: 1 (2 tables)"), "{text}");
+
+        let plain = screen(&mut App::default(), 100, 24);
+        assert!(
+            !plain.contains("cycles"),
+            "no cycle, nothing to say: {plain}"
+        );
+    }
+
+    #[test]
+    fn a_table_in_a_cycle_says_which_one() {
+        let text = screen_with_cycle(&mut App::default(), 100, 24);
+        let line = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
+        };
+        assert!(line("orders").contains("cycle 1"), "{text}");
+        assert!(line("invoices").contains("cycle 1"), "{text}");
+        assert!(!line("users").contains("cycle"), "{text}");
+    }
+
+    #[test]
+    fn the_sidebar_lists_the_tables_of_the_cycle() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Enter, 3);
+        let text = screen_with_cycle(&mut app, 120, 30);
+        assert!(text.contains("cycle 1: orders ·  invoices ·"), "{text}");
     }
 
     #[test]
