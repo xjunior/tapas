@@ -8,26 +8,26 @@ other way round: it **starts from the rows you asked for and follows the referen
 
 ## deps and of: up and down the reference
 
-Everything tapas does hangs on two words in your YAML. A reference like `orders.user_id → users.id` has two sides, and
-you can walk it either way:
+Two words in your YAML decide which way tapas walks a reference like `orders.user_id → users.id`.
+
+```yaml
+- table: orders
+  limit: { since: created_at }
+  deps:
+    user_id: users.id        # up: every order brings the user who placed it
+
+- table: line_items
+  of:
+    order_id: orders.id      # down: only the items of those orders
+```
 
 ```
-   users          "I have orders. Bring me the users who placed them."  →  deps (up, to the parent)
-     ▲
-     │ orders.user_id
-   orders
-     │ line_items.order_id
-     ▼
-   line_items     "I have orders. Bring me their items."                →  of   (down, to the children)
+   users          ◄── deps ──  orders  ── of ──►  line_items
+   (parents)                                       (children)
 ```
 
-- **`deps` grows the table it points at.** Every order in the sample brings its user. Use it so no row points at
-  something that isn't there.
-- **`of` narrows the sampler it's on.** The line items *of* the orders in the sample, and no others. Use it to take
-  only the rows that belong to what you already have. It covers that one sampler; `deps` covers the whole table.
-
-Rule of thumb: **`deps` keeps the sample whole, `of` keeps it small.** Parents get `deps`, children get `of`. When to use each, and when not to, is in
-[`of` and `deps`](configuration.md#of-and-deps).
+Rule of thumb: **`deps` keeps the sample whole, `of` keeps it small.** Parents get `deps`, children get `of`. More
+examples, and the mistakes to avoid, are in [`of` and `deps`](configuration.md#which-one-do-i-use).
 
 ## One sample, in four steps
 

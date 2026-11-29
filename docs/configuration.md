@@ -115,33 +115,106 @@ A few things follow from that:
 
 ### Which one do I use?
 
-They differ in where you write them and what they cover.
+The rule: **`deps` brings the parents your rows point at. `of` takes the children that belong to your rows.** Both
+examples use `orders.user_id → users.id` and `line_items.order_id → orders.id`.
 
-| | `deps` | `of` |
-| --- | --- | --- |
-| Written on | The table that **points** (`orders`, with `user_id: users.id`). | The table that **receives** rows (`line_items`, with `order_id: orders.id`). |
-| Reads as | "Whatever my rows point at comes along." | "Take the rows that belong to rows already in the sample." |
-| Covers | The whole table: every row, however it got in. Followed up the chain. | Only the sampler it's on. |
-| Typical direction | Up, to parents. | Down, to children. |
-| Effect | Grows the sample just enough to keep references whole. | Keeps a table down to the rows that belong to the sample. |
+**`deps`: every order brings its user.**
 
-**Use `deps`** when a table you sample points at rows you must also have, and the schema has no foreign key for it.
-**Use `of`** when a table is only worth having for the rows of another: line items for orders, comments for posts.
+```yaml
+- table: orders
+  limit: { since: created_at }
+  deps:
+    user_id: users.id
+```
 
-**Avoid `deps`**
-- when a foreign key already says it. tapas follows foreign keys by default, so a `deps` entry for the same reference
-  adds nothing. Write each reference once.
-- to select rows. `deps` only adds the rows a table points at; it never takes the table's children.
-- to follow a [named sampler](#following-one-sampler). Use `of`.
+The plan reads `orders` within `--since`, then `users WHERE id IN (<orders.user_id>)`. Written once on `orders`, it
+holds for every order, however it got into the sample.
 
-**Avoid `of`**
-- to pull in parents. It works on one sampler only, so other ways into `orders` (another sampler, a foreign key)
-  bring no users. Write `deps` on `orders` once instead.
-- when you want every row of the child. Use `limit: all`.
-- to start a sample. With no `limit` and no `of`, a sampler takes no rows. Start from a table with a `limit`.
-- in a cycle with a row count. A sampler that runs in rounds can't cap its rows; see
-  [Limitations](limitations.md#configuration).
-- to mean "or". Several `of` entries must all match. For "either", write two samplers.
+**`of`: only the items of those orders.**
+
+```yaml
+- table: line_items
+  of:
+    order_id: orders.id
+```
+
+The plan reads `line_items WHERE order_id IN (<orders.id>)`. Nothing else from `line_items` comes along.
+
+**Together:** the [quick start](../README.md#quick-start) uses both. `orders` is the starting point and brings its
+users with `deps`. `line_items` hangs off orders with `of`.
+
+#### Don't, do
+
+**Using `of` to get parents.** When `orders` takes every row, `of` asks for no values at all:
+
+```yaml
+# Don't: becomes `users WHERE id IS NOT NULL`, the whole users table
+- table: orders
+  limit: all
+- table: users
+  of: { id: orders.user_id }
+
+# Do: becomes `users WHERE id IN (<orders.user_id>)`, only the users that orders point at
+- table: orders
+  limit: all
+  deps:
+    user_id: users.id
+```
+
+**Writing `deps` the schema already states.** If `orders.user_id` has a foreign key, tapas follows it on its own:
+
+```yaml
+# Don't: says nothing the foreign key doesn't
+- table: orders
+  limit: { since: created_at }
+  deps:
+    user_id: users.id
+
+# Do: leave it out. Keep `deps` for references the schema doesn't have.
+- table: orders
+  limit: { since: created_at }
+```
+
+**Expecting `deps` to take children.** `deps` only adds parents. To get the orders of 10 users, put `of` on the child:
+
+```yaml
+- table: users
+  limit: 10
+- table: orders
+  of: { user_id: users.id }     # the orders of those 10 users
+```
+
+**Starting a sample from `of` or `deps` alone.** A sampler with no `limit` and no `of` takes no rows:
+
+```yaml
+# Don't: reads nothing by itself
+- table: audit_logs
+  deps:
+    user_id: users.id
+
+# Do: give it a limit, or an `of`
+- table: audit_logs
+  limit: { since: created_at }
+```
+
+**Reading several `of` entries as "or".** A row must match all of them:
+
+```yaml
+# Don't: only rows that belong to a user AND an org
+- table: invoices
+  of:
+    user_id: users.id
+    org_id: orgs.id
+
+# Do: two samplers, each row from either
+- table: invoices
+  of: { user_id: users.id }
+- table: invoices
+  of: { org_id: orgs.id }
+```
+
+Two more limits: `deps` can't follow a [named sampler](#following-one-sampler) (use `of`), and a sampler that runs in
+rounds can't cap its rows. See [Limitations](limitations.md#configuration).
 
 ### Several columns
 
