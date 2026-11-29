@@ -1,8 +1,84 @@
 # How it works
 
-This page is for people changing tapas.
+Take 1,000 orders. Now ask: which users placed them? Which line items belong to them? Which country is each user in?
+That chain of questions is the whole problem tapas solves, and the answer to each one is a row you didn't know you needed
+until you had the one before it.
 
-## Pieces
+`LIMIT 1000` can't answer it. It cuts each table on its own, so orders point at users who got cut. tapas does it the
+other way round: it **starts from the rows you asked for and follows the references until nothing is left dangling.**
+
+## One sample, in three moves
+
+Here is the config from the [quick start](../README.md#quick-start), drawn as what tapas sees:
+
+```
+                     ┌──► users        "who placed them?"  (deps, plus every admin)
+   orders ───────────┤
+   (within --since)  └──► line_items   "their items"       (of)
+
+   countries           taken whole, so no user needs to ask for their country
+```
+
+An arrow points from the table read first to the table that needs its values. tapas does three things with it:
+
+1. **Plan.** It reads your YAML (and the source's foreign keys), turns every `deps` and `of` into an edge, and works
+   out an order. `--plan` stops here and prints the queries.
+2. **Extract.** It runs each table's query as soon as the tables it follows are done, and keeps only what the
+   children will need: the `id`s, not the rows. Orders go first, then `users` and `line_items` run side by side,
+   each asking for only the rows orders point at (`users.id IN (<the user_ids we saw>)`).
+3. **Write.** Rows stream out as `INSERT`s to a file or a target database.
+
+No step holds a table in memory: rows stream through and only the keys children need are remembered.
+
+## The topology
+
+```
+ tapas.yml ──┐
+ --since ────┼─►  config ─► plan ─► extract ──────────────────────► output
+ foreign keys┘                       │  ▲                          (own thread)
+                                     │  │ rows, as SQL literals       │
+                                     ▼  │                             ▼
+                              ┌─────────┴─────────┐           ┌─────────────┐
+                              │ source (read-only │           │ sample.sql  │
+                              │ connection pool)  │           │     or      │
+                              └───────────────────┘           │ target DB   │
+                                                              └─────────────┘
+```
+
+- **The plan is pure.** `config`, `plan` and `sql` do no I/O, so `--plan` is free and every query is testable as text.
+- **Extraction is parallel.** Independent tables, samplers and `--chunk-size` chunks run at once over the pool.
+- **Backpressure is built in.** The writer sits behind a bounded channel. A slow disk or target slows the queries down
+  instead of filling memory.
+- **Nothing is kept unless the run worked.** A failed or interrupted run leaves no half-sample behind: see
+  [The output](cli.md#the-output).
+
+## The three tricks worth knowing
+
+**Full tables need no values.** If a table is taken whole, its children don't need a list of ids to follow. They get
+`column IS NOT NULL` and tapas keeps nothing. (The exception: a full *child* points at only some of its parent's rows,
+so the parent is still asked for exactly those.)
+
+**Chunks, without double work.** A long list of ids becomes several `IN (...)` queries of `--chunk-size`. When two
+children point at the same parent rows, the second query leaves out values the first already asked for. Two children,
+one query.
+
+**Cycles run in rounds.** `employees.manager_id → employees.id` has no "first". tapas seeds the cycle, then repeats
+the queries that follow it, each time with only the values found since last round. When a round writes nothing new, the
+cycle is closed.
+
+## Safe by construction
+
+- **No row twice.** Each row is hashed (128-bit xxh3) and dropped if the table already has it.
+- **Fakes that still join.** A fake's seed is the original value, lowercased, mixed with the run's seed. The same email
+  becomes the same fake in every table, so what matched still matches.
+- **Sanitizing happens last.** Duplicates and kept values come from the original values, so a reference never breaks
+  because a column was masked.
+
+The rest of this page is the detail, for people changing tapas.
+
+## Under the hood
+
+### Pieces
 
 | Module | Role |
 | --- | --- |
@@ -19,7 +95,7 @@ This page is for people changing tapas.
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
-## From config to plan
+### From config to plan
 
 1. `--since` stays in the plan; the configured samplers aren't changed. A sampler whose `limit` has a `since` gets
    the condition when its queries are built, and doesn't count as taking every row when `--since` is a span. A
@@ -39,7 +115,7 @@ A table is **full** when one of its samplers takes every row. An `of` on a full 
 full child points at only some of its parent's rows, so `owners` is queried with `id IN (<cars.owner_id>)`, not `id IS NOT NULL`.
 The child's values are kept for that, at the cost of one entry per distinct value.
 
-## Running
+### Running
 
 - A sampler outside a cycle starts as soon as every table it follows is done. A table is done when all its samplers
   are, and a table with none is done from the start.
@@ -61,7 +137,7 @@ task is dropped, and so stops, when the extraction ends.
 
 Duplicates are found by hashing each row with 128-bit xxh3. Tables with a single sampler, outside any cycle, skip that.
 
-## Cycles
+### Cycles
 
 A cycle runs in two steps.
 
@@ -73,12 +149,12 @@ A cycle runs in two steps.
 Values are kept in the order they were found, so "new since the previous round" is a slice. Every table in a cycle
 drops duplicates, since rounds can find the same row twice.
 
-## Named samplers
+### Named samplers
 
 A named sampler keeps the values of its own rows, separately from its table. They're recorded before duplicates are
 dropped, so a row another sampler already wrote still counts as this sampler's.
 
-## Sanitizing
+### Sanitizing
 
 Before the output opens, `run` reads the columns of the tables that rules cover from `information_schema`, in one
 query. `Sanitizer::try_new` picks each column's rule and checks it against the column and against
@@ -89,7 +165,7 @@ Duplicates and kept values are worked out before sanitizing, from the original v
 `xxh3_128(original value, lowercased)`, seeded by the run's seed mixed with the fake's name. The table and column
 aren't part of it, which is what makes the same value's fake the same everywhere.
 
-## Writing
+### Writing
 
 The writer receives finished `INSERT` statements over a bounded channel, so a slow disk or target slows the queries
 down rather than filling memory. Each batch also adds its rows to one atomic counter, which `--max-rows` checks without

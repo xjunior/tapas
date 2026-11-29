@@ -69,6 +69,12 @@
   }
   .docs a:hover { border-color: var(--accent); }
   .docs small { display: block; color: var(--muted); font-size: .88rem; }
+  .flow { display: grid; gap: 12px; grid-template-columns: 1fr; margin-top: 20px; }
+  @media (min-width: 800px) { .flow { grid-template-columns: repeat(4, 1fr); } }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; position: relative; }
+  .step b { display: block; color: var(--accent); font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; }
+  .step h3 { margin: 4px 0 6px; font-size: 1.05rem; }
+  .step p { margin: 0; color: var(--muted); font-size: .95rem; }
   footer { border-top: 1px solid var(--line); margin-top: 24px; padding: 28px 0 48px; color: var(--muted); font-size: .92rem; }
 </style>
 </head>
@@ -78,6 +84,7 @@
     <a class="brand" href="#">tapas</a>
     <div class="links">
       <a href="#quick-start">Quick start</a>
+      <a href="#how">How it works</a>
       <a href="#docs">Docs</a>
       <a href="https://github.com/xjunior/tapas">GitHub</a>
     </div>
@@ -150,6 +157,18 @@ tapas tapas.yml --since '2 weeks' \
     </div>
   </section>
 
+  <section id="how">
+    <h2>How it works</h2>
+    <p>Start from the rows you asked for, then follow every reference until nothing is left dangling. <code class="inline">LIMIT 1000</code> cuts each table alone. tapas cuts along the links.</p>
+    <div class="flow">
+      <div class="step"><b>1 · Plan</b><h3>Draw the graph</h3><p>Your <code class="inline">deps</code>, <code class="inline">of</code> and the source's foreign keys become edges. <code class="inline">--plan</code> prints the queries and stops.</p></div>
+      <div class="step"><b>2 · Extract</b><h3>Follow the links</h3><p>Each table runs once the ones it follows are done, in parallel, over read-only connections.</p></div>
+      <div class="step"><b>3 · Remember</b><h3>Keep only keys</h3><p>Children get the ids they need, not whole rows. Duplicates are dropped by hash.</p></div>
+      <div class="step"><b>4 · Write</b><h3>Stream out</h3><p>INSERTs go through a bounded channel to a file or target. A slow disk slows the reads, not your memory.</p></div>
+    </div>
+    <p class="hint"><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">Read the full story, with diagrams</a>.</p>
+  </section>
+
   <section>
     <h2>Keep the data, lose the people</h2>
     <p>Rules match column names and say what the values become. Everything else is copied as is, so check new columns against your rules.</p>
@@ -169,7 +188,7 @@ tapas tapas.yml --since '2 weeks' \
       <a href="https://github.com/xjunior/tapas/blob/main/docs/configuration.md">Configuration<small>Samplers, of, deps, time windows, cycles</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/sanitization.md">Sanitization<small>Fakes, fixed values and templates</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/cli.md">Command line<small>Every flag and connection URL</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>Planning, scheduling and cycles</small></a>
+      <a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>How a sample stays consistent, in pictures</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/limitations.md">Limitations<small>What tapas doesn't do yet</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/development.md">Development<small>Building, testing, releasing</small></a>
     </div>
