@@ -218,7 +218,7 @@ impl Plan {
             .iter()
             .filter(|(_, parent)| {
                 self.tables[self.parent_table(parent)].cycle == Some(cycle)
-                    && !self.allows_any(parent)
+                    && !self.allows_any(index, parent)
             })
             .map(|(columns, _)| columns)
             .collect()
@@ -233,14 +233,19 @@ impl Plan {
         }
     }
 
-    /// Returns whether a dep may hold any non-NULL value, because the rows it reads from include
-    /// every row of the parent.
+    /// Returns whether a dep of sampler `index` may hold any non-NULL value, because the rows it
+    /// reads from include every row of the parent. A sampler that pulls in parents never may: it
+    /// reads the child's values, and a full child points at only some of its parent's rows.
     ///
     /// # Panics
     ///
-    /// Panics if `parent` names neither a table nor a named sampler of this plan.
+    /// Panics if `index` isn't a sampler of this plan, or `parent` names neither a table nor a
+    /// named sampler of it.
     #[must_use]
-    pub fn allows_any(&self, parent: &ColumnRef) -> bool {
+    pub fn allows_any(&self, index: usize, parent: &ColumnRef) -> bool {
+        if self.samplers[index].pulled_in {
+            return false;
+        }
         match self.named.get(&parent.table) {
             Some(&index) => keeps_every_row(&self.samplers[index], self.since),
             None => self.tables[&parent.table].full,
@@ -350,7 +355,7 @@ impl Plan {
             .of
             .iter()
             .map(|(columns, parent)| {
-                let allowed = if self.allows_any(parent) {
+                let allowed = if self.allows_any(index, parent) {
                     Allowed::AnyValue
                 } else {
                     Allowed::Values(vec![format!("<{parent}>").into_bytes()])
@@ -575,6 +580,7 @@ fn pull_referenced_rows(
         .filter(|reference| !full.contains(reference.parent.table.as_str()))
         .map(|reference| Sampler {
             origin: format!("pulled in by {}", reference.source),
+            pulled_in: true,
             table: reference.parent.table,
             of: BTreeMap::from([(
                 reference.parent.columns,
@@ -1223,7 +1229,7 @@ samplers:
         let parent = &plan.samplers[2].of[&Columns::from("id")];
         assert_eq!(plan.parent_table(parent), "written_off_projects");
         assert!(
-            !plan.allows_any(parent),
+            !plan.allows_any(2, parent),
             "recent_write_offs only keeps recent rows"
         );
         let described = plan.describe(Dialect::MySql);
@@ -1235,10 +1241,34 @@ samplers:
     }
 
     #[test]
+    fn a_dep_of_a_full_table_pulls_only_the_rows_it_points_at() -> Result<()> {
+        let yaml =
+            "samplers:\n  - table: orders\n    limit: all\n    deps:\n      user_id: users.id\n";
+        let described = plan(yaml)?.describe(Dialect::MySql);
+        assert!(
+            described.contains("`id` IN (<orders.user_id>)"),
+            "orders keeps every row, but only the users it points at matter: {described}"
+        );
+        assert!(
+            !described.contains("IS NOT NULL"),
+            "IS NOT NULL would copy the whole users table: {described}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_of_on_a_full_parent_still_needs_no_values() -> Result<()> {
+        let yaml = "samplers:\n  - table: users\n    limit: all\n  - table: orders\n    of:\n      user_id: users.id\n";
+        let described = plan(yaml)?.describe(Dialect::MySql);
+        assert!(described.contains("`user_id` IS NOT NULL"), "{described}");
+        Ok(())
+    }
+
+    #[test]
     fn a_named_sampler_that_keeps_everything_allows_any_value() -> Result<()> {
         let plan = plan_since(WRITE_OFFS, "ever")?;
         assert!(
-            plan.allows_any(&plan.samplers[2].of[&Columns::from("id")]),
+            plan.allows_any(2, &plan.samplers[2].of[&Columns::from("id")]),
             "--since ever makes recent_write_offs keep every row"
         );
         Ok(())
