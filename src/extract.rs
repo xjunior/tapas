@@ -1,6 +1,7 @@
 //! Runs a plan's samplers against the source and streams their rows out as INSERT statements.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -152,6 +153,28 @@ impl RowCap {
     }
 }
 
+/// A run that wrote more rows than `--max-rows` allows. Not a failed query, so `run_query` doesn't
+/// say it was running one.
+#[derive(Debug)]
+struct RowCapExceeded {
+    written: u64,
+    max: u64,
+    name: String,
+    rows: u64,
+}
+
+impl fmt::Display for RowCapExceeded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "stopped after writing {} rows, over --max-rows {}; {} has the most rows ({})",
+            self.written, self.max, self.name, self.rows
+        )
+    }
+}
+
+impl std::error::Error for RowCapExceeded {}
+
 /// The error for a run that wrote `written` rows, over the cap `max`. It names the table with
 /// the most rows among `tables`, taking the first by name on a tie.
 fn too_many_rows<'name>(
@@ -167,10 +190,12 @@ fn too_many_rows<'name>(
         }
     }
     let (name, rows) = most.expect("a plan has at least one table when rows were written");
-    anyhow!(
-        "stopped after writing {written} rows, over --max-rows {max}; \
-         {name} has the most rows ({rows})"
-    )
+    anyhow::Error::new(RowCapExceeded {
+        written,
+        max,
+        name: name.to_string(),
+        rows,
+    })
 }
 
 fn lock(state: &Mutex<TableState>) -> MutexGuard<'_, TableState> {
@@ -610,7 +635,15 @@ async fn run_query(
             &query_line(origin, chunk.number, chunk.of, timing, *rows, &query),
         );
     }
-    ran.with_context(|| format!("running {}", shown_query(context, index, &query, limit)))
+    ran.map_err(|error| {
+        if error.is::<RowCapExceeded>() {
+            return error;
+        }
+        error.context(format!(
+            "running {}",
+            shown_query(context, index, &query, limit)
+        ))
+    })
 }
 
 /// Which of a sampler's queries one is.

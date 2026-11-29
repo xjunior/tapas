@@ -75,8 +75,7 @@ async fn stops_a_file_run_over_the_cap_and_keeps_no_file() -> Result<()> {
     .expect_err("seven rows are over a cap of five");
     assert_eq!(
         format!("{error:#}"),
-        "pulled in by orders.user_id: running SELECT * FROM `users` WHERE `id` IS NOT NULL: \
-         stopped after writing 7 rows, over --max-rows 5; \
+        "pulled in by orders.user_id: stopped after writing 7 rows, over --max-rows 5; \
          orders has the most rows (4)"
     );
     assert!(!file.exists(), "a failed run leaves no sample");
