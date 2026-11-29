@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
 use tapas::{Config, Options, Output, Plan, Since};
@@ -73,9 +73,19 @@ struct Args {
     disable_foreign_keys: bool,
 
     /// Show the values in errors, such as every row of an INSERT the target refused. Those rows
-    /// are as tapas writes them, so sanitized columns hold their replacements.
-    #[arg(long)]
-    debug: bool,
+    /// are as tapas writes them, so sanitized columns hold their replacements. `--debug=full` also
+    /// logs every query as it finishes, with its rows and time.
+    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "values")]
+    debug: Option<DebugLevel>,
+}
+
+/// What `--debug` shows.
+#[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
+enum DebugLevel {
+    /// The values in errors.
+    Values,
+    /// The values in errors, and every query as it finishes.
+    Full,
 }
 
 /// Returns whether to follow the source's foreign keys: always, unless the command line or the
@@ -126,7 +136,8 @@ async fn main() -> Result<()> {
         chunk_size: args.chunk_size.max(1),
         batch_rows: args.batch_rows.max(1),
         sanitize_seed: args.sanitize_seed,
-        debug: args.debug,
+        debug: args.debug.is_some(),
+        log_queries: args.debug == Some(DebugLevel::Full),
     };
     let rows = tapas::run(plan, &source, args.connections, &output, options).await?;
 
@@ -177,9 +188,20 @@ mod tests {
     #[test]
     fn debug_is_off_unless_asked_for() -> Result<()> {
         let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan"])?;
-        assert!(!args.debug, "errors keep values out by default");
+        assert_eq!(args.debug, None, "errors keep values out by default");
         let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--debug"])?;
-        assert!(args.debug, "--debug turns it on");
+        assert_eq!(args.debug, Some(DebugLevel::Values), "--debug turns it on");
+        Ok(())
+    }
+
+    #[test]
+    fn debug_full_also_logs_every_query() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--debug=full"])?;
+        assert_eq!(args.debug, Some(DebugLevel::Full));
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--debug=values"])?;
+        assert_eq!(args.debug, Some(DebugLevel::Values));
+        let refused = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--debug=loud"]);
+        assert!(refused.is_err(), "only values and full are levels");
         Ok(())
     }
 }
