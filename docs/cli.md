@@ -174,10 +174,11 @@ Caused by:
 ```
 
 `--debug=full` also logs each query as it finishes, to find the slow ones. Each line gives the query's place in its
-sampler, its rows, its time and its SQL as sent, with every value:
+sampler, its rows, its time and its SQL as sent, with every value. The time starts once the query has a connection, and the wait for one is shown
+separately, since `--connections` queries run at once and the rest queue:
 
 ```
-[ 130.42s] query 3/631 of components/core_models/db/tapas.yml sampler #326 (project_items): 4800 rows in 12.30s: SELECT * FROM `project_items` WHERE `id` IN (…)
+[ 130.42s] query 3/631 of components/core_models/db/tapas.yml sampler #326 (project_items): 4800 rows in 12.30s, after waiting 0.00s for a connection: SELECT * FROM `project_items` WHERE `id` IN (…)
 ```
 
 Write it as `--debug=full`, with the equals sign, so a config path after `--debug` isn't read as its level.

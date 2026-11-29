@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use indexmap::IndexSet;
@@ -14,7 +14,7 @@ use xxhash_rust::xxh3;
 use crate::config::Columns;
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
-use crate::source::{RowSink, Source};
+use crate::source::{Queried, RowSink, Source};
 use crate::sql::{self, Allowed, Dep, Kind};
 
 /// How the extraction runs: how it splits its queries and statements, and where fake values
@@ -470,19 +470,35 @@ async fn run_query(
             Batcher::try_new(context, index, names, kinds)
         })
         .await;
+    let mut waited = Duration::ZERO;
     let ran = match batcher {
-        Ok(Some(batcher)) => batcher.finish().await,
-        Ok(None) => Ok(0),
+        Ok(Queried {
+            sink: Some(batcher),
+            waited: held,
+        }) => {
+            waited = held;
+            batcher.finish().await
+        }
+        Ok(Queried {
+            sink: None,
+            waited: held,
+        }) => {
+            waited = held;
+            Ok(0)
+        }
         Err(error) => Err(error),
     };
     if context.options.log_queries
         && let Ok(rows) = &ran
     {
         let origin = &context.plan.samplers[index].origin;
-        let elapsed = started.elapsed().as_secs_f64();
+        let timing = Timing {
+            total: started.elapsed().as_secs_f64(),
+            waited: waited.as_secs_f64(),
+        };
         log(
             context,
-            &query_line(origin, chunk.number, chunk.of, elapsed, *rows, &query),
+            &query_line(origin, chunk.number, chunk.of, timing, *rows, &query),
         );
     }
     ran.with_context(|| format!("running {}", shown_query(context, index, &query, limit)))
@@ -496,19 +512,30 @@ struct Chunk {
     of: usize,
 }
 
+/// How long a query took, in seconds.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    /// From asking for a connection to the last row.
+    total: f64,
+    /// Of `total`, waiting for one of the source's connections.
+    waited: f64,
+}
+
 /// The log line for a finished query: which one it is, how many rows it returned, how long it
-/// took, and the SQL as sent.
+/// took once it had a connection, how long it waited for one, and the SQL as sent.
 fn query_line(
     origin: &str,
     chunk: usize,
     of: usize,
-    seconds: f64,
+    timing: Timing,
     rows: u64,
     query: &[u8],
 ) -> String {
     format!(
-        "query {}/{of} of {origin}: {rows} rows in {seconds:.2}s: {}",
+        "query {}/{of} of {origin}: {rows} rows in {:.2}s, after waiting {:.2}s for a connection: {}",
         chunk + 1,
+        timing.total - timing.waited,
+        timing.waited,
         String::from_utf8_lossy(query)
     )
 }
@@ -776,17 +803,22 @@ mod tests {
 
     #[test]
     fn a_query_line_shows_its_sampler_rows_time_and_sql() {
+        let timing = Timing {
+            total: 1.5,
+            waited: 0.25,
+        };
         let line = query_line(
             "a/tapas.yml sampler #3 (users)",
             2,
             4,
-            1.5,
+            timing,
             120,
             b"SELECT 1",
         );
         assert_eq!(
             line,
-            "query 3/4 of a/tapas.yml sampler #3 (users): 120 rows in 1.50s: SELECT 1"
+            "query 3/4 of a/tapas.yml sampler #3 (users): 120 rows in 1.25s, after waiting 0.25s \
+for a connection: SELECT 1"
         );
     }
 

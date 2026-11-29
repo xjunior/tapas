@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use std::pin;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use mysql_async::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, Value};
@@ -26,6 +27,15 @@ const POSTGRES_SETTINGS: &str = "-c default_transaction_read_only=on \
 pub trait RowSink {
     /// Adds a row, with one literal per column.
     fn push(&mut self, row: Vec<Vec<u8>>) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// What running a query on the source gave.
+#[derive(Debug)]
+pub struct Queried<S> {
+    /// The sink, or nothing if the query returned no result set.
+    pub sink: Option<S>,
+    /// How long the query waited for one of the source's connections.
+    pub waited: Duration,
 }
 
 /// The source database, with at most a set number of connections open at once. Clones share
@@ -74,7 +84,7 @@ impl Source {
         table: &str,
         query: &[u8],
         start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
-    ) -> Result<Option<S>> {
+    ) -> Result<Queried<S>> {
         match self {
             Source::MySql(pool) => mysql_rows(pool, table, query, start).await,
             Source::Postgres(pool) => postgres_rows(pool, query, start).await,
@@ -225,14 +235,16 @@ async fn mysql_rows<S: RowSink>(
     table: &str,
     query: &[u8],
     start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
-) -> Result<Option<S>> {
+) -> Result<Queried<S>> {
     use futures_util::StreamExt;
     use mysql_async::prelude::Queryable;
 
+    let asked = Instant::now();
     let mut connection = pool.get_conn().await?;
+    let waited = asked.elapsed();
     let mut result = connection.query_iter(query).await?;
     let Some(mut stream) = result.stream::<Row>().await? else {
-        return Ok(None);
+        return Ok(Queried { sink: None, waited });
     };
 
     let columns = stream.columns();
@@ -266,7 +278,10 @@ async fn mysql_rows<S: RowSink>(
         }
         sink.push(literals).await?;
     }
-    Ok(Some(sink))
+    Ok(Queried {
+        sink: Some(sink),
+        waited,
+    })
 }
 
 /// Runs a query on Postgres with the simple query protocol, which sends every value as text that
@@ -276,12 +291,14 @@ async fn postgres_rows<S: RowSink>(
     pool: &postgres::Pool,
     query: &[u8],
     start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
-) -> Result<Option<S>> {
+) -> Result<Queried<S>> {
     use futures_util::StreamExt;
 
     // Built from the config and from values Postgres sent as text, so always UTF-8.
     let query = str::from_utf8(query)?;
+    let asked = Instant::now();
     let connection = pool.get().await?;
+    let waited = asked.elapsed();
     let messages = connection.simple_query_raw(query).await?;
     let mut messages = pin::pin!(messages);
 
@@ -292,7 +309,7 @@ async fn postgres_rows<S: RowSink>(
                     break columns;
                 }
             }
-            None => return Ok(None),
+            None => return Ok(Queried { sink: None, waited }),
         }
     };
     let names: Vec<String> = columns
@@ -313,7 +330,10 @@ async fn postgres_rows<S: RowSink>(
         }
         sink.push(literals).await?;
     }
-    Ok(Some(sink))
+    Ok(Queried {
+        sink: Some(sink),
+        waited,
+    })
 }
 
 #[cfg(test)]
