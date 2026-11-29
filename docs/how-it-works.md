@@ -46,6 +46,9 @@ The child's values are kept for that, at the cost of one entry per distinct valu
 - Within a sampler, long value lists are split into chunks of `--chunk-size`. Several `of` lists become every
   combination of their chunks, so no row comes back from two queries.
 - Chunks run in parallel, except for a sampler with a row cap (`limit: 100`), which runs them one after another until it has enough.
+- A sampler that is only `of` one parent, with no `where`, `limit` or name, leaves out the values an earlier query
+  already asked its table for in that column. Two children that point at the same parent rows cost one query, not two.
+  tapas keeps one entry per distinct value asked, which is at most the values children keep.
 - Rows stream into batches. A batch drops rows the table already has, keeps the values children need, replaces
   sanitized values, and goes to the writer as one `INSERT`.
 

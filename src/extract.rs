@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
-use crate::config::Columns;
+use crate::config::{Columns, Sampler};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -98,6 +98,29 @@ impl TableState {
     }
 }
 
+/// The values each query already asked a table for, per column, so no later query asks again.
+/// It holds one entry per distinct value asked, which is at most the values children keep.
+#[derive(Debug, Default)]
+struct Requested {
+    asked: BTreeMap<(String, Columns), HashSet<Vec<u8>>>,
+}
+
+impl Requested {
+    /// Returns the `values` no earlier call asked `table` for in `columns`, once each, and
+    /// remembers them as asked.
+    #[must_use]
+    fn unasked(&mut self, table: &str, columns: &Columns, values: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        let asked = self
+            .asked
+            .entry((table.to_string(), columns.clone()))
+            .or_default();
+        values
+            .into_iter()
+            .filter(|value| asked.insert(value.clone()))
+            .collect()
+    }
+}
+
 fn lock(state: &Mutex<TableState>) -> MutexGuard<'_, TableState> {
     state
         .lock()
@@ -115,6 +138,7 @@ struct Shared {
     tables: HashMap<String, Mutex<TableState>>,
     /// Keys of named samplers' own rows; only `keys` is used.
     named: HashMap<String, Mutex<TableState>>,
+    requested: Mutex<Requested>,
     started: Instant,
 }
 
@@ -150,6 +174,7 @@ pub async fn extract(
     let context = Arc::new(Shared {
         plan,
         named,
+        requested: Mutex::default(),
         source,
         options,
         output,
@@ -395,8 +420,38 @@ fn current_deps(
         .collect()
 }
 
-async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Result<()> {
+/// Drops from `deps` the values an earlier query already asked the sampler's table for. That
+/// holds only for a sampler that is nothing but `SELECT ... WHERE column IN (values)`: with a
+/// `where`, `limit` or name, an earlier query that asked the same value may have returned
+/// other rows, or none the sampler would have kept.
+fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
+    let plain = sampler.of.len() == 1
+        && sampler.filter.is_none()
+        && sampler.order_by.is_none()
+        && sampler.limit.is_none()
+        && sampler.name.is_none();
+    if !plain {
+        return;
+    }
+    if let [
+        Dep {
+            columns,
+            allowed: Allowed::Values(values),
+        },
+    ] = deps
+    {
+        let asked = mem::take(values);
+        let mut requested = context
+            .requested
+            .lock()
+            .expect("no task panics while it holds the requests");
+        *values = requested.unasked(&sampler.table, columns, asked);
+    }
+}
+
+async fn run_sampler(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) -> Result<()> {
     let sampler = &context.plan.samplers[index];
+    skip_requested(context, sampler, &mut deps);
     let dialect = context.source.dialect();
     let time_filter = context.plan.time_filter(index, dialect);
     let queries = sql::sampler_queries(
@@ -819,6 +874,32 @@ mod tests {
             line,
             "query 3/4 of a/tapas.yml sampler #3 (users): 120 rows in 1.25s, after waiting 0.25s \
 for a connection: SELECT 1"
+        );
+    }
+
+    #[test]
+    fn requested_values_are_not_asked_for_again() {
+        let mut requested = Requested::default();
+        let id = Columns::from("id");
+        assert_eq!(
+            requested.unasked("owners", &id, row(&[b"1", b"2", b"1"])),
+            row(&[b"1", b"2"]),
+            "a repeated value is asked once"
+        );
+        assert_eq!(
+            requested.unasked("owners", &id, row(&[b"2", b"3"])),
+            row(&[b"3"]),
+            "only what no earlier query asked"
+        );
+        assert_eq!(
+            requested.unasked("cars", &id, row(&[b"2"])),
+            row(&[b"2"]),
+            "another table is asked on its own"
+        );
+        assert_eq!(
+            requested.unasked("owners", &Columns::from("owner_id"), row(&[b"2"])),
+            row(&[b"2"]),
+            "another column is asked on its own"
         );
     }
 
