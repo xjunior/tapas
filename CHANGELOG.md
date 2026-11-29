@@ -2,6 +2,19 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0](https://github.com/xjunior/tapas/compare/v1.1.0...v1.2.0) (2026-11-29)
+
+
+### Features
+
+* show a live progress TUI with --tui ([#29](https://github.com/xjunior/tapas/issues/29)) ([d0223a6](https://github.com/xjunior/tapas/commit/d0223a685d675bac4b180a393c04c93b669f8941))
+* show how many cycles a plan has, in --plan and in the TUI ([#32](https://github.com/xjunior/tapas/issues/32)) ([2da0301](https://github.com/xjunior/tapas/commit/2da0301f0e4ee2217115a01cb7123e8ffdb7e15e))
+
+
+### Performance Improvements
+
+* build release with one codegen unit ([#30](https://github.com/xjunior/tapas/issues/30)) ([e8e0fa1](https://github.com/xjunior/tapas/commit/e8e0fa1b126300fe35200dfcb3aa5075be96afa9))
+
 ## [1.1.0](https://github.com/xjunior/tapas/compare/v1.0.1...v1.1.0) (2026-11-29)
 
 
