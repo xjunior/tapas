@@ -40,6 +40,7 @@ and a few queries.
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
+| `mysql/progress.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, and a cycle reports its rounds. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, and what a target user needs. |
 

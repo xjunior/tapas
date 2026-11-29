@@ -9,6 +9,7 @@ mod errors;
 mod foreign_keys;
 mod full_children;
 mod max_rows;
+mod progress;
 mod reach;
 mod references;
 mod repeated_requests;

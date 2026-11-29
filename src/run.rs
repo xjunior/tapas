@@ -1,6 +1,7 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use mysql_async::Opts;
@@ -10,6 +11,7 @@ use crate::interrupt::CtrlC;
 use crate::output::{Outcome, Output, Sink};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
+use crate::progress::Board;
 use crate::sanitize::{Sanitizer, Seed};
 use crate::source::Source;
 use crate::sql::Dialect;
@@ -29,6 +31,23 @@ pub async fn run(
     connections: usize,
     output: &Output,
     options: Options,
+) -> Result<BTreeMap<String, u64>> {
+    run_with_progress(plan, source_url, connections, output, options, None).await
+}
+
+/// Like [`run`], and updates `progress` as the samplers run, when there is one. It needs a
+/// [`Board`] with one slot per sampler of `plan`.
+///
+/// # Panics
+///
+/// Like [`run`], and if `progress` has fewer slots than `plan` has samplers.
+pub async fn run_with_progress(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+    progress: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, "source")?;
@@ -61,7 +80,7 @@ pub async fn run(
     let (sink, sender) =
         Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await?;
     let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender) => extracted,
+        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, progress) => extracted,
         () = interrupt.first() => Err(anyhow!("interrupted")),
     };
     let outcome = if extracted.is_ok() {
