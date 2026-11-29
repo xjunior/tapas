@@ -28,3 +28,8 @@ xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
+
+[profile.release]
+# One unit lets the compiler inline across the whole program, so the speed of the per-row code
+# doesn't depend on how the crate happens to split into units. It costs a slower release build.
+codegen-units = 1

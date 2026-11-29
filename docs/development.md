@@ -93,7 +93,9 @@ SQL
 ```
 
 Then time a release build of each version with `/usr/bin/time -l` (macOS) or `/usr/bin/time -v` (Linux), and report
-the wall time and the maximum resident size:
+the wall time and the maximum resident size. Release builds use one codegen unit, so the per-row code's speed
+doesn't change with how the compiler happens to split the crate; time several runs of each, since one run's noise is
+about 1%:
 
 ```yaml
 samplers:
