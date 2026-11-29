@@ -1,8 +1,109 @@
 # How it works
 
-This page is for people changing tapas.
+Take 1,000 orders. Now ask: which users placed them? Which line items belong to them? Which country is each user in?
+Each answer is a row you only know you need once you have the one before it.
 
-## Pieces
+`LIMIT 1000` can't answer it. It cuts each table on its own, so orders point at users who got cut. tapas does it the
+other way round: it **starts from the rows you asked for and follows the references until nothing is left dangling.**
+
+## deps and of: up and down the reference
+
+Two words in your YAML decide which way tapas walks a reference like `orders.user_id → users.id`.
+
+```yaml
+- table: orders
+  limit: { since: created_at }
+  deps:
+    user_id: users.id        # up: every order brings the user who placed it
+
+- table: line_items
+  of:
+    order_id: orders.id      # down: only the items of those orders
+```
+
+```
+   users          ◄── deps ──  orders  ── of ──►  line_items
+   (parents)                                       (children)
+```
+
+Rule of thumb: **`deps` keeps the sample whole, `of` keeps it small.** Parents get `deps`, children get `of`. More
+examples, and the mistakes to avoid, are in [`of` and `deps`](configuration.md#which-one-do-i-use).
+
+## One sample, in four steps
+
+Here is the config from the [quick start](../README.md#quick-start), drawn as what tapas sees. tapas *follows* a
+table when it needs that table's rows to know what to ask for, so the arrow points from the table read first to the
+table that follows it:
+
+```
+                     ┌──► users        "who placed them?"  (deps, plus every admin)
+   orders ───────────┤
+   (within --since)  └──► line_items   "their items"       (of)
+
+   countries           taken whole, so no user needs to ask for their country
+```
+
+1. **Plan.** It reads your YAML and the source's foreign keys, turns every `deps` and `of` into an arrow, and works
+   out an order. `--plan` stops here and prints the queries.
+2. **Extract.** It runs each table's query once the tables it follows are done. Orders go first, then `users` and
+   `line_items` run side by side.
+3. **Remember.** It keeps only what children will need: the `id`s, not the rows. `users` asks for
+   `id IN (<the user_ids we saw>)`.
+4. **Write.** Rows stream out as `INSERT`s to a file or a target database.
+
+No step holds a table in memory.
+
+## The topology
+
+```
+ tapas.yml ──┐
+ --since ────┼─►  config ─► plan ─► extract ──────────────────────► output
+ foreign keys┘                       │  ▲                          (own thread)
+                                     │  │ rows, as SQL literals       │
+                                     ▼  │                             ▼
+                              ┌─────────┴─────────┐           ┌─────────────┐
+                              │ source (read-only │           │ sample.sql  │
+                              │ connection pool)  │           │     or      │
+                              └───────────────────┘           │ target DB   │
+                                                              └─────────────┘
+```
+
+- **The plan is pure.** `config`, `plan` and `sql` do no I/O, so `--plan` is free and every query is testable as text.
+- **Extraction is parallel.** Independent tables, samplers and `--chunk-size` chunks run at once over the pool.
+- **Backpressure is built in.** The writer sits behind a bounded channel. A slow disk or target slows the queries down
+  instead of filling memory.
+- **Nothing is kept unless the run worked.** A failed or interrupted run leaves no half-sample behind: see
+  [The output](cli.md#the-output).
+
+## Tricks worth knowing
+
+**Full tables need no values.** A table is *full* when a sampler takes every row, with no `where` and no window. Its
+children then need no list of ids: `of` becomes `column IS NOT NULL`. One exception: `deps` from a full child. Say every
+car is taken, and `owners` is not. Cars point at only some owners, so `owners` is asked for `id IN (<the cars' owner_ids>)`.
+
+**Long lists are chunked.** A long list of ids becomes several `IN (...)` queries of `--chunk-size`, run in parallel.
+
+**No double asking.** When two children point at the same parent rows, the second query leaves out the values the
+first already asked for. Two children, one query.
+
+**Cycles run in rounds.** `employees.manager_id → employees.id` has no "first". tapas seeds the cycle, then repeats
+the queries that follow it, each time with only the values found since last round. When a round writes nothing new, the
+cycle is closed.
+
+## Safe by construction
+
+- **No row twice.** Where a table can get the same row from two places, each row is hashed (128-bit xxh3) and dropped
+  if the table already has it. A table with a single sampler, outside a cycle, can't, and skips the hash.
+- **Fakes that still join.** A fake's seed is the original value, lowercased, mixed with the run's seed. The same email
+  becomes the same fake in every table, so what matched still matches.
+- **Sanitizing happens last.** Duplicates and kept values come from the original values, so a reference never breaks
+  because a column was masked.
+
+The rest of this page is the detail, for people changing tapas.
+
+## Under the hood
+
+### Pieces
 
 | Module | Role |
 | --- | --- |
@@ -19,7 +120,7 @@ This page is for people changing tapas.
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
-## From config to plan
+### From config to plan
 
 1. `--since` stays in the plan; the configured samplers aren't changed. A sampler whose `limit` has a `since` gets
    the condition when its queries are built, and doesn't count as taking every row when `--since` is a span. A
@@ -39,7 +140,7 @@ A table is **full** when one of its samplers takes every row. An `of` on a full 
 full child points at only some of its parent's rows, so `owners` is queried with `id IN (<cars.owner_id>)`, not `id IS NOT NULL`.
 The child's values are kept for that, at the cost of one entry per distinct value.
 
-## Running
+### Running
 
 - A sampler outside a cycle starts as soon as every table it follows is done. A table is done when all its samplers
   are, and a table with none is done from the start.
@@ -61,7 +162,7 @@ task is dropped, and so stops, when the extraction ends.
 
 Duplicates are found by hashing each row with 128-bit xxh3. Tables with a single sampler, outside any cycle, skip that.
 
-## Cycles
+### Cycles
 
 A cycle runs in two steps.
 
@@ -73,12 +174,12 @@ A cycle runs in two steps.
 Values are kept in the order they were found, so "new since the previous round" is a slice. Every table in a cycle
 drops duplicates, since rounds can find the same row twice.
 
-## Named samplers
+### Named samplers
 
 A named sampler keeps the values of its own rows, separately from its table. They're recorded before duplicates are
 dropped, so a row another sampler already wrote still counts as this sampler's.
 
-## Sanitizing
+### Sanitizing
 
 Before the output opens, `run` reads the columns of the tables that rules cover from `information_schema`, in one
 query. `Sanitizer::try_new` picks each column's rule and checks it against the column and against
@@ -89,7 +190,7 @@ Duplicates and kept values are worked out before sanitizing, from the original v
 `xxh3_128(original value, lowercased)`, seeded by the run's seed mixed with the fake's name. The table and column
 aren't part of it, which is what makes the same value's fake the same everywhere.
 
-## Writing
+### Writing
 
 The writer receives finished `INSERT` statements over a bounded channel, so a slow disk or target slows the queries
 down rather than filling memory. Each batch also adds its rows to one atomic counter, which `--max-rows` checks without
