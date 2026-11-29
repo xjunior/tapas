@@ -102,7 +102,7 @@ pub async fn run_with_board(
         match Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await {
             Ok(opened) => opened,
             Err(error) => {
-                close_display(display, board.as_deref());
+                close_display(display, board.as_deref(), false).await;
                 return Err(error);
             }
         };
@@ -123,8 +123,13 @@ pub async fn run_with_board(
             ))
         }
     };
-    close_display(display, board.as_deref());
     source.disconnect().await;
+    close_display(
+        display,
+        board.as_deref(),
+        extracted.is_ok() && written.is_ok(),
+    )
+    .await;
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error
     // says why, so it comes first.
@@ -134,11 +139,19 @@ pub async fn run_with_board(
 
 /// Gives the terminal back, if a display took it, and prints the log lines kept while it had
 /// it. Only then does anything else print. A board the caller keeps the log of is left alone.
-fn close_display(display: Option<Tui>, board: Option<&Board>) {
+///
+/// A display of a run that `completed` stays up until the user closes it; one of a failed run
+/// closes at once, so the error isn't hidden behind it.
+async fn close_display(display: Option<Tui>, board: Option<&Board>, completed: bool) {
     let Some(display) = display else {
         return;
     };
-    display.stop();
+    if completed {
+        // The screen waits on the keyboard, which must not hold up an async worker.
+        let _ = tokio::task::spawn_blocking(move || display.hold()).await;
+    } else {
+        display.stop();
+    }
     if let Some(board) = board {
         for line in board.take_log() {
             eprintln!("{line}");

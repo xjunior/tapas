@@ -224,7 +224,8 @@ The database's own messages can quote a value with or without `--debug`, such as
 ## `--tui`
 
 Shows a live screen while the run goes: the total, and every table with how far its samplers got. It takes over the
-terminal until the run ends, then prints the usual row counts.
+terminal. When the run succeeds the screen stays up, frozen at the end, so you can read it; press `Esc` twice or
+`Ctrl+C` to close it, and tapas prints the usual row counts. A failed run closes the screen at once, so the error shows.
 
 ```
 ┌ tapas · mysql → db:3306/shop_dev ───────────────────────────────── 00:02:41 ┐

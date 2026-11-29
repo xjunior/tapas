@@ -2,7 +2,8 @@
 //!
 //! The thread is an OS thread, not a task, and reads the run only through the progress board's
 //! atomics. It takes no lock the extraction uses and sends nothing to it except Ctrl+C, so the
-//! display can't slow the run down.
+//! display can't slow the run down. When the run succeeds the screen stays up, frozen at its end,
+//! until the user closes it.
 
 use std::io;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ const POLL: Duration = Duration::from_millis(2);
 #[must_use = "the terminal stays taken over until the display is stopped"]
 pub struct Tui {
     stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
@@ -54,24 +56,46 @@ impl Tui {
     ) -> Result<Self> {
         let model = Model::from_plan(plan);
         let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
         let thread = thread::Builder::new()
             .name("tapas-tui".to_string())
             .spawn({
                 let stop = Arc::clone(&stop);
+                let finished = Arc::clone(&finished);
                 move || {
                     let Ok(mut terminal) = ratatui::try_init() else {
                         return;
                     };
-                    show(&mut terminal, &model, &board, &title, &presses, &stop);
+                    show(
+                        &mut terminal,
+                        &model,
+                        &board,
+                        &title,
+                        &presses,
+                        &stop,
+                        &finished,
+                    );
                     ratatui::restore();
                 }
             })
             .context("starting the display thread")?;
-        Ok(Self { stop, thread })
+        Ok(Self {
+            stop,
+            finished,
+            thread,
+        })
     }
 
-    /// Gives the terminal back. Returns once the screen is restored, so what is printed next
-    /// lands on the ordinary screen.
+    /// Marks the run as done, then keeps the screen up until the user closes it with a double
+    /// Esc or Ctrl+C. Returns once the screen is restored. It blocks, so call it where blocking
+    /// is fine.
+    pub fn hold(self) {
+        self.finished.store(true, Ordering::Relaxed);
+        let _ = self.thread.join();
+    }
+
+    /// Gives the terminal back at once, as when the run failed. Returns once the screen is
+    /// restored, so what is printed next lands on the ordinary screen.
     pub fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);
         // A panic in the thread was already reported, and the terminal restored, by the hook
@@ -80,7 +104,8 @@ impl Tui {
     }
 }
 
-/// Draws until told to stop or the terminal fails, and turns Ctrl+C into a press.
+/// Draws until told to stop, the user closes a finished screen, or the terminal fails, and turns
+/// Ctrl+C into a press while the run goes.
 fn show(
     terminal: &mut DefaultTerminal,
     model: &Model,
@@ -88,19 +113,27 @@ fn show(
     title: &str,
     presses: &Presses,
     stop: &AtomicBool,
+    finished: &AtomicBool,
 ) {
     let mut app = App::default();
     let started = Instant::now();
+    // The clock stops when the run does.
+    let mut ended: Option<Duration> = None;
     let mut drawn: Option<Instant> = None;
     let mut redraw = true;
     while !stop.load(Ordering::Relaxed) {
         if redraw || drawn.is_none_or(|at| at.elapsed() >= REDRAW) {
+            let is_finished = finished.load(Ordering::Relaxed);
+            if is_finished && ended.is_none() {
+                ended = Some(started.elapsed());
+            }
             let progress = board.snapshot();
             let report = Report {
                 title,
                 model,
                 progress: &progress,
-                elapsed: started.elapsed(),
+                elapsed: ended.unwrap_or_else(|| started.elapsed()),
+                finished: is_finished,
             };
             if terminal
                 .draw(|frame| view::draw(frame, &mut app, &report))
@@ -110,8 +143,9 @@ fn show(
             }
             drawn = Some(Instant::now());
         }
-        match handle_keys(&mut app, model, presses) {
-            Ok(pressed) => redraw = pressed,
+        match handle_keys(&mut app, model, presses, finished.load(Ordering::Relaxed)) {
+            Ok(Keys { close: true, .. }) => return,
+            Ok(Keys { pressed, .. }) => redraw = pressed,
             // Without a keyboard there's no way to press Ctrl+C. Giving the terminal back makes
             // the signal work again.
             Err(_) => return,
@@ -119,9 +153,24 @@ fn show(
     }
 }
 
-/// Handles the keys waiting, if one comes within [`POLL`]. Returns whether one did.
-fn handle_keys(app: &mut App, model: &Model, presses: &Presses) -> io::Result<bool> {
+/// What the keys handled in one go asked for.
+struct Keys {
+    /// Whether any key or resize came in, so the screen needs drawing again.
+    pressed: bool,
+    /// Whether the user closed a finished screen.
+    close: bool,
+}
+
+/// Handles the keys waiting, if one comes within [`POLL`]. Once the run is `finished` there is
+/// nothing left to stop, so Ctrl+C closes the screen, as a double Esc does.
+fn handle_keys(
+    app: &mut App,
+    model: &Model,
+    presses: &Presses,
+    finished: bool,
+) -> io::Result<Keys> {
     let mut pressed = false;
+    let mut close = false;
     let mut wait = POLL;
     while event::poll(wait)? {
         wait = Duration::ZERO;
@@ -135,10 +184,12 @@ fn handle_keys(app: &mut App, model: &Model, presses: &Presses) -> io::Result<bo
         }
         pressed = true;
         let shown = app.shown(model).len();
-        match app.on_key(key, shown) {
+        match app.on_key(key, shown, Instant::now()) {
+            Outcome::Interrupt if finished => close = true,
             Outcome::Interrupt => presses.press(),
+            Outcome::Close => close = finished,
             Outcome::Continue => {}
         }
     }
-    Ok(pressed)
+    Ok(Keys { pressed, close })
 }

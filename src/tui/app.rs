@@ -1,6 +1,8 @@
 //! The display's state: what is typed in the filter, which table is selected, and whether its
 //! sidebar is open. Keys change it; nothing here draws or reads the run.
 
+use std::time::{Duration, Instant};
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
@@ -9,12 +11,17 @@ use super::model::Model;
 /// How many tables Page Up and Page Down move by.
 const PAGE: usize = 10;
 
+/// How soon a second Esc must follow the first to count as a double press.
+const DOUBLE_ESC: Duration = Duration::from_millis(500);
+
 /// What a key asks of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Continue,
     /// Stop the run, as Ctrl+C does.
     Interrupt,
+    /// Esc pressed twice in quick succession, which closes the screen once the run is done.
+    Close,
 }
 
 #[derive(Debug, Default)]
@@ -22,6 +29,7 @@ pub struct App {
     filter: String,
     open: bool,
     table: TableState,
+    last_esc: Option<Instant>,
 }
 
 impl App {
@@ -61,8 +69,13 @@ impl App {
         shown
     }
 
-    /// Handles a key press, when `shown` tables are listed.
-    pub fn on_key(&mut self, key: KeyEvent, shown: usize) -> Outcome {
+    /// Handles a key press made at `now`, when `shown` tables are listed.
+    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Outcome {
+        let double_esc = key.code == KeyCode::Esc
+            && self
+                .last_esc
+                .is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_ESC);
+        self.last_esc = (key.code == KeyCode::Esc && !double_esc).then_some(now);
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = shown.saturating_sub(1);
         match key.code {
@@ -112,7 +125,11 @@ impl App {
             | KeyCode::Media(_)
             | KeyCode::Modifier(_) => {}
         }
-        Outcome::Continue
+        if double_esc {
+            Outcome::Close
+        } else {
+            Outcome::Continue
+        }
     }
 }
 
@@ -135,7 +152,11 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode, shown: usize) -> Outcome {
-        app.on_key(KeyEvent::new(code, KeyModifiers::NONE), shown)
+        app.on_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            shown,
+            Instant::now(),
+        )
     }
 
     fn type_text(app: &mut App, text: &str, shown: usize) {
@@ -239,11 +260,74 @@ mod tests {
     #[test]
     fn ctrl_c_stops_the_run_but_a_plain_c_is_for_the_filter() {
         let mut app = App::default();
-        let outcome = app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL), 3);
+        let outcome = app.on_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            3,
+            Instant::now(),
+        );
         assert_eq!(outcome, Outcome::Interrupt);
         assert_eq!(app.filter(), "", "Ctrl+C types nothing");
 
         assert_eq!(press(&mut app, KeyCode::Char('c'), 3), Outcome::Continue);
         assert_eq!(app.filter(), "c");
+    }
+
+    fn esc_at(app: &mut App, at: Instant) -> Outcome {
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 3, at)
+    }
+
+    #[test]
+    fn two_quick_escapes_close_the_screen() {
+        let mut app = App::default();
+        let start = Instant::now();
+        assert_eq!(esc_at(&mut app, start), Outcome::Continue);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(300)),
+            Outcome::Close
+        );
+    }
+
+    #[test]
+    fn escapes_far_apart_or_split_by_another_key_do_not_close_it() {
+        let mut app = App::default();
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_secs(2)),
+            Outcome::Continue,
+            "too slow to be a double press"
+        );
+
+        press(&mut app, KeyCode::Char('a'), 3);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(2100)),
+            Outcome::Continue,
+            "a key in between starts over"
+        );
+    }
+
+    #[test]
+    fn a_third_quick_escape_starts_a_new_double_press() {
+        let mut app = App::default();
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        esc_at(&mut app, start + Duration::from_millis(100));
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(200)),
+            Outcome::Continue,
+            "the pair was used up"
+        );
+    }
+
+    #[test]
+    fn a_double_escape_still_closes_the_sidebar_and_clears_the_filter() {
+        let mut app = App::default();
+        type_text(&mut app, "ord", 4);
+        press(&mut app, KeyCode::Enter, 2);
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        esc_at(&mut app, start + Duration::from_millis(100));
+        assert!(!app.is_open());
+        assert_eq!(app.filter(), "");
     }
 }

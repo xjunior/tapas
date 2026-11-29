@@ -19,6 +19,8 @@ const TABLE_BAR: usize = 22;
 const SIDEBAR_BAR: usize = 16;
 const HELP: &str =
     " type to filter · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
+const HELP_FINISHED: &str =
+    " done · esc esc or ctrl+c close · type to filter · ↑↓ move · enter open";
 
 /// What the run looks like at one moment.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +31,8 @@ pub struct Report<'a> {
     /// By index into `Model::samplers`.
     pub progress: &'a [SamplerProgress],
     pub elapsed: Duration,
+    /// Whether the run is over and the screen waits to be closed.
+    pub finished: bool,
 }
 
 /// Draws the whole display. `app` is borrowed mutably because the table scrolls to keep its
@@ -60,7 +64,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     );
     frame.render_widget(Paragraph::new(filter_line), filter);
     frame.render_widget(
-        Paragraph::new(HELP).style(Style::new().fg(Color::DarkGray)),
+        Paragraph::new(if report.finished { HELP_FINISHED } else { HELP })
+            .style(Style::new().fg(Color::DarkGray)),
         footer,
     );
 
@@ -373,6 +378,8 @@ fn clock(elapsed: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -436,12 +443,17 @@ mod tests {
 
     /// Draws a `width` by `height` screen and returns its text, one line per row.
     fn screen(app: &mut App, width: u16, height: u16) -> String {
+        screen_of(app, width, height, false)
+    }
+
+    fn screen_of(app: &mut App, width: u16, height: u16, finished: bool) -> String {
         let (model, progress) = run();
         let report = Report {
             title: "shop.yml",
             model: &model,
             progress: &progress,
             elapsed: Duration::from_secs(161),
+            finished,
         };
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test backend");
         terminal
@@ -459,7 +471,28 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode, shown: usize) {
-        app.on_key(KeyEvent::new(code, KeyModifiers::NONE), shown);
+        app.on_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            shown,
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn a_finished_run_says_how_to_close_the_screen() {
+        let running = screen_of(&mut App::default(), 100, 24, false);
+        assert!(running.contains("ctrl+c stop (rolls back)"), "{running}");
+        assert!(!running.contains("esc esc"), "{running}");
+
+        let finished = screen_of(&mut App::default(), 100, 24, true);
+        assert!(
+            finished.contains("done · esc esc or ctrl+c close"),
+            "{finished}"
+        );
+        assert!(
+            !finished.contains("rolls back"),
+            "nothing is left to roll back: {finished}"
+        );
     }
 
     #[test]
@@ -549,6 +582,7 @@ mod tests {
             model: &model,
             progress: &progress,
             elapsed: Duration::ZERO,
+            finished: false,
         };
         let mut app = App::default();
         press(&mut app, KeyCode::Enter, 3);
