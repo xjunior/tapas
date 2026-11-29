@@ -85,7 +85,8 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 ## Writing
 
 The writer receives finished `INSERT` statements over a bounded channel, so a slow disk or target slows the queries
-down rather than filling memory. It keeps the sample only if the whole run worked: see
+down rather than filling memory. Each batch also adds its rows to one atomic counter, which `--max-rows` checks without
+a lock; see [`--max-rows`](cli.md#--max-rows). It keeps the sample only if the whole run worked: see
 [The output](cli.md#the-output).
 
 From MySQL, values are written from its text protocol, by column type:
