@@ -2,6 +2,7 @@
 //! create databases (no database in the path), e.g. mysql://root:tapas@127.0.0.1:3399
 //! Without it the tests skip themselves, unless CI is set, where a missing URL is a failure.
 
+mod board;
 mod composite;
 mod cycles;
 mod end_to_end;
@@ -9,7 +10,6 @@ mod errors;
 mod foreign_keys;
 mod full_children;
 mod max_rows;
-mod progress;
 mod reach;
 mod references;
 mod repeated_requests;

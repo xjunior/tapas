@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::progress::{Board, State, Summary};
+use tapas::board::{Board, State, Summary};
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, url};
@@ -47,7 +47,7 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
     board.capture_log();
 
-    let rows = tapas::run_with_progress(
+    let rows = tapas::run_with_board(
         plan.clone(),
         &format!("{base}/tapas_progress_source"),
         2,
@@ -140,7 +140,7 @@ samplers:
     let plan = Plan::try_new(samplers.parse::<Config>()?, None)?;
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
 
-    let rows = tapas::run_with_progress(
+    let rows = tapas::run_with_board(
         plan.clone(),
         &format!("{base}/tapas_progress_cycle_source"),
         2,

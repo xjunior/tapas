@@ -118,7 +118,7 @@ The rest of this page is the detail, for people changing tapas.
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction. |
-| `progress` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
+| `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and handles the keys. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
@@ -194,7 +194,7 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 
 ### Progress
 
-`progress` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
+`board` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
 and the rows it returned and wrote. `extract` adds to them once per query and per batch, never per row, with relaxed
 atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per query and batch.
 

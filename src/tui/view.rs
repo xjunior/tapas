@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 
 use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
-use crate::progress::{SamplerProgress, State, Summary};
+use crate::board::{SamplerProgress, State, Summary};
 
 /// Below this many columns the sidebar replaces the list instead of sitting beside it.
 const WIDE: u16 = 80;
@@ -378,7 +378,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
-    use crate::progress::State;
+    use crate::board::State;
     use crate::tui::model::{SamplerInfo, TableInfo};
 
     fn sampler(state: State, queries: u64, queries_done: u64, written: u64) -> SamplerProgress {

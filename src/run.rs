@@ -6,12 +6,12 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use mysql_async::Opts;
 
+use crate::board::Board;
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
 use crate::output::{Outcome, Output, Sink};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
-use crate::progress::Board;
 use crate::sanitize::{Sanitizer, Seed};
 use crate::source::Source;
 use crate::sql::Dialect;
@@ -33,22 +33,22 @@ pub async fn run(
     output: &Output,
     options: Options,
 ) -> Result<BTreeMap<String, u64>> {
-    run_with_progress(plan, source_url, connections, output, options, None).await
+    run_with_board(plan, source_url, connections, output, options, None).await
 }
 
-/// Like [`run`], and updates `progress` as the samplers run, when there is one. It needs a
-/// [`Board`] with one slot per sampler of `plan`.
+/// Like [`run`], and updates `board` as the samplers run, when there is one. It needs a [`Board`]
+/// with one slot per sampler of `plan`.
 ///
 /// # Panics
 ///
-/// Like [`run`], and if `progress` has fewer slots than `plan` has samplers.
-pub async fn run_with_progress(
+/// Like [`run`], and if `board` has fewer slots than `plan` has samplers.
+pub async fn run_with_board(
     plan: Plan,
     source_url: &str,
     connections: usize,
     output: &Output,
     options: Options,
-    progress: Option<Arc<Board>>,
+    board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, "source")?;
@@ -78,13 +78,13 @@ pub async fn run_with_progress(
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
-    let progress = match progress {
+    let board = match board {
         Some(board) => Some(board),
         None if options.tui => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
         None => None,
     };
     // Started before the output opens, so nothing else prints while it owns the terminal.
-    let display = match &progress {
+    let display = match &board {
         Some(board) if options.tui => {
             board.capture_log();
             let title = format!("{dialect} → {output}");
@@ -102,12 +102,12 @@ pub async fn run_with_progress(
         match Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await {
             Ok(opened) => opened,
             Err(error) => {
-                close_display(display, progress.as_deref());
+                close_display(display, board.as_deref());
                 return Err(error);
             }
         };
     let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, progress.clone()) => extracted,
+        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
         () = interrupt.first() => Err(anyhow!("interrupted")),
     };
     let outcome = if extracted.is_ok() {
@@ -123,7 +123,7 @@ pub async fn run_with_progress(
             ))
         }
     };
-    close_display(display, progress.as_deref());
+    close_display(display, board.as_deref());
     source.disconnect().await;
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error
@@ -134,12 +134,12 @@ pub async fn run_with_progress(
 
 /// Gives the terminal back, if a display took it, and prints the log lines kept while it had
 /// it. Only then does anything else print. A board the caller keeps the log of is left alone.
-fn close_display(display: Option<Tui>, progress: Option<&Board>) {
+fn close_display(display: Option<Tui>, board: Option<&Board>) {
     let Some(display) = display else {
         return;
     };
     display.stop();
-    if let Some(board) = progress {
+    if let Some(board) = board {
         for line in board.take_log() {
             eprintln!("{line}");
         }
