@@ -366,7 +366,7 @@ fn current_deps(
         .iter()
         .map(|(columns, parent)| {
             let columns = columns.clone();
-            if plan.allows_any(parent) {
+            if plan.allows_any(index, parent) {
                 return Dep {
                     columns,
                     allowed: Allowed::AnyValue,

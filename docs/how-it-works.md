@@ -34,7 +34,9 @@ This page is for people changing tapas.
 5. Every table remembers the columns its children follow (`keep`), and named samplers do the same for their own rows. A composite key is remembered as one tuple of literals, `(1, 2)`, which goes into `(a, b) IN (...)` as it is. A key with a NULL part isn't remembered.
 
 A table is **full** when one of its samplers takes every row. An `of` on a full table needs no values: it becomes
-`column IS NOT NULL`.
+`column IS NOT NULL`. The samplers that `deps` and foreign keys add are the exception. They read the child's values, and a
+full child points at only some of its parent's rows, so `owners` is queried with `id IN (<cars.owner_id>)`, not `id IS NOT NULL`.
+The child's values are kept for that, at the cost of one entry per distinct value.
 
 ## Running
 

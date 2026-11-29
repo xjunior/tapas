@@ -354,6 +354,10 @@ pub struct Sampler {
     /// Where the sampler was defined, for messages: `users.yml sampler #2 (users)`.
     #[serde(skip)]
     pub origin: String,
+    /// Whether the plan added the sampler to fetch the parents that a `deps` or foreign key
+    /// points at. Its `of` names the child, whose values are the ones to fetch.
+    #[serde(skip)]
+    pub pulled_in: bool,
 }
 
 impl Sampler {

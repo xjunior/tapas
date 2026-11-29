@@ -7,6 +7,7 @@ mod cycles;
 mod end_to_end;
 mod errors;
 mod foreign_keys;
+mod full_children;
 mod reach;
 mod references;
 mod sanitize;
