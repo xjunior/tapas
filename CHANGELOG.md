@@ -2,6 +2,25 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0](https://github.com/xjunior/tapas/compare/v1.0.1...v1.1.0) (2026-11-29)
+
+
+### Features
+
+* add --max-rows to stop a run that writes too much ([#26](https://github.com/xjunior/tapas/issues/26)) ([b8f3b36](https://github.com/xjunior/tapas/commit/b8f3b3633d2d015f0f2ed959b2b33edb2468a635))
+* add a heartbeat that says what is still running ([#27](https://github.com/xjunior/tapas/issues/27)) ([95c1c52](https://github.com/xjunior/tapas/commit/95c1c52730685fbceca2cc1ba430d8de79159a90))
+* log every query with its rows and time under --debug=full ([#23](https://github.com/xjunior/tapas/issues/23)) ([4c04986](https://github.com/xjunior/tapas/commit/4c049865b011b8037b5cb777cc9250b48ffa59b5))
+
+
+### Bug Fixes
+
+* pull in only the parents a full child points at ([#22](https://github.com/xjunior/tapas/issues/22)) ([58e9686](https://github.com/xjunior/tapas/commit/58e968607bcf724e4df64fbef4f7e526b7590dfd))
+
+
+### Performance Improvements
+
+* ask a table for each value once ([#24](https://github.com/xjunior/tapas/issues/24)) ([37308df](https://github.com/xjunior/tapas/commit/37308df55adbeeaf6fcafba5b82f993ef241eff8))
+
 ## [1.0.1](https://github.com/xjunior/tapas/compare/v1.0.0...v1.0.1) (2026-11-28)
 
 
