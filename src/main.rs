@@ -62,6 +62,12 @@ struct Args {
     #[arg(long, default_value_t = 500)]
     batch_rows: usize,
 
+    /// Stop with an error once the sample holds more rows than this, across all tables, so a
+    /// runaway cycle fails fast. The error names the table with the most rows and the sampler
+    /// that was running. Without it there is no cap.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    max_rows: Option<u64>,
+
     /// Any text that fake values start from. With the same seed, the same original value gets
     /// the same fake one in every run; keep it secret. Without it, each run picks its own.
     #[arg(long, env = "TAPAS_SANITIZE_SEED", hide_env_values = true)]
@@ -138,6 +144,7 @@ async fn main() -> Result<()> {
         sanitize_seed: args.sanitize_seed,
         debug: args.debug.is_some(),
         log_queries: args.debug == Some(DebugLevel::Full),
+        max_rows: args.max_rows,
     };
     let rows = tapas::run(plan, &source, args.connections, &output, options).await?;
 
@@ -202,6 +209,18 @@ mod tests {
         assert_eq!(args.debug, Some(DebugLevel::Values));
         let refused = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--debug=loud"]);
         assert!(refused.is_err(), "only values and full are levels");
+        Ok(())
+    }
+
+    #[test]
+    fn max_rows_is_a_positive_number_when_given() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan"])?;
+        assert_eq!(args.max_rows, None, "there is no cap by default");
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--max-rows", "1000"])?;
+        assert_eq!(args.max_rows, Some(1_000));
+        let error = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--max-rows", "0"])
+            .expect_err("a cap of 0 would stop the first row");
+        assert!(error.to_string().contains("0 is not in 1.."), "{error}");
         Ok(())
     }
 }
