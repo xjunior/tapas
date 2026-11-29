@@ -10,6 +10,7 @@ mod foreign_keys;
 mod full_children;
 mod reach;
 mod references;
+mod repeated_requests;
 mod sanitize;
 mod support;
 mod target;
