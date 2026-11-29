@@ -122,6 +122,8 @@ fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // Before anything is read or connected to, so a refused run costs nothing.
+    check_terminal(args.tui, io::stdout().is_terminal())?;
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
@@ -148,7 +150,6 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    check_terminal(args.tui, io::stdout().is_terminal())?;
     let Some(source) = args.source else {
         unreachable!("clap requires --source without --plan");
     };
