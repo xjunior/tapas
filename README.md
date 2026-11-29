@@ -105,6 +105,8 @@ A few things worth knowing up front:
 - Source and target must be the same kind of database.
 - Foreign keys are followed by default. To follow only the `deps` you wrote, add `foreign_keys: false` to the config
   or pass `--disable-foreign-keys`.
+- Add `--tui` to watch the run on a live screen: the total, and every table's progress, with a filter. See
+  [Command line](docs/cli.md#--tui).
 - Passwords can stay off the command line: see [Command line](docs/cli.md#connection-urls).
 
 There's a fuller config in [tapas.example.yml](tapas.example.yml).

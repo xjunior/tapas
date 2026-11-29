@@ -15,6 +15,7 @@ pub mod sanitize;
 pub mod since;
 pub mod source;
 pub mod sql;
+pub mod tui;
 
 pub use config::Config;
 pub use extract::Options;

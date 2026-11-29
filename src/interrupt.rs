@@ -1,5 +1,7 @@
 //! Ctrl+C handling: counts the interrupts a run gets, and lets tasks wait for them.
 
+use std::sync::Arc;
+
 use tokio::signal;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -8,6 +10,7 @@ use tokio::task::JoinHandle;
 #[must_use = "Ctrl+C is only caught while this is alive"]
 pub struct CtrlC {
     interrupt: Interrupt,
+    presses: Arc<watch::Sender<u8>>,
     listener: JoinHandle<()>,
 }
 
@@ -15,18 +18,29 @@ impl CtrlC {
     /// Starts listening. Only the first two Ctrl+Cs count.
     pub fn listen() -> Self {
         let (sender, receiver) = watch::channel(0u8);
-        let listener = tokio::spawn(async move {
-            for count in 1..=2 {
-                if signal::ctrl_c().await.is_err() {
-                    return;
+        let presses = Arc::new(sender);
+        let listener = tokio::spawn({
+            let presses = Presses(Arc::clone(&presses));
+            async move {
+                for _ in 1..=2 {
+                    if signal::ctrl_c().await.is_err() {
+                        return;
+                    }
+                    presses.press();
                 }
-                sender.send_replace(count);
             }
         });
         Self {
             interrupt: Interrupt { receiver },
+            presses,
             listener,
         }
+    }
+
+    /// Returns a handle that counts as pressing Ctrl+C, for a display that reads the keyboard
+    /// itself and so never gets the signal.
+    pub fn presses(&self) -> Presses {
+        Presses(Arc::clone(&self.presses))
     }
 
     /// Returns a handle for a task to wait for Ctrl+C with.
@@ -38,6 +52,17 @@ impl CtrlC {
 impl Drop for CtrlC {
     fn drop(&mut self) {
         self.listener.abort();
+    }
+}
+
+/// Counts a Ctrl+C that didn't come as a signal.
+#[derive(Debug, Clone)]
+pub struct Presses(Arc<watch::Sender<u8>>);
+
+impl Presses {
+    /// Counts one Ctrl+C. Only the first two count.
+    pub fn press(&self) {
+        self.0.send_modify(|count| *count = (*count + 1).min(2));
     }
 }
 
@@ -69,5 +94,46 @@ impl Interrupt {
         {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn pressing_ctrl_c_by_hand_counts_like_the_signal() {
+        let ctrl_c = CtrlC::listen();
+        let mut interrupt = ctrl_c.interrupt();
+        let presses = ctrl_c.presses();
+        let soon = Duration::from_millis(200);
+
+        assert!(
+            time::timeout(Duration::from_millis(20), interrupt.first())
+                .await
+                .is_err(),
+            "nothing is pressed yet"
+        );
+        presses.press();
+        assert!(
+            time::timeout(soon, interrupt.first()).await.is_ok(),
+            "one press is the first interrupt"
+        );
+        assert!(
+            time::timeout(Duration::from_millis(20), interrupt.second())
+                .await
+                .is_err(),
+            "but not the second"
+        );
+        presses.press();
+        presses.press();
+        assert!(
+            time::timeout(soon, interrupt.second()).await.is_ok(),
+            "a second press is the second interrupt, and more change nothing"
+        );
     }
 }

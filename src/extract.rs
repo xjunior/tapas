@@ -39,6 +39,8 @@ pub struct Options {
     /// The run fails once it has written more rows than this, across all tables. Without one,
     /// there is no cap.
     pub max_rows: Option<u64>,
+    /// Shows a live display of the run's progress, which takes over the terminal.
+    pub tui: bool,
 }
 
 impl Default for Options {
@@ -50,6 +52,7 @@ impl Default for Options {
             debug: false,
             log_queries: false,
             max_rows: None,
+            tui: false,
         }
     }
 }
@@ -257,6 +260,7 @@ pub async fn extract(
         .collect();
     let started = Instant::now();
     let progress = Arc::new(Progress::default());
+    let heartbeat_board = board.clone();
     let context = Arc::new(Shared {
         plan,
         named,
@@ -273,7 +277,7 @@ pub async fn extract(
     });
     // Dropped when the extraction ends, however it ends.
     let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
-        log_at(started, &message);
+        log_at(started, heartbeat_board.as_deref(), &message);
     });
 
     let mut samplers_left: HashMap<&str, usize> = context
@@ -583,7 +587,7 @@ async fn run_queries(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) ->
         context.options.chunk_size,
     );
     if let Some(board) = &context.board {
-        board.start(index, queries.len());
+        board.start(index, queries.len(), sampler.row_cap());
     }
     if queries.is_empty() {
         return Ok(());
@@ -669,8 +673,8 @@ async fn run_query(
         }
         Err(error) => Err(error),
     };
-    if let (Some(board), Ok(rows)) = (&context.board, &ran) {
-        board.query_done(index, *rows);
+    if let (Some(board), Ok(_)) = (&context.board, &ran) {
+        board.query_done(index);
     }
     if context.options.log_queries
         && let Ok(rows) = &ran
@@ -910,6 +914,7 @@ async fn write_batch(
         }
     }
 
+    let returned = batch.len() as u64;
     let mut rows = {
         let dedupe = context.plan.tables[table].dedupe;
         let mut state = lock(&context.tables[table]);
@@ -932,7 +937,7 @@ async fn write_batch(
         rows
     };
     if let Some(board) = &context.board {
-        board.wrote(index, rows.len() as u64);
+        board.wrote(index, returned, rows.len() as u64);
     }
     if let Err(written) = context.row_cap.add(rows.len() as u64) {
         let max = context
@@ -1003,18 +1008,38 @@ fn row_hash(row: &[Vec<u8>]) -> u128 {
     hasher.digest128()
 }
 
+/// Prints a line of the run's log, or keeps it on the progress board when a display owns the
+/// terminal.
 fn log(context: &Shared, message: &str) {
-    log_at(context.started, message);
+    log_at(context.started, context.board.as_deref(), message);
 }
 
-/// Prints `message` with the time since `started`.
-fn log_at(started: Instant, message: &str) {
-    eprintln!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
+/// Prints `message` with the time since `started`, or keeps it on `board` when a display owns the
+/// terminal.
+fn log_at(started: Instant, board: Option<&Board>, message: &str) {
+    let line = format!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
+    match board {
+        Some(board) if board.captures_log() => board.log(line),
+        Some(_) | None => eprintln!("{line}"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {
+        let board = Board::new_with_samplers(0);
+        board.capture_log();
+
+        // The heartbeat logs through the same function as the extraction.
+        log_at(Instant::now(), Some(&board), "still running: orders");
+
+        let kept = board.take_log();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].ends_with("] still running: orders"), "{kept:?}");
+    }
 
     #[test]
     fn a_query_line_shows_its_sampler_rows_time_and_sql() {

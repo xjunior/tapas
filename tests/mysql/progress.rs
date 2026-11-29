@@ -45,6 +45,7 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
     }
     let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+    board.capture_log();
 
     let rows = tapas::run_with_progress(
         plan.clone(),
@@ -93,6 +94,13 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
             );
         }
     }
+
+    let log = board.take_log();
+    assert!(
+        log.iter()
+            .any(|line| line.ends_with("orders: done, 4 rows")),
+        "the run's log lines land on the board, not on the terminal: {log:?}"
+    );
 
     connection
         .query_drop("DROP DATABASE tapas_progress_source; DROP DATABASE tapas_progress_target")

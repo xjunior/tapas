@@ -3,7 +3,9 @@
 //! Everything here comes from what tapas already knows: how many queries a sampler runs, and how
 //! many rows they return. Nothing asks the source for more.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::mem;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 /// Where a sampler is in its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,8 @@ struct Counters {
     state: AtomicU8,
     queries: AtomicU64,
     queries_done: AtomicU64,
+    /// The most rows the sampler's `limit` lets it take, or 0 for no limit.
+    row_cap: AtomicU64,
     round: AtomicU32,
     returned: AtomicU64,
     written: AtomicU64,
@@ -41,6 +45,8 @@ struct Counters {
 #[derive(Debug)]
 pub struct Board {
     samplers: Vec<Counters>,
+    capture: AtomicBool,
+    log: Mutex<Vec<String>>,
 }
 
 impl Board {
@@ -49,29 +55,66 @@ impl Board {
     pub fn new_with_samplers(samplers: usize) -> Self {
         Self {
             samplers: (0..samplers).map(|_| Counters::default()).collect(),
+            capture: AtomicBool::new(false),
+            log: Mutex::default(),
         }
     }
 
-    /// Marks sampler `index` as running its `queries` queries.
-    pub fn start(&self, index: usize, queries: usize) {
+    /// Keeps the run's log lines here, for [`Board::take_log`], instead of printing them. A
+    /// display that owns the terminal needs that, since printed lines would tear it.
+    pub fn capture_log(&self) {
+        self.capture.store(true, Ordering::Relaxed);
+    }
+
+    /// Returns whether log lines are kept here.
+    #[must_use]
+    pub fn captures_log(&self) -> bool {
+        self.capture.load(Ordering::Relaxed)
+    }
+
+    /// Keeps a log line. Only a few come per sampler, so the lock is held for a moment.
+    pub fn log(&self, line: String) {
+        self.log
+            .lock()
+            .expect("no task panics while it holds the log")
+            .push(line);
+    }
+
+    /// Returns the log lines kept so far, oldest first, and forgets them.
+    #[must_use]
+    pub fn take_log(&self) -> Vec<String> {
+        mem::take(
+            &mut *self
+                .log
+                .lock()
+                .expect("no task panics while it holds the log"),
+        )
+    }
+
+    /// Marks sampler `index` as running its `queries` queries, taking at most `row_cap` rows.
+    pub fn start(&self, index: usize, queries: usize, row_cap: Option<u64>) {
         let counters = &self.samplers[index];
         counters.queries.store(queries as u64, Ordering::Relaxed);
+        counters
+            .row_cap
+            .store(row_cap.unwrap_or(0), Ordering::Relaxed);
         counters.queries_done.store(0, Ordering::Relaxed);
         counters.state.store(1, Ordering::Relaxed);
     }
 
-    /// Counts one finished query of sampler `index`, which returned `rows` rows.
-    pub fn query_done(&self, index: usize, rows: u64) {
-        let counters = &self.samplers[index];
-        counters.queries_done.fetch_add(1, Ordering::Relaxed);
-        counters.returned.fetch_add(rows, Ordering::Relaxed);
+    /// Counts one finished query of sampler `index`.
+    pub fn query_done(&self, index: usize) {
+        self.samplers[index]
+            .queries_done
+            .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Counts `rows` rows of sampler `index` that were written.
-    pub fn wrote(&self, index: usize, rows: u64) {
-        self.samplers[index]
-            .written
-            .fetch_add(rows, Ordering::Relaxed);
+    /// Counts a batch of sampler `index`: the rows its queries `returned`, and how many of them
+    /// were `written`, once the rows the table already had are dropped.
+    pub fn wrote(&self, index: usize, returned: u64, written: u64) {
+        let counters = &self.samplers[index];
+        counters.returned.fetch_add(returned, Ordering::Relaxed);
+        counters.written.fetch_add(written, Ordering::Relaxed);
     }
 
     /// Records that sampler `index` is on round `round` of its cycle.
@@ -93,6 +136,10 @@ impl Board {
                 state: State::from_u8(counters.state.load(Ordering::Relaxed)),
                 queries: counters.queries.load(Ordering::Relaxed),
                 queries_done: counters.queries_done.load(Ordering::Relaxed),
+                row_cap: match counters.row_cap.load(Ordering::Relaxed) {
+                    0 => None,
+                    cap => Some(cap),
+                },
                 round: counters.round.load(Ordering::Relaxed),
                 returned: counters.returned.load(Ordering::Relaxed),
                 written: counters.written.load(Ordering::Relaxed),
@@ -108,6 +155,8 @@ pub struct SamplerProgress {
     /// How many queries it runs. 0 until it starts.
     pub queries: u64,
     pub queries_done: u64,
+    /// The most rows its `limit` lets it take. Without one, how many it will return is unknown.
+    pub row_cap: Option<u64>,
     /// The round of its cycle, or 0 when it isn't in one.
     pub round: u32,
     /// Rows its queries returned.
@@ -118,13 +167,26 @@ pub struct SamplerProgress {
 
 impl SamplerProgress {
     /// Returns how far along it is, from 0.0 to 1.0: nothing while it waits, the share of its
-    /// queries that finished while it runs, and everything once it's done.
+    /// queries that finished while it runs (or of the rows its `limit` allows, if that's more),
+    /// and everything once it's done.
     #[must_use]
     pub fn fraction(&self) -> f64 {
         match self.state {
             State::Waiting => 0.0,
-            State::Running if self.queries == 0 => 0.0,
-            State::Running => (self.queries_done as f64 / self.queries as f64).min(1.0),
+            State::Running => {
+                let by_queries = if self.queries == 0 {
+                    0.0
+                } else {
+                    self.queries_done as f64 / self.queries as f64
+                };
+                // A `limit` says how many rows to expect, so rows show progress inside one long
+                // query. Without one the total is unknown, and nothing is guessed.
+                let by_rows = match self.row_cap {
+                    Some(cap) if cap > 0 => self.returned as f64 / cap as f64,
+                    Some(_) | None => 0.0,
+                };
+                by_queries.max(by_rows).min(1.0)
+            }
             State::Done => 1.0,
         }
     }
@@ -182,10 +244,34 @@ mod tests {
             state,
             queries,
             queries_done,
+            row_cap: None,
             round: 0,
             returned: 0,
             written: 0,
         }
+    }
+
+    #[test]
+    fn a_running_sampler_with_a_row_cap_is_as_far_as_its_rows_if_that_is_more() {
+        let mut capped = progress(State::Running, 10, 0);
+        capped.row_cap = Some(100);
+        capped.returned = 50;
+        assert_eq!(
+            capped.fraction(),
+            0.5,
+            "half the rows it may take, in one long query"
+        );
+
+        capped.queries_done = 6;
+        capped.returned = 10;
+        assert_eq!(capped.fraction(), 0.6, "whichever shows more progress");
+
+        capped.returned = 400;
+        assert_eq!(capped.fraction(), 1.0, "rows past the cap never pass 100%");
+
+        capped.row_cap = Some(0);
+        capped.queries_done = 5;
+        assert_eq!(capped.fraction(), 0.5, "a cap of nothing says nothing");
     }
 
     #[test]
@@ -250,13 +336,26 @@ mod tests {
     }
 
     #[test]
+    fn captured_log_lines_come_back_once_and_in_order() {
+        let board = Board::new_with_samplers(0);
+        assert!(!board.captures_log(), "lines are printed unless asked for");
+        board.capture_log();
+        assert!(board.captures_log());
+
+        board.log("first".to_string());
+        board.log("second".to_string());
+        assert_eq!(board.take_log(), ["first", "second"]);
+        assert!(board.take_log().is_empty(), "taking them forgets them");
+    }
+
+    #[test]
     fn the_board_follows_a_sampler_from_start_to_finish() {
         let board = Board::new_with_samplers(2);
         assert_eq!(board.snapshot()[0].state, State::Waiting);
 
-        board.start(0, 3);
-        board.query_done(0, 100);
-        board.wrote(0, 90);
+        board.start(0, 3, Some(500));
+        board.query_done(0);
+        board.wrote(0, 100, 90);
         board.round(0, 2);
         let seen = board.snapshot();
         assert_eq!(
@@ -265,6 +364,7 @@ mod tests {
                 state: State::Running,
                 queries: 3,
                 queries_done: 1,
+                row_cap: Some(500),
                 round: 2,
                 returned: 100,
                 written: 90,

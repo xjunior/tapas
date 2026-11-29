@@ -118,6 +118,8 @@ The rest of this page is the detail, for people changing tapas.
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction. |
+| `progress` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
+| `tui` | The `--tui` screen: draws a snapshot of the progress and handles the keys. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
 ### From config to plan
@@ -189,6 +191,17 @@ sanitized values are rewritten, each in the buffer that held its literal.
 Duplicates and kept values are worked out before sanitizing, from the original values. A fake's seed is
 `xxh3_128(original value, lowercased)`, seeded by the run's seed mixed with the fake's name. The table and column
 aren't part of it, which is what makes the same value's fake the same everywhere.
+
+### Progress
+
+`progress` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
+and the rows it returned and wrote. `extract` adds to them once per query and per batch, never per row, with relaxed
+atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per query and batch.
+
+The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
+extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it
+shows query counts, not row percentages: a row total would take a `COUNT(*)` per query. See
+[`--tui`](cli.md#--tui).
 
 ### Writing
 

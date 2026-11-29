@@ -15,6 +15,7 @@ use crate::progress::Board;
 use crate::sanitize::{Sanitizer, Seed};
 use crate::source::Source;
 use crate::sql::Dialect;
+use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
 /// database. Returns the number of rows written per table.
@@ -77,10 +78,36 @@ pub async fn run_with_progress(
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
+    let progress = match progress {
+        Some(board) => Some(board),
+        None if options.tui => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
+        None => None,
+    };
+    // Started before the output opens, so nothing else prints while it owns the terminal.
+    let display = match &progress {
+        Some(board) if options.tui => {
+            board.capture_log();
+            let title = format!("{dialect} → {output}");
+            match Tui::try_start(&plan, Arc::clone(board), title, ctrl_c.presses()) {
+                Ok(display) => Some(display),
+                Err(error) => {
+                    source.disconnect().await;
+                    return Err(error);
+                }
+            }
+        }
+        Some(_) | None => None,
+    };
     let (sink, sender) =
-        Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await?;
+        match Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                close_display(display, progress.as_deref());
+                return Err(error);
+            }
+        };
     let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, progress) => extracted,
+        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, progress.clone()) => extracted,
         () = interrupt.first() => Err(anyhow!("interrupted")),
     };
     let outcome = if extracted.is_ok() {
@@ -96,12 +123,27 @@ pub async fn run_with_progress(
             ))
         }
     };
+    close_display(display, progress.as_deref());
     source.disconnect().await;
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error
     // says why, so it comes first.
     written?;
     extracted
+}
+
+/// Gives the terminal back, if a display took it, and prints the log lines kept while it had
+/// it. Only then does anything else print. A board the caller keeps the log of is left alone.
+fn close_display(display: Option<Tui>, progress: Option<&Board>) {
+    let Some(display) = display else {
+        return;
+    };
+    display.stop();
+    if let Some(board) = progress {
+        for line in board.take_log() {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Returns the foreign keys between tables of the database at `source_url`, which
