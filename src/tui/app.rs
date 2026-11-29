@@ -148,6 +148,7 @@ mod tests {
                 })
                 .collect(),
             samplers: Vec::new(),
+            cycles: Vec::new(),
         }
     }
 

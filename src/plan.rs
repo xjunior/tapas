@@ -393,6 +393,10 @@ impl Plan {
             self.tables.len(),
             self.samplers.len()
         );
+        if let Some(summary) = summarize_cycles(&self.cycles) {
+            out.push_str(&summary);
+            out.push('\n');
+        }
         let since_line: String = match self.since {
             None if timed > 0 => "--since: not given, so a run would refuse to start\n".to_string(),
             None => "--since: not needed\n".to_string(),
@@ -608,6 +612,18 @@ fn join<T: Display>(names: &BTreeSet<T>) -> String {
     names.join(", ")
 }
 
+/// Returns how many cycles there are and how many tables they hold, such as
+/// `cycles: 2 (5 tables)`, or `None` when there are none.
+#[must_use]
+pub fn summarize_cycles(cycles: &[Vec<String>]) -> Option<String> {
+    if cycles.is_empty() {
+        return None;
+    }
+    let tables: usize = cycles.iter().map(Vec::len).sum();
+    let noun = if tables == 1 { "table" } else { "tables" };
+    Some(format!("cycles: {} ({tables} {noun})", cycles.len()))
+}
+
 /// Groups tables into strongly connected components with Tarjan's algorithm. Returns the tables
 /// in an order where every table comes after the tables it depends on (members of a cycle sit
 /// together, by name), and the cycles: components of several tables, or of one that depends on
@@ -801,6 +817,16 @@ samplers:
         assert!(error.contains("--since ever"), "{error}");
 
         plan(SHOP)?.check_since()
+    }
+
+    #[test]
+    fn says_how_many_cycles_there_are_and_how_many_tables_they_hold() -> Result<()> {
+        let described = plan_since(PROJECTS, "2 weeks")?.describe(Dialect::MySql);
+        assert!(described.contains("cycles: 1 (2 tables)\n"), "{described}");
+
+        let plain = plan_since(TIMED, "2 weeks")?.describe(Dialect::MySql);
+        assert!(!plain.contains("cycles"), "no cycle, no line: {plain}");
+        Ok(())
     }
 
     #[test]

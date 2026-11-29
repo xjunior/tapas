@@ -230,19 +230,22 @@ terminal. When the run succeeds the screen stays up, frozen at the end, so you c
 ```
 ┌ tapas · mysql → db:3306/shop_dev ───────────────────────────────── 00:02:41 ┐
 │ Total  ██████████████████░░░░░░░░░░░░  62%   18/29 samplers   1,284,903 rows │
-│        tables: 9 done · 4 running · 3 waiting                                │
+│        tables: 9 done · 4 running · 3 waiting · cycles: 1 (1 table)          │
 └──────────────────────────────────────────────────────────────────────────────┘
  Filter: ord█   2 of 16
- Table                Progress                 %           Rows  Samplers
- ✓ users              ██████████████████████  100%        48,210  2/2
- ▶ orders             ████████████░░░░░░░░░░   58%       612,004  1/3
- ↻ categories         ███████████░░░░░░░░░░░  round 3      1,802  0/1
- · invoices           ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
+ Table                         Progress                 %           Rows  Samplers
+ ✓ users                       ██████████████████████  100%        48,210  2/2
+ ▶ orders                      ████████████░░░░░░░░░░   58%       612,004  1/3
+ ↻ categories (cycle 1)        ███████████░░░░░░░░░░░  round 3      1,802  0/1
+ · invoices                    ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
 ```
 
 Type to filter tables by name. `↑` `↓` move, `Enter` opens a sidebar with each sampler of the table (its progress, the
 rows it returned and wrote, and the tables it waits on), and `Esc` closes it, then clears the filter. `Ctrl+C` stops the
 run as it does without `--tui`: a target rolls back.
+
+The header counts the [cycles](configuration.md#cycles) and the tables in them. A table in one is tagged with its
+cycle's number, and its sidebar lists the tables of that cycle, each marked done or not.
 
 tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler is
 at the share of its queries that finished, 0% while it waits and 100% once it's done, even if a `limit` stopped it
@@ -288,7 +291,8 @@ phones  (after users; sanitizes number: fake phone)
 
 - `<orders.user_id>` stands for the values found when the sample runs.
 - Samplers that `deps` adds show up as "pulled in by".
-- Tables in a cycle say so, and the samplers that run in rounds are marked "(in rounds)".
+- Tables in a cycle say so, and the samplers that run in rounds are marked "(in rounds)". When there are cycles, a
+  line such as `cycles: 55 (123 tables)` counts them and the tables they hold.
 - With [`sanitize:`](sanitization.md), a line counts the rules for every table, and each table lists its own rules,
   as in `users  (every row; sanitizes ssn: fake ssn, login: template user_{id})`.
 
