@@ -113,6 +113,36 @@ A few things follow from that:
 - A sampler with only `deps` takes no rows. The table's rows come only from its other samplers and from `deps` that
   point at it.
 
+### Which one do I use?
+
+They differ in where you write them and what they cover.
+
+| | `deps` | `of` |
+| --- | --- | --- |
+| Written on | The table that **points** (`orders`, with `user_id: users.id`). | The table that **receives** rows (`line_items`, with `order_id: orders.id`). |
+| Reads as | "Whatever my rows point at comes along." | "Take the rows that belong to rows already in the sample." |
+| Covers | The whole table: every row, however it got in. Followed up the chain. | Only the sampler it's on. |
+| Typical direction | Up, to parents. | Down, to children. |
+| Effect | Grows the sample just enough to keep references whole. | Keeps a table down to the rows that belong to the sample. |
+
+**Use `deps`** when a table you sample points at rows you must also have, and the schema has no foreign key for it.
+**Use `of`** when a table is only worth having for the rows of another: line items for orders, comments for posts.
+
+**Avoid `deps`**
+- when a foreign key already says it. tapas follows foreign keys by default, so a `deps` entry for the same reference
+  adds nothing. Write each reference once.
+- to select rows. `deps` only adds the rows a table points at; it never takes the table's children.
+- to follow a [named sampler](#following-one-sampler). Use `of`.
+
+**Avoid `of`**
+- to pull in parents. It works on one sampler only, so other ways into `orders` (another sampler, a foreign key)
+  bring no users. Write `deps` on `orders` once instead.
+- when you want every row of the child. Use `limit: all`.
+- to start a sample. With no `limit` and no `of`, a sampler takes no rows. Start from a table with a `limit`.
+- in a cycle with a row count. A sampler that runs in rounds can't cap its rows; see
+  [Limitations](limitations.md#configuration).
+- to mean "or". Several `of` entries must all match. For "either", write two samplers.
+
 ### Several columns
 
 A key made of several columns is one reference. Write it as a list item, with every column pointing at the same
