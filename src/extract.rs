@@ -39,8 +39,6 @@ pub struct Options {
     /// The run fails once it has written more rows than this, across all tables. Without one,
     /// there is no cap.
     pub max_rows: Option<u64>,
-    /// Shows a live display of the run's progress, which takes over the terminal.
-    pub tui: bool,
 }
 
 impl Default for Options {
@@ -52,7 +50,6 @@ impl Default for Options {
             debug: false,
             log_queries: false,
             max_rows: None,
-            tui: false,
         }
     }
 }

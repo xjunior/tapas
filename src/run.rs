@@ -33,7 +33,41 @@ pub async fn run(
     output: &Output,
     options: Options,
 ) -> Result<BTreeMap<String, u64>> {
-    run_with_board(plan, source_url, connections, output, options, None).await
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        None,
+        Screen::Off,
+    )
+    .await
+}
+
+/// Like [`run`], and shows a live display of the progress, which takes over the terminal until
+/// the user closes it once the run succeeds. The caller makes sure stdout is a terminal.
+///
+/// # Panics
+///
+/// Like [`run`].
+pub async fn run_with_tui(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+) -> Result<BTreeMap<String, u64>> {
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        None,
+        Screen::Tui,
+    )
+    .await
 }
 
 /// Like [`run`], and updates `board` as the samplers run, when there is one. It needs a [`Board`]
@@ -49,6 +83,34 @@ pub async fn run_with_board(
     output: &Output,
     options: Options,
     board: Option<Arc<Board>>,
+) -> Result<BTreeMap<String, u64>> {
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        board,
+        Screen::Off,
+    )
+    .await
+}
+
+/// Whether a run shows a live display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Off,
+    Tui,
+}
+
+async fn run_on(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+    board: Option<Arc<Board>>,
+    screen: Screen,
 ) -> Result<BTreeMap<String, u64>> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, "source")?;
@@ -78,14 +140,14 @@ pub async fn run_with_board(
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
-    let board = match board {
-        Some(board) => Some(board),
-        None if options.tui => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
-        None => None,
+    let board = match (board, screen) {
+        (Some(board), Screen::Off | Screen::Tui) => Some(board),
+        (None, Screen::Tui) => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
+        (None, Screen::Off) => None,
     };
     // Started before the output opens, so nothing else prints while it owns the terminal.
     let display = match &board {
-        Some(board) if options.tui => {
+        Some(board) if screen == Screen::Tui => {
             board.capture_log();
             let title = format!("{dialect} → {output}");
             match Tui::try_start(&plan, Arc::clone(board), title, ctrl_c.presses()) {

@@ -165,9 +165,12 @@ async fn main() -> Result<()> {
         debug: args.debug.is_some(),
         log_queries: args.debug == Some(DebugLevel::Full),
         max_rows: args.max_rows,
-        tui: args.tui,
     };
-    let rows = tapas::run(plan, &source, args.connections, &output, options).await?;
+    let rows = if args.tui {
+        tapas::run_with_tui(plan, &source, args.connections, &output, options).await?
+    } else {
+        tapas::run(plan, &source, args.connections, &output, options).await?
+    };
 
     let total: u64 = rows.values().sum();
     eprintln!();
