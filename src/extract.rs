@@ -30,6 +30,8 @@ pub struct Options {
     /// Errors show the values they're about, such as every row of a statement the target
     /// refused. Off by default, so errors that end up in logs hold no data.
     pub debug: bool,
+    /// Logs every query as it finishes, with its rows and time.
+    pub log_queries: bool,
 }
 
 impl Default for Options {
@@ -39,6 +41,7 @@ impl Default for Options {
             batch_rows: 500,
             sanitize_seed: None,
             debug: false,
+            log_queries: false,
         }
     }
 }
@@ -406,27 +409,41 @@ async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Res
     if queries.is_empty() {
         return Ok(());
     }
+    let total = queries.len();
     log(
         context,
-        &format!("{}: running {} queries", sampler.origin, queries.len()),
+        &format!("{}: running {total} queries", sampler.origin),
     );
 
     if let Some(limit) = sampler.row_cap() {
         // Chunks run one after another so the limit holds across all of them.
         let mut remaining = limit;
-        for query in queries {
+        for (chunk, query) in queries.into_iter().enumerate() {
             if remaining == 0 {
                 break;
             }
-            remaining -= run_query(context, index, query, Some(remaining))
-                .await?
-                .min(remaining);
+            remaining -= run_query(
+                context,
+                index,
+                Chunk {
+                    number: chunk,
+                    of: total,
+                },
+                query,
+                Some(remaining),
+            )
+            .await?
+            .min(remaining);
         }
     } else {
         let mut running = JoinSet::new();
-        for query in queries {
+        for (chunk, query) in queries.into_iter().enumerate() {
             let context = Arc::clone(context);
-            running.spawn(async move { run_query(&context, index, query, None).await });
+            let chunk = Chunk {
+                number: chunk,
+                of: total,
+            };
+            running.spawn(async move { run_query(&context, index, chunk, query, None).await });
         }
         while let Some(finished) = running.join_next().await {
             finished.context("query task panicked")??;
@@ -440,10 +457,12 @@ async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Res
 async fn run_query(
     context: &Shared,
     index: usize,
+    chunk: Chunk,
     mut query: Vec<u8>,
     limit: Option<u64>,
 ) -> Result<u64> {
     push_limit(&mut query, limit);
+    let started = Instant::now();
     let table = context.plan.samplers[index].table.as_str();
     let batcher = context
         .source
@@ -456,7 +475,42 @@ async fn run_query(
         Ok(None) => Ok(0),
         Err(error) => Err(error),
     };
+    if context.options.log_queries
+        && let Ok(rows) = &ran
+    {
+        let origin = &context.plan.samplers[index].origin;
+        let elapsed = started.elapsed().as_secs_f64();
+        log(
+            context,
+            &query_line(origin, chunk.number, chunk.of, elapsed, *rows, &query),
+        );
+    }
     ran.with_context(|| format!("running {}", shown_query(context, index, &query, limit)))
+}
+
+/// Which of a sampler's queries one is.
+#[derive(Debug, Clone, Copy)]
+struct Chunk {
+    /// Counted from 0.
+    number: usize,
+    of: usize,
+}
+
+/// The log line for a finished query: which one it is, how many rows it returned, how long it
+/// took, and the SQL as sent.
+fn query_line(
+    origin: &str,
+    chunk: usize,
+    of: usize,
+    seconds: f64,
+    rows: u64,
+    query: &[u8],
+) -> String {
+    format!(
+        "query {}/{of} of {origin}: {rows} rows in {seconds:.2}s: {}",
+        chunk + 1,
+        String::from_utf8_lossy(query)
+    )
 }
 
 /// A query of sampler `index` as its errors show it: in full with `debug`, or else as its
@@ -719,6 +773,22 @@ fn log(context: &Shared, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_line_shows_its_sampler_rows_time_and_sql() {
+        let line = query_line(
+            "a/tapas.yml sampler #3 (users)",
+            2,
+            4,
+            1.5,
+            120,
+            b"SELECT 1",
+        );
+        assert_eq!(
+            line,
+            "query 3/4 of a/tapas.yml sampler #3 (users): 120 rows in 1.50s: SELECT 1"
+        );
+    }
 
     fn row(values: &[&[u8]]) -> Vec<Vec<u8>> {
         values.iter().map(|value| value.to_vec()).collect()
