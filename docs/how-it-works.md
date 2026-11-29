@@ -15,6 +15,7 @@ This page is for people changing tapas.
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
 | `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover and the foreign keys. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
+| `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
@@ -51,6 +52,12 @@ The child's values are kept for that, at the cost of one entry per distinct valu
   tapas keeps one entry per distinct value asked, which is at most the values children keep.
 - Rows stream into batches. A batch drops rows the table already has, keeps the values children need, replaces
   sanitized values, and goes to the writer as one `INSERT`.
+
+The log has a heartbeat (`heartbeat`): every 60 seconds a task prints what still runs, as
+[the command line](cli.md#heartbeat) shows. `Progress` holds the samplers and cycles in flight, a count of queries
+and a count of rows written. A guard registers each sampler, cycle and query, and removes it when it ends, however it
+ends. Rows are added once per batch, never per row, and the lock on the list is never held across an `.await`. The
+task is dropped, and so stops, when the extraction ends.
 
 Duplicates are found by hashing each row with 128-bit xxh3. Tables with a single sampler, outside any cycle, skip that.
 

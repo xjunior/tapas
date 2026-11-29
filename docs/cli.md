@@ -282,6 +282,18 @@ tapas uses gzip's fastest level, so compressing doesn't slow the run. The file i
 
 Progress goes to stderr. Each run ends with the row count per table, the total and the time taken.
 
+### Heartbeat
+
+A slow query or a long cycle can keep the log quiet for hours. So every 60 seconds, while anything runs, tapas
+prints a line with what is still running, longest first, the queries in flight and the rows written so far:
+
+```
+[3725.41s] still running: apps/shop/tapas.yml sampler #3 (orders) for 1h02m, cycle orders, users for 5m07s; 3 queries in flight; 1234567 rows written
+```
+
+It names the five that have run longest and counts the rest (`, and 2 more`). A duration reads `45s`, `5m07s` or
+`1h02m`. The line stops when the extraction ends.
+
 ## Exit status
 
 `0` on success. Anything else is an error, and tapas prints its cause, such as a typo in a config, a table that
