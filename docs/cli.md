@@ -17,6 +17,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. |
+| `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. No cap without it. |
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
 | `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |
 
@@ -141,6 +142,24 @@ As soon as any sampler has a `limit` with `since`, `--since` is required, so a f
 By default tapas reads the source's foreign keys, with one query, and follows them as well as the config's `deps`.
 `--disable-foreign-keys` follows only the config's, and overrides `foreign_keys: true` in the config. See
 [Foreign keys](configuration.md#foreign-keys).
+
+## `--max-rows`
+
+A safety cap on the rows written across all tables, so a runaway cycle fails in minutes, not hours. Once a batch
+takes the total over `<N>`, the run stops with an error that gives the total, the table with the most rows so far, and
+the sampler that was running, as the usual error context does:
+
+```
+Error: pulled in by orders.user_id
+
+Caused by:
+    0: running SELECT * FROM `users` WHERE `id` IS NOT NULL
+    1: stopped after writing 1003 rows, over --max-rows 1000; orders has the most rows (900)
+```
+
+It counts the rows in the per-table counts at the end of a run, after duplicates are dropped. `<N>` must be at least 1.
+A failed run discards its output as any other failure does: see [The output](#the-output) and [`--target`](#--target).
+Rows are counted per batch of `--batch-rows`, and queries run in parallel, so the total in the error can pass `<N>` by a few batches.
 
 ## `--sanitize-seed`
 
