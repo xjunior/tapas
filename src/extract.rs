@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
 use crate::config::{Columns, Sampler};
+use crate::heartbeat::{self, Heartbeat, Progress};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -140,6 +141,7 @@ struct Shared {
     named: HashMap<String, Mutex<TableState>>,
     requested: Mutex<Requested>,
     started: Instant,
+    progress: Arc<Progress>,
 }
 
 /// Extracts every sampler's rows, sending INSERT statements to `output` with the values
@@ -171,6 +173,8 @@ pub async fn extract(
             (name.clone(), Mutex::new(state))
         })
         .collect();
+    let started = Instant::now();
+    let progress = Arc::new(Progress::default());
     let context = Arc::new(Shared {
         plan,
         named,
@@ -180,7 +184,12 @@ pub async fn extract(
         output,
         sanitizer,
         tables,
-        started: Instant::now(),
+        started,
+        progress: Arc::clone(&progress),
+    });
+    // Dropped when the extraction ends, however it ends.
+    let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
+        log_at(started, &message);
     });
 
     let mut samplers_left: HashMap<&str, usize> = context
@@ -297,6 +306,9 @@ fn start_ready(
         started.cycles[cycle] = true;
         let context = Arc::clone(context);
         running.spawn(async move {
+            let _running = context
+                .progress
+                .start_unit(format!("cycle {}", context.plan.cycles[cycle].join(", ")));
             run_cycle(&context, cycle)
                 .await
                 .with_context(|| format!("cycle {}", context.plan.cycles[cycle].join(", ")))?;
@@ -465,6 +477,7 @@ async fn run_sampler(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) ->
         return Ok(());
     }
     let total = queries.len();
+    let _running = context.progress.start_unit(sampler.origin.clone());
     log(
         context,
         &format!("{}: running {total} queries", sampler.origin),
@@ -518,6 +531,7 @@ async fn run_query(
 ) -> Result<u64> {
     push_limit(&mut query, limit);
     let started = Instant::now();
+    let _running = context.progress.start_query();
     let table = context.plan.samplers[index].table.as_str();
     let batcher = context
         .source
@@ -787,6 +801,7 @@ async fn write_batch(
             rows.push(row);
         }
         state.rows += rows.len() as u64;
+        context.progress.add_rows(rows.len() as u64);
         rows
     };
 
@@ -846,10 +861,12 @@ fn row_hash(row: &[Vec<u8>]) -> u128 {
 }
 
 fn log(context: &Shared, message: &str) {
-    eprintln!(
-        "[{:>7.2}s] {message}",
-        context.started.elapsed().as_secs_f64()
-    );
+    log_at(context.started, message);
+}
+
+/// Prints `message` with the time since `started`.
+fn log_at(started: Instant, message: &str) {
+    eprintln!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
 }
 
 #[cfg(test)]
