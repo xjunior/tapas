@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,9 @@ pub struct Options {
     pub debug: bool,
     /// Logs every query as it finishes, with its rows and time.
     pub log_queries: bool,
+    /// The run fails once it has written more rows than this, across all tables. Without one,
+    /// there is no cap.
+    pub max_rows: Option<u64>,
 }
 
 impl Default for Options {
@@ -42,6 +46,7 @@ impl Default for Options {
             sanitize_seed: None,
             debug: false,
             log_queries: false,
+            max_rows: None,
         }
     }
 }
@@ -121,6 +126,53 @@ impl Requested {
     }
 }
 
+/// Counts the rows written across all tables against `Options::max_rows`. An atomic, so the
+/// per-batch check takes no lock.
+#[derive(Debug, Default)]
+struct RowCap {
+    max: Option<u64>,
+    written: AtomicU64,
+}
+
+impl RowCap {
+    fn new(max: Option<u64>) -> Self {
+        Self {
+            max,
+            written: AtomicU64::new(0),
+        }
+    }
+
+    /// Counts `rows` more written rows. Fails with the total so far once it is over the cap.
+    fn add(&self, rows: u64) -> Result<(), u64> {
+        let total = self.written.fetch_add(rows, Ordering::Relaxed) + rows;
+        match self.max {
+            Some(max) if total > max => Err(total),
+            Some(_) | None => Ok(()),
+        }
+    }
+}
+
+/// The error for a run that wrote `written` rows, over the cap `max`. It names the table with
+/// the most rows among `tables`, taking the first by name on a tie.
+fn too_many_rows<'name>(
+    written: u64,
+    max: u64,
+    tables: impl Iterator<Item = (&'name str, u64)>,
+) -> anyhow::Error {
+    let mut most: Option<(&str, u64)> = None;
+    for (name, rows) in tables {
+        match most {
+            Some((first, count)) if count > rows || (count == rows && first < name) => {}
+            Some(_) | None => most = Some((name, rows)),
+        }
+    }
+    let (name, rows) = most.expect("a plan has at least one table when rows were written");
+    anyhow!(
+        "stopped after writing {written} rows, over --max-rows {max}; \
+         {name} has the most rows ({rows})"
+    )
+}
+
 fn lock(state: &Mutex<TableState>) -> MutexGuard<'_, TableState> {
     state
         .lock()
@@ -139,6 +191,7 @@ struct Shared {
     /// Keys of named samplers' own rows; only `keys` is used.
     named: HashMap<String, Mutex<TableState>>,
     requested: Mutex<Requested>,
+    row_cap: RowCap,
     started: Instant,
 }
 
@@ -180,6 +233,7 @@ pub async fn extract(
         output,
         sanitizer,
         tables,
+        row_cap: RowCap::new(options.max_rows),
         started: Instant::now(),
     });
 
@@ -789,6 +843,19 @@ async fn write_batch(
         state.rows += rows.len() as u64;
         rows
     };
+    if let Err(written) = context.row_cap.add(rows.len() as u64) {
+        let max = context
+            .options
+            .max_rows
+            .expect("only a run with a cap goes over it");
+        // Only on the way out, so locking each table here costs nothing on the hot path.
+        let counts: BTreeMap<&str, u64> = context
+            .tables
+            .iter()
+            .map(|(name, state)| (name.as_str(), lock(state).rows))
+            .collect();
+        return Err(too_many_rows(written, max, counts.into_iter()));
+    }
 
     // After dedupe and keys, which need the original values, and only for rows that are written.
     if !sanitize.is_empty() {
@@ -963,5 +1030,36 @@ for a connection: SELECT 1"
             "moving a byte between columns makes another row"
         );
         assert_ne!(row_hash(&row(&[b"a", b""])), row_hash(&row(&[b"a"])));
+    }
+
+    #[test]
+    fn the_cap_trips_once_the_total_is_over_it() {
+        let cap = RowCap::new(Some(10));
+        assert_eq!(cap.add(6), Ok(()));
+        assert_eq!(cap.add(4), Ok(()), "exactly the cap is allowed");
+        assert_eq!(cap.add(1), Err(11), "reports the total written");
+        assert_eq!(cap.add(2), Err(13), "keeps counting");
+    }
+
+    #[test]
+    fn without_a_cap_nothing_trips() {
+        let cap = RowCap::new(None);
+        assert_eq!(cap.add(u64::from(u32::MAX)), Ok(()));
+    }
+
+    #[test]
+    fn the_error_names_the_table_with_the_most_rows() {
+        let tables = [
+            ("orders", 900),
+            ("phones", 100),
+            ("users", 900),
+            ("zips", 3),
+        ];
+        let error = too_many_rows(1_003, 1_000, tables.into_iter());
+        assert_eq!(
+            error.to_string(),
+            "stopped after writing 1003 rows, over --max-rows 1000; \
+             orders has the most rows (900)"
+        );
     }
 }

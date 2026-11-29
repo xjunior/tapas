@@ -8,6 +8,7 @@ mod end_to_end;
 mod errors;
 mod foreign_keys;
 mod full_children;
+mod max_rows;
 mod reach;
 mod references;
 mod repeated_requests;
