@@ -20,6 +20,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. No cap without it. |
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
 | `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |
+| `--tui` | | Shows a live progress screen. Needs a terminal. |
 
 ## `--source`
 
@@ -219,6 +220,40 @@ The rows are as tapas writes them, so [sanitized](sanitization.md) columns hold 
 
 The database's own messages can quote a value with or without `--debug`, such as MySQL's
 `Duplicate entry '5' for key 'users.PRIMARY'` or Postgres's `Failing row contains (…)`.
+
+## `--tui`
+
+Shows a live screen while the run goes: the total, and every table with how far its samplers got. It takes over the
+terminal. When the run succeeds the screen stays up, frozen at the end, so you can read it; press `Esc` twice or
+`Ctrl+C` to close it, and tapas prints the usual row counts. A failed run closes the screen at once, so the error shows.
+
+```
+┌ tapas · mysql → db:3306/shop_dev ───────────────────────────────── 00:02:41 ┐
+│ Total  ██████████████████░░░░░░░░░░░░  62%   18/29 samplers   1,284,903 rows │
+│        tables: 9 done · 4 running · 3 waiting                                │
+└──────────────────────────────────────────────────────────────────────────────┘
+ Filter: ord█   2 of 16
+ Table                Progress                 %           Rows  Samplers
+ ✓ users              ██████████████████████  100%        48,210  2/2
+ ▶ orders             ████████████░░░░░░░░░░   58%       612,004  1/3
+ ↻ categories         ███████████░░░░░░░░░░░  round 3      1,802  0/1
+ · invoices           ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
+```
+
+Type to filter tables by name. `↑` `↓` move, `Enter` opens a sidebar with each sampler of the table (its progress, the
+rows it returned and wrote, and the tables it waits on), and `Esc` closes it, then clears the filter. `Ctrl+C` stops the
+run as it does without `--tui`: a target rolls back.
+
+tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler is
+at the share of its queries that finished, 0% while it waits and 100% once it's done, even if a `limit` stopped it
+early. With a row `limit` it is at the share of those rows already returned, if that's further along, so one long query
+still moves. A sampler with neither, such as `limit: all` in a single query, stays at 0% until it ends, and its row
+count is the only sign of life. A table is the average of its samplers, and the total is the average of all of them.
+A table in a [cycle](configuration.md#cycles) shows its round, since how many it takes isn't known either.
+
+The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run; see
+[Progress](how-it-works.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
+closes. `--tui` fails when stdout isn't a terminal, and can't be combined with `--plan`.
 
 ## `--plan`
 

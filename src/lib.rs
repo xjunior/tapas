@@ -1,6 +1,7 @@
 //! Pulls a sample out of a MySQL or Postgres database into a SQL file or another database of the
 //! same kind, keeping every reference intact.
 
+pub mod board;
 pub mod config;
 pub mod extract;
 pub mod fake;
@@ -14,10 +15,11 @@ pub mod sanitize;
 pub mod since;
 pub mod source;
 pub mod sql;
+pub mod tui;
 
 pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::{ForeignKey, Plan};
-pub use run::{foreign_keys, run};
+pub use run::{foreign_keys, run, run_with_board, run_with_tui};
 pub use since::Since;

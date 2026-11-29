@@ -1,0 +1,175 @@
+//! A progress board follows a real run: every sampler ends done, and its counters match the rows
+//! that landed in the target.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use mysql_async::prelude::Queryable;
+use tapas::board::{Board, State, Summary};
+use tapas::{Config, Options, Output, Plan};
+
+use super::support::{connect, url};
+
+const SCHEMA: &str = "
+CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100));
+CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL);
+";
+
+const SEED: &str = "
+INSERT INTO users VALUES (1, 'ana'), (2, 'bo'), (3, 'cy');
+INSERT INTO orders VALUES (10, 1), (20, 2), (30, 3), (31, 3);
+";
+
+const SAMPLERS: &str = "
+samplers:
+  - table: orders
+    limit: all
+    deps:
+      user_id: users.id
+";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let mut connection = connect(&base).await?;
+    for (database, seed) in [("source", SEED), ("target", "")] {
+        connection
+            .query_drop(format!(
+                "DROP DATABASE IF EXISTS tapas_progress_{database}; \
+                 CREATE DATABASE tapas_progress_{database}; USE tapas_progress_{database}; \
+                 {SCHEMA} {seed}"
+            ))
+            .await?;
+    }
+    let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
+    let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+    board.capture_log();
+
+    let rows = tapas::run_with_board(
+        plan.clone(),
+        &format!("{base}/tapas_progress_source"),
+        2,
+        &Output::Database(format!("{base}/tapas_progress_target")),
+        Options::default(),
+        Some(Arc::clone(&board)),
+    )
+    .await?;
+
+    let snapshot = board.snapshot();
+    // Samplers that only declare deps take no rows, so no table lists them.
+    let extracting: Vec<usize> = plan
+        .tables
+        .values()
+        .flat_map(|table| table.samplers.iter().copied())
+        .collect();
+    let total = Summary::of(&snapshot, &extracting);
+    assert_eq!(
+        total.fraction,
+        Some(1.0),
+        "every sampler ends done: {snapshot:?}"
+    );
+    assert!(
+        extracting
+            .iter()
+            .all(|&index| snapshot[index].state == State::Done),
+        "every sampler ends done: {snapshot:?}"
+    );
+    assert_eq!(
+        total.written,
+        rows.values().sum::<u64>(),
+        "the board counts the rows the run reports"
+    );
+    assert!(
+        total.returned >= total.written,
+        "queries return at least what is written"
+    );
+    for (table, plan_table) in &plan.tables {
+        let table_total = Summary::of(&snapshot, &plan_table.samplers);
+        if !plan_table.samplers.is_empty() {
+            assert_eq!(
+                table_total.written, rows[table],
+                "{table}'s samplers wrote its rows"
+            );
+        }
+    }
+
+    let log = board.take_log();
+    assert!(
+        log.iter()
+            .any(|line| line.ends_with("orders: done, 4 rows")),
+        "the run's log lines land on the board, not on the terminal: {log:?}"
+    );
+
+    connection
+        .query_drop("DROP DATABASE tapas_progress_source; DROP DATABASE tapas_progress_target")
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cycle_reports_its_rounds_and_ends_done() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let mut connection = connect(&base).await?;
+    connection
+        .query_drop(
+            "DROP DATABASE IF EXISTS tapas_progress_cycle_source; \
+             DROP DATABASE IF EXISTS tapas_progress_cycle_target; \
+             CREATE DATABASE tapas_progress_cycle_source; \
+             CREATE DATABASE tapas_progress_cycle_target; \
+             USE tapas_progress_cycle_source; \
+             CREATE TABLE employees (id BIGINT PRIMARY KEY, manager_id BIGINT NULL); \
+             INSERT INTO employees \
+               WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) \
+               SELECT i, IF(i = 1, NULL, i DIV 2) FROM n; \
+             USE tapas_progress_cycle_target; \
+             CREATE TABLE employees (id BIGINT PRIMARY KEY, manager_id BIGINT NULL);",
+        )
+        .await?;
+    let samplers = "
+samplers:
+  - table: employees
+    limit: all
+    where: id = 40
+    deps:
+      manager_id: employees.id
+";
+    let plan = Plan::try_new(samplers.parse::<Config>()?, None)?;
+    let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+
+    let rows = tapas::run_with_board(
+        plan.clone(),
+        &format!("{base}/tapas_progress_cycle_source"),
+        2,
+        &Output::Database(format!("{base}/tapas_progress_cycle_target")),
+        Options::default(),
+        Some(Arc::clone(&board)),
+    )
+    .await?;
+
+    assert_eq!(rows["employees"], 6, "40, then each manager up to 1");
+    let snapshot = board.snapshot();
+    let sampler = &plan.tables["employees"].samplers;
+    for &index in sampler {
+        assert_eq!(
+            snapshot[index].state,
+            State::Done,
+            "the cycle ends its samplers: {snapshot:?}"
+        );
+    }
+    let rounds = sampler.iter().map(|&index| snapshot[index].round).max();
+    assert!(
+        rounds >= Some(2),
+        "a chain of managers takes several rounds: {snapshot:?}"
+    );
+
+    connection
+        .query_drop(
+            "DROP DATABASE tapas_progress_cycle_source; DROP DATABASE tapas_progress_cycle_target",
+        )
+        .await?;
+    Ok(())
+}

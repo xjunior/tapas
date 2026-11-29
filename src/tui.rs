@@ -1,0 +1,8 @@
+//! A live display of a run's progress, for `--tui`.
+
+mod app;
+mod model;
+mod screen;
+mod view;
+
+pub use screen::Tui;

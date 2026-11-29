@@ -1,10 +1,11 @@
 //! The `tapas` command line.
 
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::Context;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
@@ -83,6 +84,13 @@ struct Args {
     /// logs every query as it finishes, with its rows and time.
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "values")]
     debug: Option<DebugLevel>,
+
+    /// Show a live progress screen: the total, and each table with the progress of the samplers
+    /// that pull rows into it. Type to filter tables, Enter opens one. Needs a terminal. It
+    /// reads only what the run already counts, so it asks the source for nothing and doesn't
+    /// slow the run. The log lines wait until the screen closes.
+    #[arg(long, conflicts_with = "plan")]
+    tui: bool,
 }
 
 /// What `--debug` shows.
@@ -101,9 +109,21 @@ fn follows_foreign_keys(disabled: bool, config: Option<bool>) -> bool {
     !disabled && config.unwrap_or(true)
 }
 
+/// Fails if `--tui` was given and stdout is not a terminal to draw on.
+fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
+    if tui && !is_terminal {
+        bail!(
+            "--tui needs a terminal, but stdout isn't one; leave --tui out to run without the screen"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // Before anything is read or connected to, so a refused run costs nothing.
+    check_terminal(args.tui, io::stdout().is_terminal())?;
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
@@ -146,7 +166,11 @@ async fn main() -> Result<()> {
         log_queries: args.debug == Some(DebugLevel::Full),
         max_rows: args.max_rows,
     };
-    let rows = tapas::run(plan, &source, args.connections, &output, options).await?;
+    let rows = if args.tui {
+        tapas::run_with_tui(plan, &source, args.connections, &output, options).await?
+    } else {
+        tapas::run(plan, &source, args.connections, &output, options).await?
+    };
 
     let total: u64 = rows.values().sum();
     eprintln!();
@@ -189,6 +213,39 @@ mod tests {
         assert!(
             !follows_foreign_keys(true, Some(true)),
             "the command line wins over the config"
+        );
+    }
+
+    #[test]
+    fn tui_is_off_unless_asked_for_and_never_with_plan() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan"])?;
+        assert!(!args.tui, "a quiet run is the default");
+        let args = Args::try_parse_from([
+            "tapas",
+            "tapas.yml",
+            "-o",
+            "out.sql",
+            "--source",
+            "x",
+            "--tui",
+        ])?;
+        assert!(args.tui);
+        let refused = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--tui"]);
+        assert!(refused.is_err(), "--plan runs nothing to show");
+        Ok(())
+    }
+
+    #[test]
+    fn tui_needs_a_terminal_to_draw_on() {
+        assert!(
+            check_terminal(false, false).is_ok(),
+            "without --tui nothing is drawn"
+        );
+        assert!(check_terminal(true, true).is_ok());
+        let error = check_terminal(true, false).expect_err("a pipe can't show a screen");
+        assert_eq!(
+            error.to_string(),
+            "--tui needs a terminal, but stdout isn't one; leave --tui out to run without the screen"
         );
     }
 

@@ -26,8 +26,8 @@ TAPAS_TEST_DATABASE_URL=mysql://root:tapas@127.0.0.1:3399 \
 docker rm -f tapas-mysql tapas-postgres
 ```
 
-The integration tests live in two binaries, `tests/mysql` and `tests/postgres`, so CI can run each against its own
-database. `tests/mysql/support.rs` holds what the MySQL tests share: sampling a seeded database into an empty one,
+The database tests live in two binaries, `tests/mysql` and `tests/postgres`, so CI can run each against its own
+database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/support.rs` holds what the MySQL tests share: sampling a seeded database into an empty one,
 and a few queries.
 
 | Test | Covers |
@@ -40,7 +40,9 @@ and a few queries.
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
+| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, and a cycle reports its rounds. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
+| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, and what a target user needs. |
 
 Each one creates its own databases and drops them when it passes.

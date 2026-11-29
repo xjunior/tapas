@@ -1,0 +1,634 @@
+//! Draws the display from the app's state and a snapshot of the run.
+
+use std::time::Duration;
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
+
+use super::app::App;
+use super::model::{Model, SamplerInfo, TableInfo};
+use crate::board::{SamplerProgress, State, Summary};
+
+/// Below this many columns the sidebar replaces the list instead of sitting beside it.
+const WIDE: u16 = 80;
+const TOTAL_BAR: usize = 30;
+const TABLE_BAR: usize = 22;
+const SIDEBAR_BAR: usize = 16;
+const HELP: &str =
+    " type to filter · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
+const HELP_FINISHED: &str =
+    " done · esc esc or ctrl+c close · type to filter · ↑↓ move · enter open";
+
+/// What the run looks like at one moment.
+#[derive(Debug, Clone, Copy)]
+pub struct Report<'a> {
+    /// What is being extracted, such as the config files.
+    pub title: &'a str,
+    pub model: &'a Model,
+    /// By index into `Model::samplers`.
+    pub progress: &'a [SamplerProgress],
+    pub elapsed: Duration,
+    /// Whether the run is over and the screen waits to be closed.
+    pub finished: bool,
+}
+
+/// Draws the whole display. `app` is borrowed mutably because the table scrolls to keep its
+/// selected row in view.
+pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
+    let [header, filter, body, footer] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+
+    let model = report.model;
+    let shown = app.shown(model);
+    let selected = app.selected().min(shown.len().saturating_sub(1));
+    app.table_mut().select(if shown.is_empty() {
+        None
+    } else {
+        Some(selected)
+    });
+
+    draw_header(frame, header, report);
+    let filter_line = format!(
+        " Filter: {}█   {} of {}",
+        app.filter(),
+        shown.len(),
+        model.tables.len()
+    );
+    frame.render_widget(Paragraph::new(filter_line), filter);
+    frame.render_widget(
+        Paragraph::new(if report.finished { HELP_FINISHED } else { HELP })
+            .style(Style::new().fg(Color::DarkGray)),
+        footer,
+    );
+
+    let chosen = shown.get(selected).map(|&index| &model.tables[index]);
+    match chosen {
+        Some(table) if app.is_open() && frame.area().width < WIDE => {
+            draw_sidebar(frame, body, report, table);
+        }
+        Some(table) if app.is_open() => {
+            let [list, side] =
+                Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                    .areas(body);
+            draw_list(frame, list, app, report, &shown);
+            draw_sidebar(frame, side, report, table);
+        }
+        Some(_) | None => draw_list(frame, body, app, report, &shown),
+    }
+}
+
+/// How a table is doing, from its samplers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Done,
+    Running,
+    /// Running, in a group of tables that depend on each other and so run in rounds.
+    Cycling,
+    Waiting,
+    /// Nothing to extract: other tables pull rows in, but no sampler asks for any.
+    Empty,
+}
+
+impl Status {
+    fn of(table: &TableInfo, summary: &Summary) -> Self {
+        if table.samplers.is_empty() {
+            Self::Empty
+        } else if summary.done == summary.samplers {
+            Self::Done
+        } else if summary.running > 0 || summary.done > 0 {
+            if table.in_cycle {
+                Self::Cycling
+            } else {
+                Self::Running
+            }
+        } else {
+            Self::Waiting
+        }
+    }
+
+    fn glyph(self) -> char {
+        match self {
+            Self::Done => '✓',
+            Self::Running => '▶',
+            Self::Cycling => '↻',
+            Self::Waiting => '·',
+            Self::Empty => '—',
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            Self::Done => Color::Green,
+            Self::Running => Color::Yellow,
+            Self::Cycling => Color::Cyan,
+            Self::Waiting | Self::Empty => Color::DarkGray,
+        }
+    }
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
+    let extracting = report.model.extracting();
+    let total = Summary::of(report.progress, &extracting);
+    let (mut done, mut running, mut waiting) = (0, 0, 0);
+    for table in &report.model.tables {
+        let summary = Summary::of(report.progress, &table.samplers);
+        match Status::of(table, &summary) {
+            Status::Done | Status::Empty => done += 1,
+            Status::Running | Status::Cycling => running += 1,
+            Status::Waiting => waiting += 1,
+        }
+    }
+    let fraction = total.fraction.unwrap_or(1.0);
+    let lines = vec![
+        Line::from(format!(
+            " Total  {} {:>3}%   {}/{} samplers   {} rows",
+            bar(fraction, TOTAL_BAR),
+            percent(fraction),
+            total.done,
+            total.samplers,
+            thousands(total.written),
+        )),
+        Line::from(format!(
+            "        tables: {done} done · {running} running · {waiting} waiting"
+        )),
+    ];
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .title(format!(" tapas · {} ", report.title))
+        .title_top(Line::from(format!(" {} ", clock(report.elapsed))).right_aligned());
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, shown: &[usize]) {
+    let header = Row::new(["Table", "Progress", "%", "Rows", "Samplers"])
+        .style(Style::new().add_modifier(Modifier::BOLD));
+    let mut rows: Vec<Row> = Vec::with_capacity(shown.len());
+    for &index in shown {
+        let table = &report.model.tables[index];
+        let summary = Summary::of(report.progress, &table.samplers);
+        let status = Status::of(table, &summary);
+        let fraction = summary.fraction.unwrap_or(0.0);
+        let measure = match (status, summary.fraction) {
+            (Status::Cycling, _) => format!("round {}", round_of(report, table)),
+            (_, Some(fraction)) => format!("{:>3}%", percent(fraction)),
+            (_, None) => "—".to_string(),
+        };
+        rows.push(
+            Row::new([
+                Cell::from(format!("{} {}", status.glyph(), table.name)),
+                Cell::from(bar(fraction, TABLE_BAR)),
+                Cell::from(measure),
+                Cell::from(thousands(summary.written)),
+                Cell::from(format!("{}/{}", summary.done, summary.samplers)),
+            ])
+            .style(Style::new().fg(status.color())),
+        );
+    }
+    let widths = [
+        Constraint::Min(12),
+        Constraint::Length(TABLE_BAR as u16 + 1),
+        Constraint::Length(9),
+        Constraint::Length(13),
+        Constraint::Length(9),
+    ];
+    let table = Table::new(rows, widths)
+        .header(header)
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(table, area, app.table_mut());
+}
+
+/// The highest cycle round among the table's samplers.
+fn round_of(report: &Report, table: &TableInfo) -> u32 {
+    let mut round = 0;
+    for &index in &table.samplers {
+        round = round.max(report.progress[index].round);
+    }
+    round
+}
+
+/// Returns whether every sampler of the table named `name` is done, or it has none.
+fn table_done(report: &Report, name: &str) -> bool {
+    match report.model.tables.iter().find(|table| table.name == name) {
+        Some(table) => {
+            let summary = Summary::of(report.progress, &table.samplers);
+            summary.done == summary.samplers
+        }
+        None => true,
+    }
+}
+
+fn draw_sidebar(frame: &mut Frame, area: Rect, report: &Report, table: &TableInfo) {
+    let summary = Summary::of(report.progress, &table.samplers);
+    let fraction = summary.fraction.unwrap_or(0.0);
+    let mut lines: Vec<Line> = vec![
+        Line::from(format!(
+            "{} {:>3}%",
+            bar(fraction, SIDEBAR_BAR),
+            percent(fraction)
+        )),
+        Line::from(format!(
+            "{} rows · {}/{} samplers done",
+            thousands(summary.written),
+            summary.done,
+            summary.samplers
+        )),
+        Line::from(format!("parents: {}", relatives(report, &table.parents))),
+        Line::from(format!("children: {}", names_or_none(&table.children))),
+        Line::from(""),
+    ];
+    for &index in &table.samplers {
+        let progress = &report.progress[index];
+        let info = &report.model.samplers[index];
+        let color = match progress.state {
+            State::Done => Color::Green,
+            State::Running => Color::Yellow,
+            State::Waiting => Color::DarkGray,
+        };
+        let glyph = match progress.state {
+            State::Done => '✓',
+            State::Running if table.in_cycle => '↻',
+            State::Running => '▶',
+            State::Waiting => '·',
+        };
+        lines.push(Line::styled(
+            format!("{glyph} {}", info.origin),
+            Style::new().fg(color),
+        ));
+        lines.extend(sampler_details(report, info, progress));
+    }
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .title(format!(" {} ", table.name));
+    // Long sampler names wrap instead of being cut off.
+    let sidebar = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    frame.render_widget(sidebar, area);
+}
+
+/// Returns `names` joined, or `none` when there are no names.
+fn names_or_none(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Lists `names` of tables, each marked as done or not.
+fn relatives(report: &Report, names: &[String]) -> String {
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    let mut marked: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        let mark = if table_done(report, name) {
+            '✓'
+        } else {
+            '·'
+        };
+        marked.push(format!("{name} {mark}"));
+    }
+    marked.join("  ")
+}
+
+/// The lines under a sampler: what it waits on, or how far it got.
+fn sampler_details(
+    report: &Report,
+    info: &SamplerInfo,
+    progress: &SamplerProgress,
+) -> Vec<Line<'static>> {
+    if progress.state == State::Waiting {
+        let mut pending: Vec<&str> = Vec::new();
+        for name in &info.waits_on {
+            if !table_done(report, name) {
+                pending.push(name);
+            }
+        }
+        let waiting = if pending.is_empty() {
+            "  waiting to start".to_string()
+        } else {
+            format!("  waiting on {}", pending.join(", "))
+        };
+        return vec![Line::from(waiting)];
+    }
+    let round = if progress.round > 0 {
+        format!(" · round {}", progress.round)
+    } else {
+        String::new()
+    };
+    vec![
+        Line::from(format!(
+            "  {} {:>3}%  {}/{} q{round}",
+            bar(progress.fraction(), SIDEBAR_BAR),
+            percent(progress.fraction()),
+            progress.queries_done,
+            progress.queries,
+        )),
+        Line::from(format!(
+            "  {} returned · {} written",
+            thousands(progress.returned),
+            thousands(progress.written)
+        )),
+    ]
+}
+
+/// Returns `fraction` as a whole number of percent.
+fn percent(fraction: f64) -> u64 {
+    (fraction * 100.0).round() as u64
+}
+
+/// Returns a bar `width` cells wide, filled for `fraction` of it.
+fn bar(fraction: f64, width: usize) -> String {
+    let filled = (fraction.clamp(0.0, 1.0) * width as f64).round() as usize;
+    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+}
+
+/// Returns `number` with a comma between each group of three digits.
+fn thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (position, digit) in digits.chars().enumerate() {
+        if position > 0 && (digits.len() - position).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// Returns `elapsed` as hours, minutes and seconds.
+fn clock(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+    use crate::board::State;
+    use crate::tui::model::{SamplerInfo, TableInfo};
+
+    fn sampler(state: State, queries: u64, queries_done: u64, written: u64) -> SamplerProgress {
+        SamplerProgress {
+            state,
+            queries,
+            queries_done,
+            row_cap: None,
+            round: 0,
+            returned: written,
+            written,
+        }
+    }
+
+    fn table(name: &str, samplers: &[usize], parents: &[&str], children: &[&str]) -> TableInfo {
+        TableInfo {
+            name: name.to_string(),
+            samplers: samplers.to_vec(),
+            parents: parents.iter().map(|name| (*name).to_string()).collect(),
+            children: children.iter().map(|name| (*name).to_string()).collect(),
+            in_cycle: false,
+        }
+    }
+
+    fn info(origin: &str, waits_on: &[&str]) -> SamplerInfo {
+        SamplerInfo {
+            origin: origin.to_string(),
+            waits_on: waits_on.iter().map(|name| (*name).to_string()).collect(),
+        }
+    }
+
+    /// users is done, orders is half way, and invoices waits on orders.
+    fn run() -> (Model, Vec<SamplerProgress>) {
+        let model = Model {
+            tables: vec![
+                table("users", &[0], &[], &["orders"]),
+                table("orders", &[1, 2], &["users"], &["invoices"]),
+                table("invoices", &[3], &["orders"], &[]),
+            ],
+            samplers: vec![
+                info("users sampler", &[]),
+                info("orders sampler #1", &["users"]),
+                info("orders sampler #2", &["users"]),
+                info("invoices sampler", &["orders"]),
+            ],
+        };
+        let progress = vec![
+            sampler(State::Done, 1, 1, 1_000_000),
+            sampler(State::Running, 4, 2, 234_567),
+            sampler(State::Waiting, 0, 0, 0),
+            sampler(State::Waiting, 0, 0, 0),
+        ];
+        (model, progress)
+    }
+
+    /// Draws a `width` by `height` screen and returns its text, one line per row.
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        screen_of(app, width, height, false)
+    }
+
+    fn screen_of(app: &mut App, width: u16, height: u16, finished: bool) -> String {
+        let (model, progress) = run();
+        let report = Report {
+            title: "shop.yml",
+            model: &model,
+            progress: &progress,
+            elapsed: Duration::from_secs(161),
+            finished,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test backend");
+        terminal
+            .draw(|frame| draw(frame, app, &report))
+            .expect("drawing to a test backend");
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn press(app: &mut App, code: KeyCode, shown: usize) {
+        app.on_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            shown,
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn a_finished_run_says_how_to_close_the_screen() {
+        let running = screen_of(&mut App::default(), 100, 24, false);
+        assert!(running.contains("ctrl+c stop (rolls back)"), "{running}");
+        assert!(!running.contains("esc esc"), "{running}");
+
+        let finished = screen_of(&mut App::default(), 100, 24, true);
+        assert!(
+            finished.contains("done · esc esc or ctrl+c close"),
+            "{finished}"
+        );
+        assert!(
+            !finished.contains("rolls back"),
+            "nothing is left to roll back: {finished}"
+        );
+    }
+
+    #[test]
+    fn the_header_shows_the_total_and_the_clock() {
+        let text = screen(&mut App::default(), 100, 24);
+        assert!(text.contains("shop.yml"), "{text}");
+        assert!(text.contains("00:02:41"), "{text}");
+        // users is done, orders' first sampler is half way, the other two wait: 1.5 of 4.
+        assert!(text.contains("38%"), "{text}");
+        assert!(text.contains("1/4 samplers"), "{text}");
+        assert!(text.contains("1,234,567 rows"), "{text}");
+        assert!(text.contains("1 done · 1 running · 1 waiting"), "{text}");
+    }
+
+    #[test]
+    fn every_table_shows_its_state_progress_and_rows() {
+        let text = screen(&mut App::default(), 100, 24);
+        let line = |name: &str| {
+            text.lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
+        };
+        assert!(
+            line("users").contains('✓') && line("users").contains("100%"),
+            "{text}"
+        );
+        assert!(line("users").contains("1,000,000"), "{text}");
+        assert!(
+            line("orders").contains('▶') && line("orders").contains("25%"),
+            "{text}"
+        );
+        assert!(line("orders").contains("0/2"), "{text}");
+        assert!(
+            line("invoices").contains('·') && line("invoices").contains("0%"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn typing_narrows_the_list_to_the_tables_that_match() {
+        let mut app = App::default();
+        for letter in "ord".chars() {
+            press(&mut app, KeyCode::Char(letter), 3);
+        }
+        let text = screen(&mut app, 100, 24);
+        assert!(text.contains("Filter: ord"), "{text}");
+        assert!(text.contains("1 of 3"), "{text}");
+        assert!(text.contains("orders"), "{text}");
+        assert!(!text.contains("invoices"), "{text}");
+    }
+
+    #[test]
+    fn the_sidebar_shows_each_sampler_of_the_selected_table() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Enter, 3);
+        let text = screen(&mut app, 120, 30);
+        assert!(text.contains("orders sampler #1"), "{text}");
+        assert!(text.contains("2/4 q"), "{text}");
+        assert!(text.contains("234,567 returned"), "{text}");
+        assert!(text.contains("orders sampler #2"), "{text}");
+        assert!(text.contains("users ✓"), "its parent is done: {text}");
+        assert!(text.contains("invoices"), "its child: {text}");
+        assert!(
+            !text.contains("invoices sampler"),
+            "other tables' samplers stay out: {text}"
+        );
+    }
+
+    #[test]
+    fn a_waiting_sampler_says_what_it_waits_on() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Enter, 3);
+        let text = screen(&mut app, 120, 30);
+        assert!(text.contains("waiting on orders"), "{text}");
+        assert!(text.contains("children: none"), "{text}");
+    }
+
+    #[test]
+    fn a_long_sampler_name_wraps_instead_of_being_cut_off() {
+        let (mut model, progress) = run();
+        model.samplers[0].origin = format!("{}END", "x".repeat(90));
+        let report = Report {
+            title: "shop.yml",
+            model: &model,
+            progress: &progress,
+            elapsed: Duration::ZERO,
+            finished: false,
+        };
+        let mut app = App::default();
+        press(&mut app, KeyCode::Enter, 3);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("a test backend");
+        terminal
+            .draw(|frame| draw(frame, &mut app, &report))
+            .expect("drawing to a test backend");
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..30 {
+            for x in 0..110 {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+        }
+        assert!(
+            text.contains("END"),
+            "the end of the name is still on screen"
+        );
+    }
+
+    #[test]
+    fn a_narrow_screen_shows_the_sidebar_instead_of_the_list() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Enter, 3);
+        let text = screen(&mut app, 60, 24);
+        assert!(text.contains("orders sampler #1"), "{text}");
+        assert!(!text.contains("Progress"), "no table header: {text}");
+    }
+
+    #[test]
+    fn bars_fill_in_proportion_and_never_overflow() {
+        assert_eq!(bar(0.0, 10), "░░░░░░░░░░");
+        assert_eq!(bar(0.5, 10), "█████░░░░░");
+        assert_eq!(bar(1.0, 10), "██████████");
+        assert_eq!(bar(7.0, 4), "████", "more than all is all");
+        assert_eq!(bar(-1.0, 4), "░░░░", "less than nothing is nothing");
+    }
+
+    #[test]
+    fn numbers_get_commas_and_the_clock_counts_hours() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(1_284_903), "1,284,903");
+        assert_eq!(clock(Duration::from_secs(161)), "00:02:41");
+        assert_eq!(clock(Duration::from_secs(3_600 * 26 + 5)), "26:00:05");
+    }
+}

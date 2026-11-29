@@ -1,10 +1,12 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use mysql_async::Opts;
 
+use crate::board::Board;
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
 use crate::output::{Outcome, Output, Sink};
@@ -13,6 +15,7 @@ use crate::postgres;
 use crate::sanitize::{Sanitizer, Seed};
 use crate::source::Source;
 use crate::sql::Dialect;
+use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
 /// database. Returns the number of rows written per table.
@@ -29,6 +32,85 @@ pub async fn run(
     connections: usize,
     output: &Output,
     options: Options,
+) -> Result<BTreeMap<String, u64>> {
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        None,
+        Screen::Off,
+    )
+    .await
+}
+
+/// Like [`run`], and shows a live display of the progress, which takes over the terminal until
+/// the user closes it once the run succeeds. The caller makes sure stdout is a terminal.
+///
+/// # Panics
+///
+/// Like [`run`].
+pub async fn run_with_tui(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+) -> Result<BTreeMap<String, u64>> {
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        None,
+        Screen::Tui,
+    )
+    .await
+}
+
+/// Like [`run`], and updates `board` as the samplers run, when there is one. It needs a [`Board`]
+/// with one slot per sampler of `plan`.
+///
+/// # Panics
+///
+/// Like [`run`], and if `board` has fewer slots than `plan` has samplers.
+pub async fn run_with_board(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+    board: Option<Arc<Board>>,
+) -> Result<BTreeMap<String, u64>> {
+    run_on(
+        plan,
+        source_url,
+        connections,
+        output,
+        options,
+        board,
+        Screen::Off,
+    )
+    .await
+}
+
+/// Whether a run shows a live display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Off,
+    Tui,
+}
+
+async fn run_on(
+    plan: Plan,
+    source_url: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+    board: Option<Arc<Board>>,
+    screen: Screen,
 ) -> Result<BTreeMap<String, u64>> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, "source")?;
@@ -58,10 +140,36 @@ pub async fn run(
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
+    let board = match (board, screen) {
+        (Some(board), Screen::Off | Screen::Tui) => Some(board),
+        (None, Screen::Tui) => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
+        (None, Screen::Off) => None,
+    };
+    // Started before the output opens, so nothing else prints while it owns the terminal.
+    let display = match &board {
+        Some(board) if screen == Screen::Tui => {
+            board.capture_log();
+            let title = format!("{dialect} → {output}");
+            match Tui::try_start(&plan, Arc::clone(board), title, ctrl_c.presses()) {
+                Ok(display) => Some(display),
+                Err(error) => {
+                    source.disconnect().await;
+                    return Err(error);
+                }
+            }
+        }
+        Some(_) | None => None,
+    };
     let (sink, sender) =
-        Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await?;
+        match Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                close_display(display, board.as_deref(), false).await;
+                return Err(error);
+            }
+        };
     let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender) => extracted,
+        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
         () = interrupt.first() => Err(anyhow!("interrupted")),
     };
     let outcome = if extracted.is_ok() {
@@ -78,11 +186,39 @@ pub async fn run(
         }
     };
     source.disconnect().await;
+    close_display(
+        display,
+        board.as_deref(),
+        extracted.is_ok() && written.is_ok(),
+    )
+    .await;
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error
     // says why, so it comes first.
     written?;
     extracted
+}
+
+/// Gives the terminal back, if a display took it, and prints the log lines kept while it had
+/// it. Only then does anything else print. A board the caller keeps the log of is left alone.
+///
+/// A display of a run that `completed` stays up until the user closes it; one of a failed run
+/// closes at once, so the error isn't hidden behind it.
+async fn close_display(display: Option<Tui>, board: Option<&Board>, completed: bool) {
+    let Some(display) = display else {
+        return;
+    };
+    if completed {
+        // The screen waits on the keyboard, which must not hold up an async worker.
+        let _ = tokio::task::spawn_blocking(move || display.hold()).await;
+    } else {
+        display.stop();
+    }
+    if let Some(board) = board {
+        for line in board.take_log() {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Returns the foreign keys between tables of the database at `source_url`, which

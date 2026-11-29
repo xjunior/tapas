@@ -1,0 +1,333 @@
+//! The display's state: what is typed in the filter, which table is selected, and whether its
+//! sidebar is open. Keys change it; nothing here draws or reads the run.
+
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::widgets::TableState;
+
+use super::model::Model;
+
+/// How many tables Page Up and Page Down move by.
+const PAGE: usize = 10;
+
+/// How soon a second Esc must follow the first to count as a double press.
+const DOUBLE_ESC: Duration = Duration::from_millis(500);
+
+/// What a key asks of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Continue,
+    /// Stop the run, as Ctrl+C does.
+    Interrupt,
+    /// Esc pressed twice in quick succession, which closes the screen once the run is done.
+    Close,
+}
+
+#[derive(Debug, Default)]
+pub struct App {
+    filter: String,
+    open: bool,
+    table: TableState,
+    last_esc: Option<Instant>,
+}
+
+impl App {
+    /// The text tables are filtered by.
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Whether the sidebar of the selected table is open.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The position of the selected table among the ones shown.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.table.selected().unwrap_or(0)
+    }
+
+    pub fn table_mut(&mut self) -> &mut TableState {
+        &mut self.table
+    }
+
+    /// Returns the indexes into `model.tables` of the tables whose name has the filter in it,
+    /// ignoring case.
+    #[must_use]
+    pub fn shown(&self, model: &Model) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        let mut shown = Vec::new();
+        for (index, table) in model.tables.iter().enumerate() {
+            if table.name.to_lowercase().contains(&needle) {
+                shown.push(index);
+            }
+        }
+        shown
+    }
+
+    /// Handles a key press made at `now`, when `shown` tables are listed.
+    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Outcome {
+        let double_esc = key.code == KeyCode::Esc
+            && self
+                .last_esc
+                .is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_ESC);
+        self.last_esc = (key.code == KeyCode::Esc && !double_esc).then_some(now);
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let last = shown.saturating_sub(1);
+        match key.code {
+            KeyCode::Char('c') if control => return Outcome::Interrupt,
+            KeyCode::Char(letter) if !control => {
+                self.filter.push(letter);
+                self.table.select(Some(0));
+            }
+            KeyCode::Backspace => {
+                if self.filter.pop().is_some() {
+                    self.table.select(Some(0));
+                }
+            }
+            KeyCode::Up => self.table.select(Some(self.selected().saturating_sub(1))),
+            KeyCode::Down => self.table.select(Some((self.selected() + 1).min(last))),
+            KeyCode::PageUp => self
+                .table
+                .select(Some(self.selected().saturating_sub(PAGE))),
+            KeyCode::PageDown => self.table.select(Some((self.selected() + PAGE).min(last))),
+            KeyCode::Enter | KeyCode::Right => self.open = shown > 0,
+            KeyCode::Left => self.open = false,
+            KeyCode::Esc => {
+                if self.open {
+                    self.open = false;
+                } else if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.table.select(Some(0));
+                }
+            }
+            // Keys the display has no use for, and letters typed with Ctrl or Alt held.
+            KeyCode::Char(_)
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Delete
+            | KeyCode::Insert
+            | KeyCode::F(_)
+            | KeyCode::Null
+            | KeyCode::CapsLock
+            | KeyCode::ScrollLock
+            | KeyCode::NumLock
+            | KeyCode::PrintScreen
+            | KeyCode::Pause
+            | KeyCode::Menu
+            | KeyCode::KeypadBegin
+            | KeyCode::Media(_)
+            | KeyCode::Modifier(_) => {}
+        }
+        if double_esc {
+            Outcome::Close
+        } else {
+            Outcome::Continue
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::model::TableInfo;
+
+    fn model(names: &[&str]) -> Model {
+        Model {
+            tables: names
+                .iter()
+                .map(|name| TableInfo {
+                    name: (*name).to_string(),
+                    ..TableInfo::default()
+                })
+                .collect(),
+            samplers: Vec::new(),
+        }
+    }
+
+    fn press(app: &mut App, code: KeyCode, shown: usize) -> Outcome {
+        app.on_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            shown,
+            Instant::now(),
+        )
+    }
+
+    fn type_text(app: &mut App, text: &str, shown: usize) {
+        for letter in text.chars() {
+            press(app, KeyCode::Char(letter), shown);
+        }
+    }
+
+    #[test]
+    fn typing_filters_tables_by_name_ignoring_case() {
+        let model = model(&["users", "Orders", "order_items", "invoices"]);
+        let mut app = App::default();
+        assert_eq!(
+            app.shown(&model),
+            [0, 1, 2, 3],
+            "no filter shows everything"
+        );
+
+        type_text(&mut app, "ORD", 4);
+        assert_eq!(app.filter(), "ORD");
+        assert_eq!(app.shown(&model), [1, 2]);
+
+        press(&mut app, KeyCode::Backspace, 2);
+        press(&mut app, KeyCode::Backspace, 2);
+        press(&mut app, KeyCode::Backspace, 2);
+        assert_eq!(
+            app.shown(&model),
+            [0, 1, 2, 3],
+            "erasing it shows everything again"
+        );
+        press(&mut app, KeyCode::Backspace, 4);
+        assert_eq!(app.filter(), "", "erasing nothing is fine");
+    }
+
+    #[test]
+    fn up_and_down_move_the_selection_within_the_tables_shown() {
+        let mut app = App::default();
+        assert_eq!(app.selected(), 0);
+
+        press(&mut app, KeyCode::Down, 3);
+        press(&mut app, KeyCode::Down, 3);
+        assert_eq!(app.selected(), 2);
+        press(&mut app, KeyCode::Down, 3);
+        assert_eq!(app.selected(), 2, "it stops at the last table");
+
+        press(&mut app, KeyCode::Up, 3);
+        assert_eq!(app.selected(), 1);
+        press(&mut app, KeyCode::Up, 3);
+        press(&mut app, KeyCode::Up, 3);
+        assert_eq!(app.selected(), 0, "and at the first");
+
+        press(&mut app, KeyCode::Down, 0);
+        assert_eq!(
+            app.selected(),
+            0,
+            "with nothing listed there is nothing to move to"
+        );
+    }
+
+    #[test]
+    fn typing_goes_back_to_the_first_table() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 5);
+        press(&mut app, KeyCode::Down, 5);
+        assert_eq!(app.selected(), 2);
+
+        type_text(&mut app, "o", 5);
+        assert_eq!(
+            app.selected(),
+            0,
+            "the list changed, so the old position means nothing"
+        );
+    }
+
+    #[test]
+    fn enter_opens_the_sidebar_and_esc_closes_it_before_clearing_the_filter() {
+        let mut app = App::default();
+        type_text(&mut app, "ord", 4);
+
+        press(&mut app, KeyCode::Enter, 2);
+        assert!(app.is_open());
+        press(&mut app, KeyCode::Esc, 2);
+        assert!(!app.is_open(), "the first Esc closes the sidebar");
+        assert_eq!(app.filter(), "ord", "and keeps the filter");
+        press(&mut app, KeyCode::Esc, 2);
+        assert_eq!(app.filter(), "", "the next one clears it");
+
+        press(&mut app, KeyCode::Right, 2);
+        assert!(app.is_open(), "right opens it too");
+        press(&mut app, KeyCode::Left, 2);
+        assert!(!app.is_open(), "and left closes it");
+    }
+
+    #[test]
+    fn there_is_no_sidebar_without_a_table() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Enter, 0);
+        assert!(!app.is_open());
+    }
+
+    #[test]
+    fn ctrl_c_stops_the_run_but_a_plain_c_is_for_the_filter() {
+        let mut app = App::default();
+        let outcome = app.on_key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            3,
+            Instant::now(),
+        );
+        assert_eq!(outcome, Outcome::Interrupt);
+        assert_eq!(app.filter(), "", "Ctrl+C types nothing");
+
+        assert_eq!(press(&mut app, KeyCode::Char('c'), 3), Outcome::Continue);
+        assert_eq!(app.filter(), "c");
+    }
+
+    fn esc_at(app: &mut App, at: Instant) -> Outcome {
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 3, at)
+    }
+
+    #[test]
+    fn two_quick_escapes_close_the_screen() {
+        let mut app = App::default();
+        let start = Instant::now();
+        assert_eq!(esc_at(&mut app, start), Outcome::Continue);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(300)),
+            Outcome::Close
+        );
+    }
+
+    #[test]
+    fn escapes_far_apart_or_split_by_another_key_do_not_close_it() {
+        let mut app = App::default();
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_secs(2)),
+            Outcome::Continue,
+            "too slow to be a double press"
+        );
+
+        press(&mut app, KeyCode::Char('a'), 3);
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(2100)),
+            Outcome::Continue,
+            "a key in between starts over"
+        );
+    }
+
+    #[test]
+    fn a_third_quick_escape_starts_a_new_double_press() {
+        let mut app = App::default();
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        esc_at(&mut app, start + Duration::from_millis(100));
+        assert_eq!(
+            esc_at(&mut app, start + Duration::from_millis(200)),
+            Outcome::Continue,
+            "the pair was used up"
+        );
+    }
+
+    #[test]
+    fn a_double_escape_still_closes_the_sidebar_and_clears_the_filter() {
+        let mut app = App::default();
+        type_text(&mut app, "ord", 4);
+        press(&mut app, KeyCode::Enter, 2);
+        let start = Instant::now();
+        esc_at(&mut app, start);
+        esc_at(&mut app, start + Duration::from_millis(100));
+        assert!(!app.is_open());
+        assert_eq!(app.filter(), "");
+    }
+}

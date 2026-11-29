@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
+use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
 use crate::plan::Plan;
@@ -218,6 +219,8 @@ struct Shared {
     named: HashMap<String, Mutex<TableState>>,
     requested: Mutex<Requested>,
     row_cap: RowCap,
+    /// Where to count each sampler's progress, when something shows it.
+    board: Option<Arc<Board>>,
     started: Instant,
     progress: Arc<Progress>,
 }
@@ -234,6 +237,7 @@ pub async fn extract(
     options: Options,
     sanitizer: Sanitizer,
     output: mpsc::Sender<Vec<u8>>,
+    board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     let tables: HashMap<String, Mutex<TableState>> = plan
         .tables
@@ -253,6 +257,7 @@ pub async fn extract(
         .collect();
     let started = Instant::now();
     let progress = Arc::new(Progress::default());
+    let heartbeat_board = board.clone();
     let context = Arc::new(Shared {
         plan,
         named,
@@ -265,10 +270,11 @@ pub async fn extract(
         row_cap: RowCap::new(options.max_rows),
         started,
         progress: Arc::clone(&progress),
+        board,
     });
     // Dropped when the extraction ends, however it ends.
     let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
-        log_at(started, &message);
+        log_at(started, heartbeat_board.as_deref(), &message);
     });
 
     let mut samplers_left: HashMap<&str, usize> = context
@@ -425,10 +431,15 @@ async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
 
     // Per looping sampler: how many values of its cycle dep it has already used.
     let mut cursors: HashMap<usize, usize> = HashMap::new();
-    let mut round = 0;
+    let mut round: u32 = 0;
     loop {
         round += 1;
         let before = cycle_rows(context, members);
+        if let Some(board) = &context.board {
+            for &index in &looping {
+                board.round(index, round);
+            }
+        }
 
         let mut running = JoinSet::new();
         for &index in &looping {
@@ -453,6 +464,13 @@ async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
             ),
         );
         if added == 0 {
+            if let Some(board) = &context.board {
+                for table in members {
+                    for &index in &plan.tables[table].samplers {
+                        board.finish(index);
+                    }
+                }
+            }
             return Ok(());
         }
     }
@@ -540,7 +558,20 @@ fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
     }
 }
 
-async fn run_sampler(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) -> Result<()> {
+/// Runs sampler `index` with the values its deps allow, and counts it as done unless it is in a
+/// cycle, which runs it again each round and says when it is done.
+async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Result<()> {
+    run_queries(context, index, deps).await?;
+    if let Some(board) = &context.board {
+        let table = &context.plan.samplers[index].table;
+        if context.plan.tables[table].cycle.is_none() {
+            board.finish(index);
+        }
+    }
+    Ok(())
+}
+
+async fn run_queries(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) -> Result<()> {
     let sampler = &context.plan.samplers[index];
     skip_requested(context, sampler, &mut deps);
     let dialect = context.source.dialect();
@@ -552,6 +583,9 @@ async fn run_sampler(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) ->
         &deps,
         context.options.chunk_size,
     );
+    if let Some(board) = &context.board {
+        board.start(index, queries.len(), sampler.row_cap());
+    }
     if queries.is_empty() {
         return Ok(());
     }
@@ -636,6 +670,9 @@ async fn run_query(
         }
         Err(error) => Err(error),
     };
+    if let (Some(board), Ok(_)) = (&context.board, &ran) {
+        board.query_done(index);
+    }
     if context.options.log_queries
         && let Ok(rows) = &ran
     {
@@ -716,6 +753,7 @@ fn push_limit(query: &mut Vec<u8>, limit: Option<u64>) {
 /// Gathers one query's rows, as literals, into batches, and writes each batch out once it's full.
 struct Batcher<'query> {
     context: &'query Shared,
+    index: usize,
     table: &'query str,
     names: Vec<String>,
     keep: Keep<'query>,
@@ -752,6 +790,7 @@ impl<'query> Batcher<'query> {
         let sanitize = context.sanitizer.place(table, names, kinds)?;
         Ok(Self {
             context,
+            index,
             table,
             names: names.to_vec(),
             keep,
@@ -783,6 +822,7 @@ impl<'query> Batcher<'query> {
     async fn write(&self, batch: Vec<Vec<Vec<u8>>>) -> Result<()> {
         write_batch(
             self.context,
+            self.index,
             self.table,
             &self.names,
             &self.keep,
@@ -846,6 +886,7 @@ fn kept_columns<'plan>(
 
 async fn write_batch(
     context: &Shared,
+    index: usize,
     table: &str,
     names: &[String],
     keep: &Keep<'_>,
@@ -870,6 +911,7 @@ async fn write_batch(
         }
     }
 
+    let returned = batch.len() as u64;
     let mut rows = {
         let dedupe = context.plan.tables[table].dedupe;
         let mut state = lock(&context.tables[table]);
@@ -891,6 +933,9 @@ async fn write_batch(
         context.progress.add_rows(rows.len() as u64);
         rows
     };
+    if let Some(board) = &context.board {
+        board.wrote(index, returned, rows.len() as u64);
+    }
     if let Err(written) = context.row_cap.add(rows.len() as u64) {
         let max = context
             .options
@@ -960,18 +1005,38 @@ fn row_hash(row: &[Vec<u8>]) -> u128 {
     hasher.digest128()
 }
 
+/// Prints a line of the run's log, or keeps it on the progress board when a display owns the
+/// terminal.
 fn log(context: &Shared, message: &str) {
-    log_at(context.started, message);
+    log_at(context.started, context.board.as_deref(), message);
 }
 
-/// Prints `message` with the time since `started`.
-fn log_at(started: Instant, message: &str) {
-    eprintln!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
+/// Prints `message` with the time since `started`, or keeps it on `board` when a display owns the
+/// terminal.
+fn log_at(started: Instant, board: Option<&Board>, message: &str) {
+    let line = format!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
+    match board {
+        Some(board) if board.captures_log() => board.log(line),
+        Some(_) | None => eprintln!("{line}"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {
+        let board = Board::new_with_samplers(0);
+        board.capture_log();
+
+        // The heartbeat logs through the same function as the extraction.
+        log_at(Instant::now(), Some(&board), "still running: orders");
+
+        let kept = board.take_log();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].ends_with("] still running: orders"), "{kept:?}");
+    }
 
     #[test]
     fn a_query_line_shows_its_sampler_rows_time_and_sql() {
