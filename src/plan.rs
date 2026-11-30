@@ -27,6 +27,9 @@ pub struct TablePlan {
     pub dedupe: bool,
     /// Index into `Plan::cycles` when this table depends on itself, directly or through others.
     pub cycle: Option<usize>,
+    /// The most rows in one INSERT for this table, when a sampler of it says so. Without one,
+    /// `--batch-rows` applies.
+    pub batch_rows: Option<usize>,
 }
 
 /// A foreign key of the source database: the rows of `table` point at rows of `parent` through
@@ -93,6 +96,22 @@ impl Plan {
             // A sampler that takes no rows only declares `deps`, so it never runs.
             if sampler.takes_rows() {
                 table.samplers.push(index);
+            }
+            if let Some(rows) = sampler.batch_rows {
+                let conflicting = samplers[..index].iter().find(|other| {
+                    other.table == sampler.table
+                        && other.batch_rows != Some(rows)
+                        && other.batch_rows.is_some()
+                });
+                if let Some(other) = conflicting {
+                    bail!(
+                        "{}: batch_rows is {rows}, but {} says {}",
+                        sampler.origin,
+                        other.origin,
+                        other.batch_rows.expect("found by its batch_rows")
+                    );
+                }
+                table.batch_rows = Some(rows);
             }
             table.full |= keeps_every_row(sampler, since);
         }
@@ -1827,5 +1846,39 @@ samplers:
             error.contains("orders.user_id points at people.id"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_table_takes_its_batch_size_from_any_of_its_samplers() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: 10\n    order_by: id DESC\n  - table: users\n    where: admin = 1\n    limit: all\n    batch_rows: 20\n  - table: orders\n    limit: all\n    deps:\n      user_id: users.id\n",
+        )?;
+        assert_eq!(plan.tables["users"].batch_rows, Some(20));
+        assert_eq!(plan.tables["orders"].batch_rows, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_size_on_a_sampler_that_only_declares_deps_still_counts() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    batch_rows: 5\n    deps:\n      country_id: countries.id\n  - table: countries\n    limit: all\n",
+        )?;
+        assert_eq!(plan.tables["users"].batch_rows, Some(5));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_two_different_batch_sizes_for_one_table() {
+        let error = plan(
+            "samplers:\n  - table: users\n    limit: 10\n    batch_rows: 20\n  - table: users\n    limit: all\n    batch_rows: 30\n",
+        )
+        .expect_err("a table has one batch size")
+        .to_string();
+        assert_eq!(
+            error,
+            "config sampler #2 (users): batch_rows is 30, but config sampler #1 (users) says 20"
+        );
+        plan("samplers:\n  - table: users\n    limit: 10\n    batch_rows: 20\n  - table: users\n    limit: all\n    batch_rows: 20\n")
+            .expect("the same size twice is no conflict");
     }
 }

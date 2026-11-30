@@ -40,6 +40,7 @@ typo like `limt: 100` never goes unnoticed.
 | `of` | `my_column: table.column`. Only rows that belong to rows already in the sample. Several columns: [a list of maps](#several-columns). |
 | `deps` | `my_column: table.column`. The rows this table points at come along. Several columns: [a list of maps](#several-columns). |
 | `name` | Lets an `of` follow just this sampler's rows. |
+| `batch_rows` | The most rows in one `INSERT` for this table. See [Wide rows](#wide-rows). |
 
 A table gets every row any of its samplers picks, each row once. Add as many samplers per table as you need:
 
@@ -268,6 +269,23 @@ To follow only the `deps` and `of` you declare, write `foreign_keys: false` at t
 [`--disable-foreign-keys`](cli.md#--disable-foreign-keys), which also overrides `foreign_keys: true`. When several
 files set `foreign_keys`, they must agree.
 
+## Wide rows
+
+tapas writes up to `--batch-rows` rows (500) in one `INSERT`. A table with wide rows, such as stored HTML or JSON, can
+make that statement bigger than the target accepts: MySQL closes the connection when a statement passes its
+`max_allowed_packet`, and the run fails with `Connection to the server is closed`. Give that table a smaller batch and
+keep the default everywhere else:
+
+```yaml
+- table: report_artifacts
+  limit: { since: created_at }
+  batch_rows: 20            # 20 rows per INSERT for this table, instead of --batch-rows
+```
+
+`batch_rows` belongs to the table, as `deps` does: every row of the table is written in batches of that size,
+whichever sampler brought it in, and it replaces `--batch-rows` for the table. Two samplers of one table may repeat the
+same value, but not give different ones. It must be at least 1.
+
 ## Time windows
 
 `since` in a `limit` marks the samplers that `--since` sizes:
@@ -388,6 +406,12 @@ samplers:
     deps:
       - { tenant_id: invoices.tenant_id, invoice_id: invoices.id }   # one reference...
       - { created_by: users.id }                                      # ...and another
+
+  # A table with wide rows gets smaller INSERTs than --batch-rows, so a statement stays under the target's
+  # max_allowed_packet.
+  - table: report_artifacts
+    limit: { since: created_at }
+    batch_rows: 20
 
   # A named sampler lets `of` follow just its rows: every write-off is copied, but only recent ones bring
   # their project.

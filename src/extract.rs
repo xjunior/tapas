@@ -759,6 +759,8 @@ struct Batcher<'query> {
     keep: Keep<'query>,
     sanitize: Placed<'query>,
     batch: Vec<Vec<Vec<u8>>>,
+    /// The most rows in a batch: the table's own `batch_rows`, or else `--batch-rows`.
+    batch_rows: usize,
     returned: u64,
 }
 
@@ -788,6 +790,9 @@ impl<'query> Batcher<'query> {
             named,
         };
         let sanitize = context.sanitizer.place(table, names, kinds)?;
+        let batch_rows = context.plan.tables[table]
+            .batch_rows
+            .unwrap_or(context.options.batch_rows);
         Ok(Self {
             context,
             index,
@@ -795,7 +800,8 @@ impl<'query> Batcher<'query> {
             names: names.to_vec(),
             keep,
             sanitize,
-            batch: Vec::with_capacity(context.options.batch_rows),
+            batch: Vec::with_capacity(batch_rows),
+            batch_rows,
             returned: 0,
         })
     }
@@ -804,9 +810,8 @@ impl<'query> Batcher<'query> {
     async fn push_row(&mut self, row: Vec<Vec<u8>>) -> Result<()> {
         self.batch.push(row);
         self.returned += 1;
-        if self.batch.len() >= self.context.options.batch_rows {
-            let capacity = self.context.options.batch_rows;
-            let full = mem::replace(&mut self.batch, Vec::with_capacity(capacity));
+        if self.batch.len() >= self.batch_rows {
+            let full = mem::replace(&mut self.batch, Vec::with_capacity(self.batch_rows));
             self.write(full).await?;
         }
         Ok(())
