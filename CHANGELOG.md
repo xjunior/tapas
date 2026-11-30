@@ -2,6 +2,18 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0](https://github.com/xjunior/tapas/compare/v1.2.0...v1.3.0) (2026-11-30)
+
+
+### Features
+
+* add a batch_rows key to set how many rows a table's INSERT holds ([#33](https://github.com/xjunior/tapas/issues/33)) ([272fa0d](https://github.com/xjunior/tapas/commit/272fa0dc248f5ac87d59581b15e1ebf6d3ef1d37))
+
+
+### Bug Fixes
+
+* exit at once when a failed run's source queries are still sending ([#34](https://github.com/xjunior/tapas/issues/34)) ([d97ae65](https://github.com/xjunior/tapas/commit/d97ae65ed4d6441179e0331c50aeaf7176d2a8ee))
+
 ## [1.2.0](https://github.com/xjunior/tapas/compare/v1.1.0...v1.2.0) (2026-11-29)
 
 
