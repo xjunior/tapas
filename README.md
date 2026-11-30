@@ -118,8 +118,8 @@ There's a fuller config in [tapas.example.yml](tapas.example.yml).
 - [Sanitization](docs/sanitization.md): replacing sensitive values with fakes, fixed values or templates.
 - [Command line](docs/cli.md): every flag, connection URLs and their environment variables, and what the output
   looks like.
-- [How it works](docs/how-it-works.md): how a sample stays consistent, with the architecture drawn out; internals below for
-  people changing tapas.
+- [How it works](docs/how-it-works.md): how a sample stays consistent, drawn out. The internals are in
+  [Development](docs/development.md#architecture).
 - [Limitations](docs/limitations.md): what tapas doesn't do yet.
 - [Development](docs/development.md): building, testing and releasing.
 
