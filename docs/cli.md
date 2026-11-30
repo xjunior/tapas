@@ -16,7 +16,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--plan` | | Print the plan and stop, without connecting. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
-| `--batch-rows <N>` | `500` | Rows per `INSERT` statement. |
+| `--batch-rows <N>` | `500` | Rows per `INSERT` statement. A table's own [`batch_rows`](configuration.md#wide-rows) replaces it. |
 | `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. No cap without it. |
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
 | `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |

@@ -351,6 +351,9 @@ pub struct Sampler {
     /// gives one reference over several columns for each item.
     #[serde(default, deserialize_with = "references")]
     pub deps: BTreeMap<Columns, ColumnRef>,
+    /// The most rows in one INSERT for this table. Applies to every row of the table, whichever
+    /// sampler brought it in, and replaces `--batch-rows` for it.
+    pub batch_rows: Option<usize>,
     /// Where the sampler was defined, for messages: `users.yml sampler #2 (users)`.
     #[serde(skip)]
     pub origin: String,
@@ -393,6 +396,14 @@ impl Sampler {
     #[must_use]
     pub fn since_columns(&self) -> &[String] {
         self.limit.as_ref().map_or(&[], |limit| &limit.since)
+    }
+
+    /// Fails when `batch_rows` is 0, since an INSERT needs at least one row.
+    fn check_batch_rows(&self) -> Result<()> {
+        if self.batch_rows == Some(0) {
+            bail!("{}: `batch_rows` must be at least 1", self.origin);
+        }
+        Ok(())
     }
 
     /// Fails when the sampler can't take a row and has nothing to say about its `deps` either.
@@ -774,6 +785,7 @@ impl Config {
         for (index, sampler) in samplers.iter_mut().enumerate() {
             sampler.origin = format!("{name} sampler #{} ({})", index + 1, sampler.table);
             sampler.check_reach()?;
+            sampler.check_batch_rows()?;
         }
         let sanitize = Sanitize {
             columns: file.sanitize.columns.into_rules(name),
@@ -1038,6 +1050,30 @@ samplers:
             "of picks the rows that belong to its parents"
         );
         Ok(())
+    }
+
+    #[test]
+    fn reads_a_batch_size_for_a_table() -> Result<()> {
+        let config: Config =
+            "samplers:\n  - table: notes\n    limit: all\n    batch_rows: 20\n  - table: users\n    limit: all\n"
+                .parse()?;
+        assert_eq!(config.samplers[0].batch_rows, Some(20));
+        assert_eq!(
+            config.samplers[1].batch_rows, None,
+            "the default is --batch-rows"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_batch_size_of_zero() {
+        let error = "samplers:\n  - table: notes\n    limit: all\n    batch_rows: 0\n"
+            .parse::<Config>()
+            .expect_err("an INSERT needs at least one row");
+        assert_eq!(
+            error.to_string(),
+            "config sampler #1 (notes): `batch_rows` must be at least 1"
+        );
     }
 
     #[test]
