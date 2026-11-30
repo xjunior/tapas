@@ -10,7 +10,7 @@ samplers:
     limit: all
 ```
 
-A table with no sampler, or a sampler with no `limit` and no `of`, brings no rows of its own. It is extracted only
+A table with no sampler, or a sampler with no `limit` and no `of`, brings no rows of its own. tapas extracts it only
 when another table's [`deps`](#of-and-deps) point at it.
 
 A config can also say how to replace sensitive values, under `sanitize:` (see [Sanitization](sanitization.md)), and
@@ -18,31 +18,31 @@ whether to follow foreign keys, under `foreign_keys:` (see [Foreign keys](#forei
 
 ## Files
 
-Pass as many files as you like. Quote a glob and tapas expands it itself, `**` included:
+Pass as many files as you like. Quote a glob and tapas expands it itself, `**` included.
 
 ```sh
 tapas 'apps/**/tapas.yml' shared.yml -o sample.sql
 ```
 
-All the files' samplers are merged into one list, so a sampler in one file can follow a table another file extracts.
+tapas merges all the files' samplers into one list, so a sampler in one file can follow a table another file extracts.
 A file can hold only samplers, only [`sanitize:`](sanitization.md#many-files) rules, or both.
-A pattern that matches nothing is an error, and a file matched twice is read once. Unknown keys are errors too, so a
-typo like `limt: 100` never goes unnoticed.
+A pattern that matches nothing is an error, and tapas reads a file matched twice once. Unknown keys are errors too, so
+a typo like `limt: 100` never goes unnoticed.
 
 ## Sampler keys
 
 | Key | Meaning |
 | --- | --- |
 | `table` | The table to read. |
-| `limit` | How far the sampler reaches: `all`, a row count, or `since`. See [Limits](#limits). |
+| `limit` | How far the sampler reaches. Use `all`, a row count, or `since`. See [Limits](#limits). |
 | `where` | A plain SQL condition, such as `state <> 'draft'`, in the source's SQL. Needs a `limit` or `of`. |
 | `order_by` | Plain SQL, such as `id DESC`, in the source's SQL. Mostly useful with a row count. Needs a `limit` or `of`. |
-| `of` | `my_column: table.column`. Only rows that belong to rows already in the sample. Several columns: [a list of maps](#several-columns). |
-| `deps` | `my_column: table.column`. The rows this table points at come along. Several columns: [a list of maps](#several-columns). |
+| `of` | `my_column: table.column`. Takes only rows that belong to rows already in the sample. For several columns, use [a list of maps](#several-columns). |
+| `deps` | `my_column: table.column`. The rows this table points at come along. For several columns, use [a list of maps](#several-columns). |
 | `name` | Lets an `of` follow just this sampler's rows. |
 | `batch_rows` | The most rows in one `INSERT` for this table. See [Wide rows](#wide-rows). |
 
-A table gets every row any of its samplers picks, each row once. Add as many samplers per table as you need:
+A table gets every row any of its samplers picks, each row once. Add as many samplers per table as you need.
 
 ```yaml
 - table: users
@@ -55,7 +55,7 @@ A table gets every row any of its samplers picks, each row once. Add as many sam
 
 ## Limits
 
-`limit` takes one of these:
+`limit` takes one of these forms.
 
 | Write | Rows taken |
 | --- | --- |
@@ -73,19 +73,19 @@ defaults to `all`, and `since` takes one column or a list. A row matches when an
   limit: { rows: 1000, since: created_at }   # the 1000 newest events inside --since
 ```
 
-A sampler with no `limit` takes no rows of its own. With `of` it takes the rows that belong to its parents; with only
-`deps` it brings no rows, and just says what its rows point at. Each of these is an error, since it can't pick a row:
+A sampler with no `limit` takes no rows of its own. With `of` it takes the rows that belong to its parents. With only
+`deps` it brings no rows and just says what its rows point at. Two cases are errors, since the sampler can't pick a row.
 
-- a sampler with only `table`: write `limit: all` to copy the whole table;
-- a sampler with `where` or `order_by` but no `limit` or `of`.
+- A sampler with only `table`. Write `limit: all` to copy the whole table.
+- A sampler with `where` or `order_by` but no `limit` or `of`.
 
-The old `time_column: created_at` is `limit: { since: created_at }` now.
+The old `time_column: created_at` is now `limit: { since: created_at }`.
 
 ## `of` and `deps`
 
 Both name a column and the row it refers to. They work on different sides of that reference.
 
-**`of` narrows the sampler it's on.** These are the line items of the orders in the sample, and no others:
+`of` narrows the sampler it's on. This sampler takes the line items of the orders in the sample, and no others.
 
 ```yaml
 - table: line_items
@@ -95,7 +95,7 @@ Both name a column and the row it refers to. They work on different sides of tha
 
 With several entries, a row must match all of them.
 
-**`deps` grows the table it points at.** Every order in the sample brings the user who placed it:
+`deps` grows the table it points at. Every order in the sample brings the user who placed it.
 
 ```yaml
 - table: orders
@@ -104,10 +104,10 @@ With several entries, a row must match all of them.
     user_id: users.id
 ```
 
-`deps` belongs to the table, not to the sampler it's written on. Every row of `orders`, however it got into the
-sample, brings its user; those users bring whatever their own `deps` point at; and so on. List each reference once.
+`deps` belongs to the table, not to the sampler you write it on. Every row of `orders`, however it got into the
+sample, brings its user. Those users bring whatever their own `deps` point at, and so on. List each reference once.
 
-A few things follow from that:
+Three things follow from that.
 
 - A table reached only through `deps` needs no sampler of its own.
 - A table that already takes every row isn't pulled again.
@@ -116,10 +116,10 @@ A few things follow from that:
 
 ### Which one do I use?
 
-The rule: **`deps` brings the parents your rows point at. `of` takes the children that belong to your rows.** Both
+`deps` brings the parents your rows point at. `of` takes the children that belong to your rows. Both
 examples use `orders.user_id → users.id` and `line_items.order_id → orders.id`.
 
-**`deps`: every order brings its user.**
+Use `deps` when every order should bring its user.
 
 ```yaml
 - table: orders
@@ -128,10 +128,10 @@ examples use `orders.user_id → users.id` and `line_items.order_id → orders.i
     user_id: users.id
 ```
 
-The plan reads `orders` within `--since`, then `users WHERE id IN (<orders.user_id>)`. Written once on `orders`, it
+The plan reads `orders` within `--since`, then `users WHERE id IN (<orders.user_id>)`. Write it once on `orders` and it
 holds for every order, however it got into the sample.
 
-**`of`: only the items of those orders.**
+Use `of` when you want only the items of those orders.
 
 ```yaml
 - table: line_items
@@ -141,12 +141,12 @@ holds for every order, however it got into the sample.
 
 The plan reads `line_items WHERE order_id IN (<orders.id>)`. Nothing else from `line_items` comes along.
 
-**Together:** the [quick start](../README.md#quick-start) uses both. `orders` is the starting point and brings its
+The [quick start](../README.md#quick-start) uses both. `orders` is the starting point and brings its
 users with `deps`. `line_items` hangs off orders with `of`.
 
 #### Don't, do
 
-**Using `of` to get parents.** When `orders` takes every row, `of` asks for no values at all:
+Don't use `of` to get parents. When `orders` takes every row, `of` asks for no values at all.
 
 ```yaml
 # Don't: becomes `users WHERE id IS NOT NULL`, the whole users table
@@ -162,7 +162,7 @@ users with `deps`. `line_items` hangs off orders with `of`.
     user_id: users.id
 ```
 
-**Writing `deps` the schema already states.** If `orders.user_id` has a foreign key, tapas follows it on its own:
+Don't write `deps` the schema already states. If `orders.user_id` has a foreign key, tapas follows it on its own.
 
 ```yaml
 # Don't: says nothing the foreign key doesn't
@@ -176,7 +176,7 @@ users with `deps`. `line_items` hangs off orders with `of`.
   limit: { since: created_at }
 ```
 
-**Expecting `deps` to take children.** `deps` only adds parents. To get the orders of 10 users, put `of` on the child:
+Don't expect `deps` to take children. `deps` only adds parents. To get the orders of 10 users, put `of` on the child.
 
 ```yaml
 - table: users
@@ -185,7 +185,7 @@ users with `deps`. `line_items` hangs off orders with `of`.
   of: { user_id: users.id }     # the orders of those 10 users
 ```
 
-**Starting a sample from `of` or `deps` alone.** A sampler with no `limit` and no `of` takes no rows:
+Don't start a sample from `of` or `deps` alone. A sampler with no `limit` and no `of` takes no rows.
 
 ```yaml
 # Don't: reads nothing by itself
@@ -198,7 +198,7 @@ users with `deps`. `line_items` hangs off orders with `of`.
   limit: { since: created_at }
 ```
 
-**Reading several `of` entries as "or".** A row must match all of them:
+Don't read several `of` entries as "or". A row must match all of them.
 
 ```yaml
 # Don't: only rows that belong to a user AND an org
@@ -214,13 +214,13 @@ users with `deps`. `line_items` hangs off orders with `of`.
   of: { org_id: orgs.id }
 ```
 
-Two more limits: `deps` can't follow a [named sampler](#following-one-sampler) (use `of`), and a sampler that runs in
-rounds can't cap its rows. See [Limitations](limitations.md#configuration).
+Two more limits apply. `deps` can't follow a [named sampler](#following-one-sampler) (use `of`), and a sampler that
+runs in rounds can't cap its rows. See [Limitations](limitations.md#configuration).
 
 ### Several columns
 
 A key made of several columns is one reference. Write it as a list item, with every column pointing at the same
-table:
+table.
 
 ```yaml
 - table: memberships
@@ -233,10 +233,10 @@ table:
     - { tenant_id: users.tenant_id, user_id: users.id }
 ```
 
-A plain map such as `deps: { user_id: users.id }` is a list of one-column references, so each entry stands alone.
-The order you write the columns in doesn't matter, and two references may share a column, as `tenant_id` often is.
-A row whose key has a NULL column points at nothing, so it brings nothing along. This is how a foreign key with
-`MATCH SIMPLE`, the default, behaves too.
+A plain map such as `deps: { user_id: users.id }` is a list of references with one column each, so each entry stands alone.
+The order of the columns doesn't matter, and two references may share a column, as `tenant_id` often is.
+A row whose key has a NULL column points at nothing, so it brings nothing along. A foreign key with
+`MATCH SIMPLE`, the default, behaves the same way.
 
 | You want | Write |
 | --- | --- |
@@ -246,7 +246,7 @@ A row whose key has a NULL column points at nothing, so it brings nothing along.
 ## Foreign keys
 
 Most schemas already say what points at what, so tapas reads the source's foreign keys and follows them like `deps`.
-This config needs no `deps` at all:
+This config needs no `deps` at all.
 
 ```yaml
 samplers:
@@ -257,8 +257,9 @@ samplers:
 Every table the sample reaches brings what its foreign keys point at, and so on up the chain. Keys of tables the
 sample never reaches are ignored. A key over several columns works too, and so does one that points at its own table.
 
-Declared `deps` add to the foreign keys, for references the schema doesn't state, as many Rails apps don't. One that
-says the same as a key is the same reference. One that says a key's columns point at another table is an error:
+Declared `deps` add to the foreign keys, for references the schema doesn't state, as many Rails apps don't. A `deps` entry that
+says the same as a key is the same reference. One that says a key's columns point at another table is an error.
+The error looks like this.
 
 ```
 config sampler #1 (orders): orders.user_id points at accounts.id, but foreign key orders_user_fk says it
@@ -272,9 +273,9 @@ files set `foreign_keys`, they must agree.
 ## Wide rows
 
 tapas writes up to `--batch-rows` rows (500) in one `INSERT`. A table with wide rows, such as stored HTML or JSON, can
-make that statement bigger than the target accepts: MySQL closes the connection when a statement passes its
+make that statement bigger than the target accepts. MySQL closes the connection when a statement passes its
 `max_allowed_packet`, and the run fails with `Connection to the server is closed`. Give that table a smaller batch and
-keep the default everywhere else:
+keep the default everywhere else.
 
 ```yaml
 - table: report_artifacts
@@ -282,13 +283,13 @@ keep the default everywhere else:
   batch_rows: 20            # 20 rows per INSERT for this table, instead of --batch-rows
 ```
 
-`batch_rows` belongs to the table, as `deps` does: every row of the table is written in batches of that size,
+`batch_rows` belongs to the table, as `deps` does. Every row of the table is written in batches of that size,
 whichever sampler brought it in, and it replaces `--batch-rows` for the table. Two samplers of one table may repeat the
-same value, but not give different ones. It must be at least 1.
+same value but not give different ones. It must be at least 1.
 
 ## Time windows
 
-`since` in a `limit` marks the samplers that `--since` sizes:
+`since` in a `limit` marks the samplers that `--since` sizes.
 
 ```yaml
 - table: projects
@@ -305,8 +306,8 @@ As soon as any sampler has a `since`, every run needs `--since`. See [Command li
 
 ## Following one sampler
 
-Sometimes a table is copied whole but only some of its rows should lead anywhere. Name the sampler that picks them and
-follow it with `of`:
+Sometimes you copy a table whole but only some of its rows should lead anywhere. Name the sampler that picks them and
+follow it with `of`.
 
 ```yaml
 - table: written_off_projects             # every write-off
@@ -320,11 +321,11 @@ follow it with `of`:
     id: recent_write_offs.project_id      # but only recent ones bring their project
 ```
 
-A name can't match a table name or another sampler's name. `deps` always names a table; only `of` follows a name.
+A name can't match a table name or another sampler's name. `deps` always names a table. Only `of` follows a name.
 
 ## Cycles
 
-Tables can lead to each other, or to themselves:
+Tables can lead to each other, or to themselves.
 
 ```yaml
 # An employee, their manager, their manager's manager, ...
@@ -344,13 +345,13 @@ Tables can lead to each other, or to themselves:
     project_id: projects.id
 ```
 
-tapas extracts a cycle in rounds until a round finds nothing new. A sampler that runs in rounds can't cap its rows:
-`limit: all` and `since` work, `limit: 100` doesn't.
+tapas extracts a cycle in rounds until a round finds nothing new. A sampler that runs in rounds can't cap its rows.
+`limit: all` and `since` work, but `limit: 100` doesn't.
 `--plan` shows each cycle and marks the samplers that run in rounds.
 
 ## Everything in one file
 
-Every option, in one config. A real one uses a fraction of these:
+This config shows every option. A real one uses a fraction of them.
 
 ```yaml
 # tapas tapas.yml --since '2 weeks' --plan
