@@ -8,72 +8,74 @@ tapas [OPTIONS] <CONFIGS>...
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--source <URL>` | | The database to read. Required unless `--plan`. |
-| `-o`, `--output <FILE>` | | The SQL file to write, gzipped if `<FILE>` ends in `.gz`. This or `--target`, unless `--plan`. |
-| `--target <URL>` | | The database to write into. This or `--output`, unless `--plan`. |
+| `--source <URL>` | | The database to read. Required unless you pass `--plan`. |
+| `-o`, `--output <FILE>` | | The SQL file to write. tapas gzips it if `<FILE>` ends in `.gz`. Give this or `--target`, unless you pass `--plan`. |
+| `--target <URL>` | | The database to write into. Give this or `--output`, unless you pass `--plan`. |
 | `--since <SPAN>` | | How far back samplers with a `since` limit reach. |
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
 | `--plan` | | Print the plan and stop, without connecting. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. A table's own [`batch_rows`](configuration.md#wide-rows) replaces it. |
-| `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. No cap without it. |
+| `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. Without it, there is no cap. |
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
 | `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |
 | `--tui` | | Shows a live progress screen. Needs a terminal. |
 
 ## `--source`
 
-The database to read, as a MySQL or Postgres URL:
+Give the database to read as a MySQL or Postgres URL.
 
 ```sh
 tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql
 tapas tapas.yml --source postgres://user:password@host:5432/shop -o sample.sql
 ```
 
-Every connection is read-only, so tapas can't change the source. The sample is written for the same kind of database:
-MySQL SQL from MySQL, Postgres SQL from Postgres.
+Every connection is read-only, so tapas can't change the source. tapas writes the sample for the same kind of database
+as the source. MySQL gives you MySQL SQL, and Postgres gives you Postgres SQL.
 
 In Postgres, tapas reads the tables of the connection's current schema, the first one in its `search_path`. To pick
-another, set it in the URL: `postgres://user:password@host:5432/shop?options=-c%20search_path%3Dsales`.
+another, set it in the URL, as in `postgres://user:password@host:5432/shop?options=-c%20search_path%3Dsales`.
 
 ## `--target`
 
-The database to write into, instead of a file. It must be the same kind as the source:
+Give the database to write into, instead of a file. It must be the same kind as the source.
 
 ```sh
 tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://root@localhost:3306/shop_dev
 ```
 
-- Its tables must already exist. tapas only inserts; it never creates, empties or drops anything.
+- Its tables must already exist. tapas only inserts. It never creates, empties or drops anything.
 - Everything goes in one transaction, committed only once the whole sample worked. A failed run leaves the target as
   it was.
 - Ctrl+C rolls the transaction back and closes the connection, then exits with an error. tapas first lets the
   statement it is running finish, which can take a while if that statement waits on a lock. A second Ctrl+C stops
-  waiting and exits; the target then rolls back once it notices the closed connection.
-- If the target closes the connection mid-run (a `KILL`, a restart, a network drop), tapas notices at the next
-  statement it sends, then fails with `writing to the target` and exits with an error. It doesn't wait for the source
-  to finish the queries the failure cut off.
+  waiting and exits. The target then rolls back once it notices the closed connection.
+- If the target closes the connection in the middle of a run (a `KILL`, a restart, a network drop), tapas notices at
+  the next statement it sends. It then fails with `writing to the target` and exits with an error. It doesn't wait for
+  the source to finish the queries the failure cut off.
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 
-Postgres has no switch for foreign-key checks alone, so tapas sets `session_replication_role = replica`, which also
-skips the target's ordinary triggers while it loads. That takes a superuser, or on Postgres 15 and later:
+Postgres has no switch for foreign-key checks alone, so tapas sets `session_replication_role = replica`. That also
+skips the target's ordinary triggers while it loads. It takes a superuser. On Postgres 15 and later, you can grant the
+privilege instead.
 
 ```sql
 GRANT SET ON PARAMETER session_replication_role TO tapas_writer;
 ```
 
 Before committing, tapas moves the sequence of each `serial` and identity column to the column's highest value, so
-rows the application inserts next don't clash with copied ones. MySQL's `AUTO_INCREMENT` does this by itself.
+rows your application inserts next don't clash with copied ones. MySQL's `AUTO_INCREMENT` does this by itself.
 
 ### Stuck transactions
 
 A killed tapas (`kill -9`, a lost terminal or SSH session) can leave its transaction open on a server that hasn't
-noticed the connection is gone yet. Its row locks then block the next run with `Lock wait timeout exceeded` (MySQL) or
-a hang (Postgres). Find it on the target, or on the source, where a long-running read can block migrations.
+noticed the connection is gone yet. Its row locks then block your next run with `Lock wait timeout exceeded` (MySQL) or
+a hang (Postgres). Look for the transaction on the target. Look on the source too, because a read that runs for a long
+time can block migrations there.
 
-MySQL:
+On MySQL, run these.
 
 ```sql
 -- Open transactions, oldest first. The thread id is the one KILL takes.
@@ -86,7 +88,7 @@ SELECT id, db, command, time, state FROM information_schema.processlist WHERE us
 KILL 1234;
 ```
 
-Postgres:
+On Postgres, run these.
 
 ```sql
 -- Open transactions, oldest first, including "idle in transaction" ones.
@@ -102,16 +104,16 @@ Killing a session rolls its transaction back. Only kill sessions you recognize.
 
 ## Connection URLs
 
-`--source` and `--target` take the same kind of URL:
+`--source` and `--target` take the same kind of URL.
 
-- Percent-encode special characters in the user or password, such as `@` as `%40`.
-- MySQL: turn on TLS with query parameters, such as `?require_ssl=true&verify_ca=true&verify_identity=true`.
-- Postgres: tapas uses TLS whenever the server offers it, and checks the server's certificate against the public
-  certificate authorities. `?sslmode=require` refuses a server without TLS; `?sslmode=disable` turns TLS off. See
+- Percent encode special characters in the user or password, such as `@` as `%40`.
+- On MySQL, turn on TLS with query parameters, such as `?require_ssl=true&verify_ca=true&verify_identity=true`.
+- On Postgres, tapas uses TLS whenever the server offers it, and checks the server's certificate against the public
+  certificate authorities. `?sslmode=require` refuses a server without TLS. `?sslmode=disable` turns TLS off. See
   [Limitations](limitations.md#connections).
 
-A password on the command line is visible to anyone running `ps`, and ends up in shell history and CI logs. To keep it
-off, set the URL in an environment variable and leave the flag out:
+A password on the command line is visible to anyone running `ps`, and it ends up in your shell history and CI logs.
+Keep it off by setting the URL in an environment variable and leaving the flag out.
 
 | Flag | Variable |
 | --- | --- |
@@ -124,11 +126,11 @@ export TAPAS_SOURCE_URL='mysql://user:password@host:3306/shop'
 tapas tapas.yml -o sample.sql
 ```
 
-The flag wins when both are set.
+The flag wins when you set both.
 
 ## `--since`
 
-A span of days, weeks, months or years, counted back from midnight today:
+Give a span of days, weeks, months or years, counted back from midnight today.
 
 ```sh
 --since '10 days'
@@ -138,20 +140,20 @@ A span of days, weeks, months or years, counted back from midnight today:
 --since ever          # keep every row
 ```
 
-As soon as any sampler has a `limit` with `since`, `--since` is required, so a forgotten flag never copies whole tables. Use
-`--since ever` when you do want everything.
+As soon as any sampler has a `limit` with `since`, you must pass `--since`, so a forgotten flag never copies whole
+tables. Use `--since ever` when you do want everything.
 
 ## `--disable-foreign-keys`
 
-By default tapas reads the source's foreign keys, with one query, and follows them as well as the config's `deps`.
+By default, tapas reads the source's foreign keys with one query, and follows them as well as the config's `deps`.
 `--disable-foreign-keys` follows only the config's, and overrides `foreign_keys: true` in the config. See
 [Foreign keys](configuration.md#foreign-keys).
 
 ## `--max-rows`
 
-A safety cap on the rows written across all tables, so a runaway cycle fails in minutes, not hours. Once a batch
-takes the total over `<N>`, the run stops with an error that gives the total, the table with the most rows so far, and
-the sampler that was running, as the usual error context does:
+This is a safety cap on the rows written across all tables, so a runaway cycle fails in minutes, not hours. Once a
+batch takes the total over `<N>`, the run stops with an error. The error gives the total, the table with the most rows
+so far, and the sampler that was running, as the usual error context does.
 
 ```
 Error: pulled in by orders.user_id
@@ -161,14 +163,15 @@ Caused by:
     1: stopped after writing 1003 rows, over --max-rows 1000; orders has the most rows (900)
 ```
 
-It counts the rows in the per-table counts at the end of a run, after duplicates are dropped. `<N>` must be at least 1.
-A failed run discards its output as any other failure does: see [The output](#the-output) and [`--target`](#--target).
-Rows are counted per batch of `--batch-rows`, and queries run in parallel, so the total in the error can pass `<N>` by a few batches.
+It counts the rows in the per table counts at the end of a run, after tapas drops duplicates. `<N>` must be at least 1.
+A failed run discards its output like any other failure. See [The output](#the-output) and [`--target`](#--target).
+tapas counts rows per batch of `--batch-rows`, and queries run in parallel, so the total in the error can pass `<N>` by
+a few batches.
 
 ## `--sanitize-seed`
 
-Any text, which [fake values](sanitization.md#consistent-fakes) start from. With the same seed, the same original
-value gets the same fake one in every run, so samples taken on different days line up:
+Give any text, which [fake values](sanitization.md#consistent-fakes) start from. With the same seed, the same original
+value gets the same fake one in every run, so samples you take on different days line up.
 
 ```sh
 export TAPAS_SANITIZE_SEED="$(cat /run/secrets/tapas-seed)"
@@ -177,16 +180,17 @@ tapas tapas.yml --since '2 weeks' -o sample.sql
 
 Without it, each run picks its own seed. Within one run, fakes always line up.
 
-Treat the seed like a password, and keep it off the command line the same way: see
+Treat the seed like a password, and keep it off the command line the same way. See
 [why](sanitization.md#consistent-fakes).
 
 ## `--debug`
 
-Shows the values in errors. Without it, tapas keeps the sample's values out of its errors, so they're safe in CI logs:
+`--debug` shows the values in errors. Without it, tapas keeps the sample's values out of its errors, so they're safe in
+CI logs.
 
-- A query the source fails shows each list of values as the column they come from, as `--plan` does:
-  ``running SELECT * FROM `phones` WHERE `user_id` IN (<users.id>)``.
-- A statement the target refuses shows only its table and columns:
+- When the source fails a query, the error shows each list of values as the column it comes from, as `--plan` does.
+  For example, ``running SELECT * FROM `phones` WHERE `user_id` IN (<users.id>)``.
+- When the target refuses a statement, the error shows only its table and columns.
 
 ```
 Error: writing to the target
@@ -196,18 +200,19 @@ Caused by:
     1: Server error: `ERROR 1406 (22001): Data too long for column 'name' at row 3'
 ```
 
-`--debug=full` also logs each query as it finishes, to find the slow ones. Each line gives the query's place in its
-sampler, its rows, its time and its SQL as sent, with every value. The time starts once the query has a connection, and the wait for one is shown
-separately, since `--connections` queries run at once and the rest queue:
+`--debug=full` also logs each query as it finishes, so you can find the slow ones. Each line gives the query's place in
+its sampler, its rows, its time and its SQL as sent, with every value. The time starts once the query has a
+connection. tapas shows the wait for a connection separately, since `--connections` queries run at once and the rest
+queue.
 
 ```
 [ 130.42s] query 3/631 of components/core_models/db/tapas.yml sampler #326 (project_items): 4800 rows in 12.30s, after waiting 0.00s for a connection: SELECT * FROM `project_items` WHERE `id` IN (…)
 ```
 
-Write it as `--debug=full`, with the equals sign, so a config path after `--debug` isn't read as its level.
+Write it as `--debug=full`, with the equals sign, so tapas doesn't read a config path after `--debug` as its level.
 
-With `--debug`, a failed query shows its values. When the target refuses a statement, tapas runs its rows again one
-at a time, and shows the first one the target refuses, with the target's reason for it:
+With `--debug`, a failed query shows its values. When the target refuses a statement, tapas runs its rows again one at
+a time. It shows the first row the target refuses, with the target's reason.
 
 ```
 Caused by:
@@ -226,9 +231,10 @@ The database's own messages can quote a value with or without `--debug`, such as
 
 ## `--tui`
 
-Shows a live screen while the run goes: the total, and every table with how far its samplers got. It takes over the
-terminal. When the run succeeds the screen stays up, frozen at the end, so you can read it; press `Esc` twice or
-`Ctrl+C` to close it, and tapas prints the usual row counts. A failed run closes the screen at once, so the error shows.
+`--tui` shows a live screen while the run goes. It shows the total, and every table with how far its samplers got. It
+takes over the terminal. When the run succeeds, the screen stays up, frozen at the end, so you can read it. Press `Esc`
+twice or `Ctrl+C` to close it, and tapas prints the usual row counts. A failed run closes the screen at once, so you see
+the error.
 
 ```
 ┌ tapas · mysql → db:3306/shop_dev ───────────────────────────────── 00:02:41 ┐
@@ -243,29 +249,30 @@ terminal. When the run succeeds the screen stays up, frozen at the end, so you c
  · invoices                    ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
 ```
 
-Type to filter tables by name. `↑` `↓` move, `Enter` opens a sidebar with each sampler of the table (its progress, the
-rows it returned and wrote, and the tables it waits on), and `Esc` closes it, then clears the filter. `Ctrl+C` stops the
-run as it does without `--tui`: a target rolls back.
+Type to filter tables by name. `↑` and `↓` move. `Enter` opens a sidebar with each sampler of the table, showing its
+progress, the rows it returned and wrote, and the tables it waits on. `Esc` closes the sidebar, then clears the filter.
+`Ctrl+C` stops the run as it does without `--tui`, and a target rolls back.
 
-The header counts the [cycles](configuration.md#cycles) and the tables in them. A table in one is tagged with its
-cycle's number, and its sidebar lists the tables of that cycle, each marked done or not.
+The header counts the [cycles](configuration.md#cycles) and the tables in them. A table in a cycle carries its cycle's
+number, and its sidebar lists the tables of that cycle, each marked done or not.
 
-tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler is
-at the share of its queries that finished, 0% while it waits and 100% once it's done, even if a `limit` stopped it
-early. With a row `limit` it is at the share of those rows already returned, if that's further along, so one long query
-still moves. A sampler with neither, such as `limit: all` in a single query, stays at 0% until it ends, and its row
-count is the only sign of life. A table is the average of its samplers, and the total is the average of all of them.
-A table in a [cycle](configuration.md#cycles) shows its round, since how many it takes isn't known either.
+tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler
+sits at the share of its queries that finished. It reads 0% while it waits and 100% once it's done, even if a `limit`
+stopped it early. With a row `limit`, it sits at the share of those rows already returned, if that's further along, so
+one long query still moves. A sampler with neither, such as `limit: all` in a single query, stays at 0% until it ends,
+and its row count is the only sign of life. A table is the average of its samplers, and the total is the average of all
+of them. A table in a [cycle](configuration.md#cycles) shows its round, since you can't know how many rounds it takes
+either.
 
-The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run; see
+The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run. See
 [Progress](development.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
-closes. `--tui` fails when stdout isn't a terminal, and can't be combined with `--plan`.
+closes. `--tui` fails when stdout isn't a terminal, and you can't combine it with `--plan`.
 
 ## `--plan`
 
-Prints every table in the order tapas would run it, with the queries its samplers send. Without `--source` it doesn't
-connect, and writes the queries for MySQL, and for lack of a source it can't read the foreign keys, which the first
-line says. With `--source` it connects only to read them, and writes the queries for that kind of database:
+`--plan` prints every table in the order tapas would run it, with the queries its samplers send. Without `--source`, it
+doesn't connect. It writes the queries for MySQL, and it can't read the foreign keys, which the first line says. With
+`--source`, it connects only to read the foreign keys, and writes the queries for that kind of database.
 
 ```
 $ tapas tapas.example.yml --since '2 weeks' --plan
@@ -294,25 +301,26 @@ phones  (after users; sanitizes number: fake phone)
 
 - `<orders.user_id>` stands for the values found when the sample runs.
 - Samplers that `deps` adds show up as "pulled in by".
-- Tables in a cycle say so, and the samplers that run in rounds are marked "(in rounds)". When there are cycles, a
+- Tables in a cycle say so, and the samplers that run in rounds carry the mark "(in rounds)". When there are cycles, a
   line such as `cycles: 55 (123 tables)` counts them and the tables they hold.
 - With [`sanitize:`](sanitization.md), a line counts the rules for every table, and each table lists its own rules,
   as in `users  (every row; sanitizes ssn: fake ssn, login: template user_{id})`.
 
 ## The output
 
-With `--target`, rows go straight into the database, as above. With `--output`, tapas writes to `<FILE>.partial` and renames it to `<FILE>` only once the whole sample worked, so a failed run never
-leaves something that looks complete. The file:
+With `--target`, rows go straight into the database, as above. With `--output`, tapas writes to `<FILE>.partial` and
+renames it to `<FILE>` only once the whole sample worked, so a failed run never leaves a file that looks complete. The
+file has these parts.
 
-- starts with `SET NAMES utf8mb4` and `SET FOREIGN_KEY_CHECKS=0`, so tables load in any order. For Postgres, it sets
-  `session_replication_role = replica` instead, which needs the privilege [`--target`](#--target) describes;
-- holds one multi-row `INSERT` per batch, with table names that carry no database or schema;
-- ends with `SET FOREIGN_KEY_CHECKS=1`. For Postgres, it moves the tables' sequences past the copied rows, then resets
-  `session_replication_role`;
-- has no schema, `TRUNCATE` or `DROP`. Load it into a database with the schema and empty tables.
+- It starts with `SET NAMES utf8mb4` and `SET FOREIGN_KEY_CHECKS=0`, so tables load in any order. For Postgres, it sets
+  `session_replication_role = replica` instead, which needs the privilege [`--target`](#--target) describes.
+- It holds one multi-row `INSERT` per batch, with table names that carry no database or schema.
+- It ends with `SET FOREIGN_KEY_CHECKS=1`. For Postgres, it moves the tables' sequences past the copied rows, then
+  resets `session_replication_role`.
+- It has no schema, `TRUNCATE` or `DROP`. Load it into a database with the schema and empty tables.
 
 When `<FILE>` ends in `.gz`, tapas gzips the SQL as it writes it, so the uncompressed SQL never touches the disk.
-Neither `mysql` nor `psql` reads gzip itself; decompress on the way in:
+Neither `mysql` nor `psql` reads gzip itself, so decompress on the way in.
 
 ```sh
 tapas tapas.yml -o sample.sql.gz
@@ -320,14 +328,15 @@ gunzip -c sample.sql.gz | mysql -h host -u user -p shop
 gunzip -c sample.sql.gz | psql -h host -U user shop
 ```
 
-tapas uses gzip's fastest level, so compressing doesn't slow the run. The file is about a quarter of the plain SQL's size.
+tapas uses gzip's fastest level, so compressing doesn't slow the run. The file is about a quarter of the plain SQL's
+size.
 
 Progress goes to stderr. Each run ends with the row count per table, the total and the time taken.
 
 ### Heartbeat
 
-A slow query or a long cycle can keep the log quiet for hours. So every 60 seconds, while anything runs, tapas
-prints a line with what is still running, longest first, the queries in flight and the rows written so far:
+A slow query or a long cycle can keep the log quiet for hours. So every 60 seconds, while anything runs, tapas prints a
+line with what is still running, longest first, the queries in flight and the rows written so far.
 
 ```
 [3725.41s] still running: apps/shop/tapas.yml sampler #3 (orders) for 1h02m, cycle orders, users for 5m07s; 3 queries in flight; 1234567 rows written
@@ -338,6 +347,6 @@ It names the five that have run longest and counts the rest (`, and 2 more`). A 
 
 ## Exit status
 
-`0` on success. Anything else is an error, and tapas prints its cause, such as a typo in a config, a table that
+`0` means success. Anything else is an error, and tapas prints its cause, such as a typo in a config, a table that
 doesn't exist, or a dropped connection. Errors name the file and sampler they came from, as in
 `apps/shop/tapas.yml sampler #2 (orders)`.

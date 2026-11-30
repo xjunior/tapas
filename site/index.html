@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tapas: small plates of your production data</title>
+<title>tapas, small plates of your production data</title>
 <meta name="description" content="tapas samples a MySQL or Postgres database into a SQL file or another database, keeping every reference intact.">
 <style>
   :root {
@@ -103,15 +103,15 @@
   <section>
     <h2>Why bother?</h2>
     <p>Everyone wants a database that feels like production without being production. A full dump is too big. <code class="inline">LIMIT 1000</code> leaves orders pointing at users who didn't make the cut. And the script someone wrote two years ago died at the third migration.</p>
-    <p>With tapas you describe what to take, and it works out the rest: the order, the parallelism, and the rows other rows need.</p>
+    <p>With tapas you describe what to take. It works out the rest, which means the order, the parallelism and the rows other rows need.</p>
 
     <div class="grid">
       <div class="card"><h3>Samplers say what to take</h3><p>Plain SQL, a time window, a row limit, or "whatever belongs to the rows I already have".</p></div>
       <div class="card"><h3>References hold</h3><p><code class="inline">deps</code> pulls in what your rows point at. tapas also reads the source's foreign keys, so you only write the links the schema doesn't state.</p></div>
       <div class="card"><h3>One config, many sizes</h3><p><code class="inline">--since '2 weeks'</code> for a laptop, <code class="inline">--since '3 months'</code> for a review environment.</p></div>
       <div class="card"><h3>No personal data</h3><p>Emails, names and SSNs become fakes that look real. The same email gets the same fake everywhere, so joins still join.</p></div>
-      <div class="card"><h3>Fast</h3><p>Independent tables and chunks run at once over read-only connections, streaming rows instead of loading them.</p></div>
-      <div class="card"><h3>Look before you leap</h3><p><code class="inline">--plan</code> prints every query without touching the database.</p></div>
+      <div class="card"><h3>Fast</h3><p>Independent tables and chunks run at once over read-only connections, and rows stream through instead of loading into memory.</p></div>
+      <div class="card"><h3>Check the queries first</h3><p><code class="inline">--plan</code> prints every query without touching the database.</p></div>
     </div>
   </section>
 
@@ -162,11 +162,11 @@ tapas tapas.yml --since '2 weeks' \
     <p>Start from the rows you asked for, then follow every reference until nothing is left dangling. <code class="inline">LIMIT 1000</code> cuts each table alone. tapas cuts along the links.</p>
     <div class="flow">
       <div class="step"><b>1 · Plan</b><h3>Draw the graph</h3><p>Your <code class="inline">deps</code>, <code class="inline">of</code> and the source's foreign keys become edges. <code class="inline">--plan</code> prints the queries and stops.</p></div>
-      <div class="step"><b>2 · Extract</b><h3>Follow the links</h3><p>Each table runs once the ones it follows are done, in parallel, over read-only connections.</p></div>
-      <div class="step"><b>3 · Remember</b><h3>Keep only keys</h3><p>Children get the ids they need, not whole rows. Duplicates are dropped by hash.</p></div>
-      <div class="step"><b>4 · Write</b><h3>Stream out</h3><p>INSERTs go through a bounded channel to a file or target. A slow disk slows the reads, not your memory.</p></div>
+      <div class="step"><b>2 · Extract</b><h3>Follow the links</h3><p>Each table runs once the ones it follows are done. Independent tables run in parallel, over read-only connections.</p></div>
+      <div class="step"><b>3 · Remember</b><h3>Keep only keys</h3><p>Children get the ids they need, not whole rows. tapas drops duplicate rows.</p></div>
+      <div class="step"><b>4 · Write</b><h3>Stream out</h3><p>INSERTs stream to a file or a target. A slow disk slows the reads and leaves your memory alone.</p></div>
     </div>
-    <p class="hint"><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">Read the full story, with diagrams</a>.</p>
+    <p class="hint"><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">Read the full story</a>.</p>
   </section>
 
   <section>
@@ -188,7 +188,7 @@ tapas tapas.yml --since '2 weeks' \
       <a href="https://github.com/xjunior/tapas/blob/main/docs/configuration.md">Configuration<small>Samplers, of, deps, time windows, cycles</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/sanitization.md">Sanitization<small>Fakes, fixed values and templates</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/cli.md">Command line<small>Every flag and connection URL</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>How a sample stays consistent, in pictures</small></a>
+      <a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>How a sample stays consistent</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/limitations.md">Limitations<small>What tapas doesn't do yet</small></a>
       <a href="https://github.com/xjunior/tapas/blob/main/docs/development.md">Development<small>Building, testing, releasing</small></a>
     </div>
