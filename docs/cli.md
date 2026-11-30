@@ -31,7 +31,7 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql
 tapas tapas.yml --source postgres://user:password@host:5432/shop -o sample.sql
 ```
 
-Every connection is read only, so tapas can't change the source. tapas writes the sample for the same kind of database
+Every connection is read-only, so tapas can't change the source. tapas writes the sample for the same kind of database
 as the source. MySQL gives you MySQL SQL, and Postgres gives you Postgres SQL.
 
 In Postgres, tapas reads the tables of the connection's current schema, the first one in its `search_path`. To pick
@@ -54,10 +54,10 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 - If the target closes the connection in the middle of a run (a `KILL`, a restart, a network drop), tapas notices at
   the next statement it sends. It then fails with `writing to the target` and exits with an error. It doesn't wait for
   the source to finish the queries the failure cut off.
-- Foreign key checks are off for tapas's connection, so rows land in any order.
+- Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 
-Postgres has no switch for foreign key checks alone, so tapas sets `session_replication_role = replica`. That also
+Postgres has no switch for foreign-key checks alone, so tapas sets `session_replication_role = replica`. That also
 skips the target's ordinary triggers while it loads. It takes a superuser. On Postgres 15 and later, you can grant the
 privilege instead.
 
@@ -314,7 +314,7 @@ file has these parts.
 
 - It starts with `SET NAMES utf8mb4` and `SET FOREIGN_KEY_CHECKS=0`, so tables load in any order. For Postgres, it sets
   `session_replication_role = replica` instead, which needs the privilege [`--target`](#--target) describes.
-- It holds one `INSERT` per batch, with many rows in each, and table names that carry no database or schema.
+- It holds one multi-row `INSERT` per batch, with table names that carry no database or schema.
 - It ends with `SET FOREIGN_KEY_CHECKS=1`. For Postgres, it moves the tables' sequences past the copied rows, then
   resets `session_replication_role`.
 - It has no schema, `TRUNCATE` or `DROP`. Load it into a database with the schema and empty tables.

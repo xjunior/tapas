@@ -63,7 +63,7 @@ tapas never holds a whole table in memory.
   target slows the reads down instead of filling memory.
 - A failed run leaves nothing behind. tapas keeps the sample only if the whole run worked. See
   [The output](cli.md#the-output).
-- tapas only reads the source. It opens connections that can't write and sends no changes to it.
+- tapas only reads the source. It opens read-only connections and sends no changes to it.
 
 ## Tricks worth knowing
 

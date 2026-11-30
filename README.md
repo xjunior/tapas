@@ -28,7 +28,7 @@ tapas tapas.yml --since '2 weeks' --source mysql://user:password@host/shop -o sa
 - One config fits many sizes. Use `--since '2 weeks'` for a laptop and `--since '3 months'` for a review environment.
 - Personal data disappears. tapas swaps emails, names, SSNs and more for fakes that look real. The same email gets the
   same fake everywhere it appears, so data that matched still matches.
-- It runs fast. Independent tables, samplers and chunks run at once over a pool of connections that only read, and rows
+- It runs fast. Independent tables, samplers and chunks run at once over a pool of read-only connections, and rows
   stream through instead of loading into memory.
 - You see the queries first. `--plan` prints every query without touching the database.
 
@@ -41,7 +41,7 @@ brew install xjunior/tap/tapas
 ```
 
 You can also download a build from the [releases](https://github.com/xjunior/tapas/releases). There are builds for
-Linux (x86_64 and arm64, static) and macOS (Apple silicon and Intel), and each one has a SHA256 checksum.
+Linux (x86_64 and arm64, static) and macOS (Apple silicon and Intel), and each one has a SHA-256 checksum.
 
 Or build it yourself with Rust 1.89 or newer.
 
