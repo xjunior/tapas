@@ -51,6 +51,9 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 - Ctrl+C rolls the transaction back and closes the connection, then exits with an error. tapas first lets the
   statement it is running finish, which can take a while if that statement waits on a lock. A second Ctrl+C stops
   waiting and exits; the target then rolls back once it notices the closed connection.
+- If the target closes the connection mid-run (a `KILL`, a restart, a network drop), tapas notices at the next
+  statement it sends, then fails with `writing to the target` and exits with an error. It doesn't wait for the source
+  to finish the queries the failure cut off.
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 

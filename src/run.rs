@@ -185,7 +185,14 @@ async fn run_on(
             ))
         }
     };
-    source.disconnect().await;
+    if extracted.is_ok() {
+        source.disconnect().await;
+    } else {
+        // Queries the failure cut off still hold their connections, and closing those politely
+        // means reading the rest of their results, which can take longer than the whole run did.
+        // Dropping the source lets them finish in the background, and the error shows at once.
+        drop(source);
+    }
     close_display(
         display,
         board.as_deref(),

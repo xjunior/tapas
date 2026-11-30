@@ -321,3 +321,76 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
     connection.disconnect().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+
+    // The source answers slowly, one row at a time, so its query still has about a minute of
+    // rows to send when the target's connection goes away. The rows are wide, so the server's
+    // network buffer fills, and rows keep coming, every second or two.
+    let mut connection = connect(&base).await?;
+    for database in ["tapas_dropped_source", "tapas_dropped_target"] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name VARCHAR(255))"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop(
+            "SET SESSION cte_max_recursion_depth = 3000;
+             INSERT INTO tapas_dropped_source.users
+               WITH RECURSIVE n (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 3000)
+               SELECT id, REPEAT('a', 200) FROM n;",
+        )
+        .await?;
+
+    let config: Config =
+        "samplers:\n  - table: users\n    limit: all\n    where: SLEEP(0.02) = 0\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source_url = format!("{base}/tapas_dropped_source");
+    let target = Output::Database(format!("{base}/tapas_dropped_target"));
+    let options = Options {
+        batch_rows: 10,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 2, &target, options).await });
+
+    // Once the target has a session and some statements to run, close it from the server's side.
+    let processes = "SELECT COUNT(*) FROM information_schema.processlist \
+                     WHERE db = 'tapas_dropped_target'";
+    wait_for(&mut connection, processes, |open| open > 0).await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let ids: Vec<u64> = connection
+        .query("SELECT id FROM information_schema.processlist WHERE db = 'tapas_dropped_target'")
+        .await?;
+    for id in ids {
+        connection.query_drop(format!("KILL {id}")).await?;
+    }
+
+    let finished = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .context("tapas hung after the target closed its connection")??;
+    let message = format!("{:#}", finished.expect_err("the target went away"));
+    assert!(
+        message.contains("writing to the target") && message.contains("connection closed"),
+        "says the target's connection closed: {message}"
+    );
+
+    // The source still sends the rest of the cut-off query, which would hold up the DROP.
+    let ids: Vec<u64> = connection
+        .query("SELECT id FROM information_schema.processlist WHERE db = 'tapas_dropped_source'")
+        .await?;
+    for id in ids {
+        connection.query_drop(format!("KILL {id}")).await?;
+    }
+    connection
+        .query_drop("DROP DATABASE tapas_dropped_source; DROP DATABASE tapas_dropped_target")
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
