@@ -255,7 +255,7 @@ count is the only sign of life. A table is the average of its samplers, and the 
 A table in a [cycle](configuration.md#cycles) shows its round, since how many it takes isn't known either.
 
 The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run; see
-[Progress](how-it-works.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
+[Progress](development.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
 closes. `--tui` fails when stdout isn't a terminal, and can't be combined with `--plan`.
 
 ## `--plan`
