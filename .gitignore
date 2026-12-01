@@ -4,3 +4,4 @@
 tests.tar.zst
 # macOS Finder metadata
 .DS_Store
+/dist
