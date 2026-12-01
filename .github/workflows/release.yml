@@ -65,6 +65,63 @@ jobs:
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
       - run: gh release upload "$TAG" tapas-*.tar.gz tapas-*.tar.gz.sha256 --clobber
 
+  # One multi-arch image for both MySQL and Postgres, built from the release's musl binaries. Needs
+  # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets. The image is named <DOCKERHUB_USERNAME>/tapas.
+  docker:
+    needs: [release-please, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - name: Check for Docker Hub credentials
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "::error::DOCKERHUB_USERNAME isn't set, so the Docker image can't be published."
+            exit 1
+          fi
+      # The Dockerfile comes from main, so older tags can be published too.
+      - uses: actions/checkout@v4
+      - name: Unpack the release binaries
+        run: |
+          for pair in amd64:x86_64 arm64:aarch64; do
+            arch="${pair%%:*}"
+            gh release download "$TAG" --pattern "tapas-*-${pair##*:}-unknown-linux-musl.tar.gz" --dir "dl-$arch"
+            mkdir -p "dist/$arch"
+            tar xzf "dl-$arch"/*.tar.gz --strip-components=1 -C "dist/$arch" --wildcards '*/tapas'
+          done
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.DOCKERHUB_USERNAME }}/tapas
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+            type=semver,pattern={{major}},value=${{ env.TAG }}
+            type=raw,value=latest
+      # Runs the image before it is published: the binary must start and report the release's version.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: tapas:smoke
+      - run: docker run --rm tapas:smoke --version | grep -F "${TAG#v}"
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
   # Points the formula in xjunior/homebrew-tap at the new builds. Needs a HOMEBREW_TAP_TOKEN secret
   # that can push to that repository.
   homebrew:

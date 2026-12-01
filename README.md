@@ -48,6 +48,13 @@ bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)"           # the lat
 bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)" _ 1.3.0   # a specific version
 ```
 
+Or use Docker. The image is a small Alpine one and works with both MySQL and Postgres. Mount your config and
+output folder at `/work`.
+
+```sh
+docker run --rm -v "$PWD:/work" chjunior/tapas --help
+```
+
 You can also download a build from the [releases](https://github.com/xjunior/tapas/releases). There are builds for
 Linux (x86_64 and arm64, static) and macOS (Apple silicon and Intel), and each one has a SHA-256 checksum.
 

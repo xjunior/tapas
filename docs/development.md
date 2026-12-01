@@ -282,7 +282,12 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
 2. Merging that PR bumps `Cargo.toml`, tags `vX.Y.Z`, and publishes a GitHub release.
 3. The same workflow builds tapas for Linux (x86_64 and arm64, static musl) and macOS (Apple silicon and Intel), and
    attaches each build to the release with a SHA-256 checksum.
-4. It then points the formula in [xjunior/homebrew-tap](https://github.com/xjunior/homebrew-tap) at the new builds.
+4. It then points the formula in [xjunior/homebrew-tap](https://github.com/xjunior/homebrew-tap) at the new builds,
+   and publishes `chjunior/tapas` to Docker Hub for amd64 and arm64, tagged `X.Y.Z`, `X.Y`, `X` and `latest`. One image
+   serves MySQL and Postgres, because both drivers are pure Rust and the binary needs no client libraries.
+
+To build the image by hand, put a musl binary at `dist/amd64/tapas` (or `dist/arm64/tapas`) and run
+`docker build .`.
 
 To build and publish an existing tag again, run the **Release** workflow by hand with that tag.
 
@@ -292,3 +297,5 @@ To build and publish an existing tag again, run the **Release** workflow by hand
 - **Homebrew:** add a `HOMEBREW_TAP_TOKEN` secret holding a fine-grained token with read and write access to the
   contents of `xjunior/homebrew-tap`. Without it, releases still build, and the workflow warns that the formula wasn't
   updated.
+- **Docker Hub:** add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets for an account that can push to
+  `chjunior/tapas`. Without them the `docker` job fails and the rest of the release is unaffected.
