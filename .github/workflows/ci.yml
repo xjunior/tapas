@@ -23,6 +23,26 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # site/install.sh installs a pinned version and the latest one, and fails on a version that doesn't exist.
+  install-script:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n site/install.sh
+      - name: Install a pinned version
+        run: |
+          TAPAS_INSTALL_DIR="$RUNNER_TEMP/pinned" bash site/install.sh 1.2.0
+          "$RUNNER_TEMP/pinned/tapas" --version | grep -F 1.2.0
+      - name: Install the latest version
+        run: |
+          TAPAS_INSTALL_DIR="$RUNNER_TEMP/latest" bash site/install.sh
+          "$RUNNER_TEMP/latest/tapas" --version
+      - name: Reject a missing version
+        run: "! TAPAS_INSTALL_DIR=\"$RUNNER_TEMP/missing\" bash site/install.sh 0.0.1"
+
   # Compiles every test once. The jobs below run what it archived, so nothing builds twice.
   build:
     runs-on: ubuntu-24.04

@@ -40,6 +40,14 @@ On macOS or Linux, use Homebrew.
 brew install xjunior/tap/tapas
 ```
 
+Or use the install script. It picks the build for your system, checks its checksum and installs it into
+`/usr/local/bin`, or `~/.local/bin` when that isn't writable. Set `TAPAS_INSTALL_DIR` to choose another folder.
+
+```sh
+bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)"           # the latest release
+bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)" _ 1.3.0   # a specific version
+```
+
 You can also download a build from the [releases](https://github.com/xjunior/tapas/releases). There are builds for
 Linux (x86_64 and arm64, static) and macOS (Apple silicon and Intel), and each one has a SHA-256 checksum.
 
