@@ -69,7 +69,7 @@ Both must be clean; CI runs the same.
 
 ## Site
 
-`site/` is the project's web page: one static file, published to GitHub Pages by `.github/workflows/pages.yml` when it changes on
+`site/` is the project's web page plus the install script (`site/install.sh`, served at `/install.sh`), published to GitHub Pages by `.github/workflows/pages.yml` when it changes on
 `main`. Pages needs **Settings → Pages → Source: GitHub Actions**, once. Open `site/index.html` in a browser to preview it.
 
 ## Architecture

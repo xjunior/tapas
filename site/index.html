@@ -47,6 +47,12 @@
     background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 6px;
     padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
   }
+  .tabs { display: flex; gap: 6px; margin: 0 0 8px; }
+  .tabs button {
+    background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px;
+    padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .tabs button[aria-selected="true"] { background: var(--code-bg); color: var(--code-fg); border-color: var(--code-bg); }
   .hint { color: var(--muted); font-size: .9rem; margin-top: 10px; }
   section { padding: 40px 0; }
   h2 { font-size: 1.7rem; margin: 0 0 12px; letter-spacing: -0.01em; }
@@ -93,11 +99,16 @@
   <header class="hero">
     <h1>Small plates of your <span>production data</span>.</h1>
     <p class="lede">tapas takes a sample of a MySQL or Postgres database and writes it to a SQL file or straight into another database. Every reference stays intact, so nothing points at a row that isn't there.</p>
+    <div class="tabs" role="tablist" aria-label="Install method">
+      <button type="button" role="tab" id="tab-brew" data-cmd="brew install xjunior/tap/tapas" aria-selected="true">Homebrew</button>
+      <button type="button" role="tab" id="tab-script" data-cmd="bash -c &quot;$(curl -fsSL https://tapas.softlol.com/install.sh)&quot;" aria-selected="false">Script</button>
+    </div>
     <div class="install">
       <code id="cmd">brew install xjunior/tap/tapas</code>
       <button class="copy" id="copy" type="button">Copy</button>
     </div>
-    <p class="hint">Or grab a binary for Linux or macOS from the <a href="https://github.com/xjunior/tapas/releases">releases</a>.</p>
+    <p class="hint" id="hint-brew">Or grab a binary for Linux or macOS from the <a href="https://github.com/xjunior/tapas/releases">releases</a>.</p>
+    <p class="hint" id="hint-script" hidden>Works on Linux and macOS. To pick a version, add it after the command: <code class="inline">_ 1.3.0</code>. <a href="https://tapas.softlol.com/install.sh">Read the script</a> first if you like.</p>
   </header>
 
   <section>
@@ -200,9 +211,19 @@ tapas tapas.yml --since '2 weeks' \
 </div>
 <script>
   var button = document.getElementById("copy");
+  var cmd = document.getElementById("cmd");
+  var tabs = document.querySelectorAll(".tabs button");
+  tabs.forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      tabs.forEach(function (other) { other.setAttribute("aria-selected", String(other === tab)); });
+      cmd.textContent = tab.dataset.cmd;
+      document.getElementById("hint-brew").hidden = tab.id !== "tab-brew";
+      document.getElementById("hint-script").hidden = tab.id !== "tab-script";
+    });
+  });
   button.addEventListener("click", function () {
     try {
-      navigator.clipboard.writeText(document.getElementById("cmd").textContent);
+      navigator.clipboard.writeText(cmd.textContent);
       button.textContent = "Copied";
       setTimeout(function () { button.textContent = "Copy"; }, 1500);
     } catch (e) {}
