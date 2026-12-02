@@ -88,6 +88,7 @@ impl Plan {
             foreign_keys: _,
         } = config;
         pull_referenced_rows(&mut samplers, since, foreign_keys)?;
+        mark_redundant(&mut samplers, since);
 
         let mut tables: BTreeMap<String, TablePlan> = BTreeMap::new();
 
@@ -133,7 +134,8 @@ impl Plan {
         }
 
         let mut named_keep: BTreeMap<String, BTreeSet<Columns>> = BTreeMap::new();
-        for sampler in &samplers {
+        // A sampler that never runs reads no parent's values, so it leaves no `of` edge.
+        for sampler in samplers.iter().filter(|sampler| !sampler.redundant) {
             for (columns, parent) in &sampler.of {
                 // A dep names a table, or a named sampler of one.
                 let parent_table = match named.get(&parent.table) {
@@ -619,6 +621,25 @@ fn pull_referenced_rows(
     Ok(())
 }
 
+/// Marks the samplers that add nothing, since another sampler of their table keeps every row, so
+/// they never run. A named sampler stays, because `of` children follow its own rows.
+fn mark_redundant(samplers: &mut [Sampler], since: Option<Since>) {
+    let mut keeper: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, sampler) in samplers.iter().enumerate() {
+        if sampler.takes_rows() && keeps_every_row(sampler, since) {
+            keeper.entry(sampler.table.clone()).or_insert(index);
+        }
+    }
+    for (index, sampler) in samplers.iter_mut().enumerate() {
+        let beside_keeper = keeper
+            .get(&sampler.table)
+            .is_some_and(|&first| first != index);
+        if sampler.takes_rows() && sampler.name.is_none() && beside_keeper {
+            sampler.redundant = true;
+        }
+    }
+}
+
 /// Returns whether `sampler` keeps every row of its table once `since` applies.
 #[must_use]
 fn keeps_every_row(sampler: &Sampler, since: Option<Since>) -> bool {
@@ -750,6 +771,102 @@ mod tests {
             .iter()
             .position(|name| name == table)
             .with_context(|| format!("{table} isn't in the run order"))
+    }
+
+    #[test]
+    fn a_sampler_beside_one_that_keeps_every_row_does_not_run() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    where: admin = 1\n    \
+             limit: all\n",
+        )?;
+        assert_eq!(plan.tables["users"].samplers, [0], "only the full one runs");
+        assert!(plan.samplers[1].redundant);
+        assert!(
+            !plan.tables["users"].dedupe,
+            "one sampler can't repeat a row"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_self_reference_beside_a_full_sampler_is_no_cycle() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: categories\n    limit: all\n  - table: categories\n    of:\n      \
+             parent_id: categories.id\n",
+        )?;
+        assert!(plan.samplers[1].redundant);
+        assert!(
+            plan.cycles.is_empty(),
+            "every category is read once, with no rounds"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_sampler_beside_a_full_one_still_runs() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    name: admins\n    \
+             where: admin = 1\n    limit: all\n  - table: phones\n    of:\n      user_id: admins.id\n",
+        )?;
+        assert_eq!(
+            plan.tables["users"].samplers,
+            [0, 1],
+            "phones follow its rows"
+        );
+        assert!(!plan.samplers[1].redundant);
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_with_since_makes_others_redundant_only_when_since_is_ever() -> Result<()> {
+        let yaml = "samplers:\n  - table: users\n    limit: { since: created_at }\n  - table: users\n    \
+                    limit: 5\n";
+        assert_eq!(
+            plan_since(yaml, "2 weeks")?.tables["users"].samplers,
+            [0, 1]
+        );
+        assert_eq!(plan_since(yaml, "ever")?.tables["users"].samplers, [0]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_redundant_sampler_leaves_no_trace_of_its_of() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: all\n  - table: orders\n    limit: 10\n  - table: users\n    \
+             of:\n      id: orders.user_id\n",
+        )?;
+        assert!(plan.samplers[2].redundant);
+        assert!(
+            plan.tables["orders"].keep.is_empty(),
+            "nothing reads orders.user_id"
+        );
+        assert!(plan.tables["orders"].children.is_empty());
+        assert!(
+            plan.tables["users"].parents.is_empty(),
+            "users waits for nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_redundant_sampler_keeps_its_batch_rows() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    where: admin = 1\n    \
+             limit: all\n    batch_rows: 20\n",
+        )?;
+        assert_eq!(plan.tables["users"].batch_rows, Some(20));
+        Ok(())
+    }
+
+    #[test]
+    fn a_dep_on_a_full_table_adds_no_sampler_and_keeps_nothing() -> Result<()> {
+        let plan = plan(
+            "samplers:\n  - table: countries\n    limit: all\n  - table: users\n    limit: 10\n    deps:\n      \
+             country_id: countries.id\n",
+        )?;
+        assert_eq!(plan.samplers.len(), 2, "no sampler is pulled in");
+        assert!(plan.tables["countries"].keep.is_empty());
+        Ok(())
     }
 
     const TIMED: &str = r#"
@@ -1156,7 +1273,11 @@ samplers:
             "--since ever makes the timed project_tasks sampler keep every row"
         );
         assert!(!plan.loops(2), "projects' only cycle dep allows any value");
-        assert!(plan.loops(3), "projects still isn't full");
+        assert!(
+            plan.samplers[3].redundant,
+            "project_tasks keeps every row, so the sampler that follows projects adds nothing"
+        );
+        assert!(plan.cycles.is_empty(), "so nothing depends on itself");
         Ok(())
     }
 
@@ -1183,12 +1304,14 @@ samplers:
 
     #[test]
     fn a_dep_on_a_full_table_in_the_cycle_does_not_loop() -> Result<()> {
+        // Named, so it still runs beside the full sampler.
         let plan = plan(
             r#"
 samplers:
   - table: categories
     limit: all
   - table: categories
+    name: tree
     of:
       parent_id: categories.id
 "#,

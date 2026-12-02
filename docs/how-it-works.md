@@ -72,6 +72,10 @@ then need no list of ids, and `of` becomes `column IS NOT NULL`. There is one ex
 tapas takes every car but not every owner. Cars point at only some owners, so tapas asks `owners` for
 `id IN (<the cars' owner_ids>)`.
 
+A sampler that adds nothing never runs. When one sampler takes every row of a table, tapas skips the table's other
+unnamed samplers, since their rows are already in the sample. A named sampler still runs, because `of` can follow it
+by name.
+
 Long lists are chunked. tapas turns a long list of ids into several `IN (...)` queries of `--chunk-size` and runs them
 in parallel.
 
