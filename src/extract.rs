@@ -1223,7 +1223,7 @@ for a connection: SELECT 1"
         assert_ne!(row_hash(&row(&[b"a", b""])), row_hash(&row(&[b"a"])));
     }
 
-    const TWO_SAMPLERS: &str = "samplers:\n  - table: users\n    limit: all\n  \
+    const TWO_SAMPLERS: &str = "samplers:\n  - table: users\n    limit: 10\n  \
         - table: users\n    where: id > 0\n    limit: all\n";
 
     /// The statements that a run of `TWO_SAMPLERS` wrote when each sampler read id 1 and

@@ -361,14 +361,21 @@ pub struct Sampler {
     /// points at. Its `of` names the child, whose values are the ones to fetch.
     #[serde(skip)]
     pub pulled_in: bool,
+    /// Whether the plan found the sampler adds nothing, since another sampler of its table keeps
+    /// every row. It then takes no rows, and only declares what its `deps` say.
+    #[serde(skip)]
+    pub redundant: bool,
 }
 
 impl Sampler {
     /// Returns whether the sampler takes rows: it has a `limit`, or an `of` that picks the rows
-    /// belonging to its parents. One that doesn't only declares `deps`.
+    /// belonging to its parents. One that doesn't, or that the plan found [`redundant`], only
+    /// declares `deps`.
+    ///
+    /// [`redundant`]: Sampler::redundant
     #[must_use]
     pub fn takes_rows(&self) -> bool {
-        self.limit.is_some() || !self.of.is_empty()
+        !self.redundant && (self.limit.is_some() || !self.of.is_empty())
     }
 
     /// Returns whether the sampler has `limit: all` and no `where` or `of`. `--since` can still

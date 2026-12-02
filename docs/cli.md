@@ -327,8 +327,9 @@ warning: config sampler #4 (users) adds nothing, since config sampler #3 (users)
 ```
 
 - A `deps` entry points at a table that keeps every row, so its rows are all there already.
-- A sampler shares its table with one that keeps every row, so its rows add nothing. A `limit` with `since` doesn't
-  count, since `--since` can narrow it.
+- An unnamed sampler shares its table with one that keeps every row, so its rows add nothing. tapas skips it when it
+  runs, so it costs nothing, but it clutters the config. A named sampler isn't flagged, since `of` can follow it. A
+  `limit` with `since` doesn't count, since `--since` can narrow it.
 
 Add `--strict` to fail on any tip. tapas still prints each one, then exits with status `1` and
 `Error: --strict: 2 warnings found`. `--strict` works only with `--validate`.

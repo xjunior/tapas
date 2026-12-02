@@ -106,10 +106,13 @@ How tapas works inside, for people changing it. The user-facing story is in [How
    Unless `--disable-foreign-keys` or `foreign_keys: false` says no, `run::foreign_keys` first reads the source's foreign keys in one query. The plan starts
    from the tables the samplers and their `deps` name, adds the keys of each, and follows them to their parents until
    nothing new turns up. A key becomes a reference like a `deps` entry, unless a `deps` entry says the same.
-3. Each `of` adds an edge from the parent table to the child. A named sampler stands for its table.
-4. Tarjan's algorithm groups the tables into strongly connected components. A component with several tables, or one
+3. A sampler that adds nothing never runs. That is any unnamed sampler of a table where another sampler takes every
+   row. The plan marks it `redundant`, so it takes no rows, adds no `of` edge and doesn't make the table `dedupe`. Its
+   `deps` and `batch_rows` still count. A named sampler stays, since `of` children follow its own rows.
+4. Each `of` adds an edge from the parent table to the child. A named sampler stands for its table.
+5. Tarjan's algorithm groups the tables into strongly connected components. A component with several tables, or one
    table that follows itself, is a cycle.
-5. Every table remembers the columns its children follow (`keep`), and named samplers do the same for their own rows. A composite key is remembered as one tuple of literals, `(1, 2)`, which goes into `(a, b) IN (...)` as it is. A key with a NULL part isn't remembered.
+6. Every table remembers the columns its children follow (`keep`), and named samplers do the same for their own rows. A composite key is remembered as one tuple of literals, `(1, 2)`, which goes into `(a, b) IN (...)` as it is. A key with a NULL part isn't remembered.
 
 A table is **full** when one of its samplers takes every row. An `of` on a full table needs no values: it becomes
 `column IS NOT NULL`. The samplers that `deps` and foreign keys add are the exception. They read the child's values, and a
