@@ -218,6 +218,8 @@ struct Shared {
     /// Keys of named samplers' own rows; only `keys` is used.
     named: HashMap<String, Mutex<TableState>>,
     requested: Mutex<Requested>,
+    /// The primary key columns of each table that drops duplicate rows.
+    primary_keys: HashMap<String, Vec<String>>,
     row_cap: RowCap,
     /// Where to count each sampler's progress, when something shows it.
     board: Option<Arc<Board>>,
@@ -255,6 +257,7 @@ impl Shared {
             plan,
             named,
             requested: Mutex::default(),
+            primary_keys: HashMap::new(),
             source,
             options,
             output,
@@ -282,7 +285,9 @@ pub async fn extract(
     output: mpsc::Sender<Vec<u8>>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
-    let context = Arc::new(Shared::new(plan, source, options, sanitizer, output, board));
+    let mut context = Shared::new(plan, source, options, sanitizer, output, board);
+    context.primary_keys = primary_keys(&context.plan, &context.source).await?;
+    let context = Arc::new(context);
     let started = context.started;
     let progress = Arc::clone(&context.progress);
     let heartbeat_board = context.board.clone();
@@ -344,6 +349,21 @@ pub async fn extract(
         rows.insert(name.clone(), lock(state).rows);
     }
     Ok(rows)
+}
+
+/// Reads the primary keys of the tables that drop duplicate rows, which tell rows apart by their
+/// key. Reads nothing when no table drops duplicates.
+async fn primary_keys(plan: &Plan, source: &Source) -> Result<HashMap<String, Vec<String>>> {
+    if !plan.tables.values().any(|table| table.dedupe) {
+        return Ok(HashMap::new());
+    }
+    let mut keys = source.primary_keys().await?;
+    Ok(plan
+        .tables
+        .iter()
+        .filter(|(_, table)| table.dedupe)
+        .filter_map(|(name, _)| keys.remove(name).map(|key| (name.clone(), key)))
+        .collect())
 }
 
 /// What a finished task extracted: one sampler, or a whole cycle of tables.
@@ -802,6 +822,7 @@ impl<'query> Batcher<'query> {
         let keep = Keep {
             table: kept_columns(&context.plan.tables[table].keep, names, table)?,
             named,
+            identity: identity_positions(context.primary_keys.get(table), names),
         };
         let sanitize = context.sanitizer.place(table, names, kinds)?;
         let batch_rows = context.plan.tables[table]
@@ -874,10 +895,14 @@ struct NamedKeep<'plan> {
 }
 
 /// Which columns of a query's rows to remember: for the table, and for the sampler's own name.
+/// Also which tell the table's rows apart.
 #[derive(Debug, Clone, PartialEq)]
 struct Keep<'plan> {
     table: Vec<KeptColumn<'plan>>,
     named: Option<NamedKeep<'plan>>,
+    /// Where the table's primary key columns sit in the query's rows, which tell its rows apart.
+    /// Empty when the table has no known key, and whole rows tell them apart.
+    identity: Vec<usize>,
 }
 
 /// Finds where each of `columns` sits among a query's column `names`. Fails if `table` lacks one.
@@ -901,6 +926,21 @@ fn kept_columns<'plan>(
         kept.push(KeptColumn { columns, positions });
     }
     Ok(kept)
+}
+
+/// Finds where the columns of a table's primary key `key` sit among a query's column `names`.
+/// Returns none when the table has no known key or the query lacks one of its columns, so whole
+/// rows tell its rows apart.
+#[must_use]
+fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize> {
+    let Some(key) = key else {
+        return Vec::new();
+    };
+    let positions: Option<Vec<usize>> = key
+        .iter()
+        .map(|column| names.iter().position(|name| name == column))
+        .collect();
+    positions.unwrap_or_default()
 }
 
 async fn write_batch(
@@ -936,7 +976,7 @@ async fn write_batch(
         let mut state = lock(&context.tables[table]);
         let mut rows = Vec::with_capacity(batch.len());
         for row in batch {
-            if dedupe && !state.seen.insert(row_hash(&row)) {
+            if dedupe && !state.seen.insert(identity_hash(&row, &keep.identity)) {
                 continue;
             }
             for column in &keep.table {
@@ -1013,11 +1053,27 @@ fn remember(keys: &mut KeySet, row: &[Vec<u8>], positions: &[usize], tuple: &mut
     keys.insert(tuple);
 }
 
+/// Hashes the values that tell a row apart: the ones at `identity`, or every value when it is
+/// empty.
+#[must_use]
+fn identity_hash(row: &[Vec<u8>], identity: &[usize]) -> u128 {
+    if identity.is_empty() {
+        row_hash(row)
+    } else {
+        hash_literals(identity.iter().map(|&position| &row[position]))
+    }
+}
+
 #[must_use]
 fn row_hash(row: &[Vec<u8>]) -> u128 {
+    hash_literals(row.iter())
+}
+
+#[must_use]
+fn hash_literals<'row>(literals: impl Iterator<Item = &'row Vec<u8>>) -> u128 {
     // Each value's length goes first, so moving a byte between columns changes the hash.
     let mut hasher = xxh3::Xxh3::new();
-    for literal in row {
+    for literal in literals {
         hasher.update(&(literal.len() as u64).to_le_bytes());
         hasher.update(literal);
     }
@@ -1043,6 +1099,7 @@ fn log_at(started: Instant, board: Option<&Board>, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::Dialect;
 
     #[test]
     fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {
@@ -1164,6 +1221,76 @@ for a connection: SELECT 1"
             "moving a byte between columns makes another row"
         );
         assert_ne!(row_hash(&row(&[b"a", b""])), row_hash(&row(&[b"a"])));
+    }
+
+    const TWO_SAMPLERS: &str = "samplers:\n  - table: users\n    limit: all\n  \
+        - table: users\n    where: id > 0\n    limit: all\n";
+
+    /// The statements that a run of `TWO_SAMPLERS` wrote when each sampler read id 1 and
+    /// `second_status` came back changed, as a live table's row does between two queries.
+    async fn inserts_of_a_row_that_changed(
+        primary_key: Option<&[&str]>,
+        second_status: &[u8],
+    ) -> Result<String> {
+        let plan = Plan::try_new(TWO_SAMPLERS.parse()?, None)?;
+        let source = Source::try_new(Dialect::MySql, "mysql://root@127.0.0.1:1/shop", 1)?;
+        let (output, mut written) = mpsc::channel(8);
+        let mut context = Shared::new(
+            plan,
+            source,
+            Options::default(),
+            Sanitizer::default(),
+            output,
+            None,
+        );
+        if let Some(columns) = primary_key {
+            let columns = columns.iter().map(|column| column.to_string()).collect();
+            context.primary_keys.insert("users".to_string(), columns);
+        }
+        let names = vec!["id".to_string(), "status".to_string()];
+        let kinds = [Kind::Number, Kind::Text];
+        for (sampler, status) in [(0, &b"'idle'"[..]), (1, second_status)] {
+            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds)?;
+            batcher.push_row(row(&[b"1", status])).await?;
+            batcher.finish().await?;
+        }
+        drop(context);
+        let mut statements = String::new();
+        while let Some(statement) = written.recv().await {
+            statements.push_str(&String::from_utf8(statement)?);
+        }
+        Ok(statements)
+    }
+
+    #[tokio::test]
+    async fn a_row_that_changed_between_two_queries_is_written_once_by_its_primary_key()
+    -> Result<()> {
+        let statements = inserts_of_a_row_that_changed(Some(&["id"]), b"'on_call'").await?;
+
+        assert_eq!(statements.matches("(1, ").count(), 1, "{statements}");
+        assert!(
+            statements.contains("'idle'"),
+            "the first read stays: {statements}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_primary_key_a_changed_row_still_counts_as_another_row() -> Result<()> {
+        let statements = inserts_of_a_row_that_changed(None, b"'on_call'").await?;
+
+        assert_eq!(statements.matches("(1, ").count(), 2, "{statements}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_row_is_written_once_with_or_without_a_primary_key() -> Result<()> {
+        for primary_key in [Some(&["id"][..]), None] {
+            let statements = inserts_of_a_row_that_changed(primary_key, b"'idle'").await?;
+
+            assert_eq!(statements.matches("(1, ").count(), 1, "{statements}");
+        }
+        Ok(())
     }
 
     #[test]
