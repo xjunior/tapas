@@ -30,18 +30,25 @@ struct Args {
     #[arg(long)]
     plan: bool,
 
+    /// Check that the YAML files are valid and plan without errors, then exit. It prints a summary
+    /// and warnings, such as a `deps` on a table that keeps every row. It doesn't connect and
+    /// needs no --since, so it suits CI. Rules that need the source's foreign keys are checked
+    /// only by a real run or `--plan --source`.
+    #[arg(long, conflicts_with = "plan")]
+    validate: bool,
+
     /// Source database, as mysql://user:password@host:port/database or
     /// postgres://user:password@host:port/database.
     #[arg(
         long,
         env = "TAPAS_SOURCE_URL",
         hide_env_values = true,
-        required_unless_present = "plan"
+        required_unless_present_any = ["plan", "validate"]
     )]
     source: Option<String>,
 
     /// SQL file to write the sample to. A path ending in .gz is gzipped as it's written.
-    #[arg(long, short, required_unless_present_any = ["plan", "target"], conflicts_with = "target")]
+    #[arg(long, short, required_unless_present_any = ["plan", "validate", "target"], conflicts_with = "target")]
     output: Option<PathBuf>,
 
     /// Database to write the sample straight into, of the same kind as the source, as
@@ -89,7 +96,7 @@ struct Args {
     /// that pull rows into it. Type to filter tables, Enter opens one. Needs a terminal. It
     /// reads only what the run already counts, so it asks the source for nothing and doesn't
     /// slow the run. The log lines wait until the screen closes.
-    #[arg(long, conflicts_with = "plan")]
+    #[arg(long, conflicts_with_all = ["plan", "validate"])]
     tui: bool,
 }
 
@@ -127,6 +134,18 @@ async fn main() -> Result<()> {
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
+    if args.validate {
+        let plan = Plan::try_new(config, args.since)?;
+        for tip in plan.warnings() {
+            eprintln!("warning: {tip}");
+        }
+        println!(
+            "valid: {} tables, {} samplers",
+            plan.tables.len(),
+            plan.samplers.len()
+        );
+        return Ok(());
+    }
     let mut foreign_keys = Vec::new();
     let mut unread = false;
     if follows_foreign_keys(args.disable_foreign_keys, config.foreign_keys) {
@@ -151,12 +170,14 @@ async fn main() -> Result<()> {
     }
 
     let Some(source) = args.source else {
-        unreachable!("clap requires --source without --plan");
+        unreachable!("clap requires --source without --plan or --validate");
     };
     let output = match (args.output, args.target) {
         (Some(path), _) => Output::File(path),
         (None, Some(url)) => Output::Database(url),
-        (None, None) => unreachable!("clap requires --output or --target without --plan"),
+        (None, None) => {
+            unreachable!("clap requires --output or --target without --plan or --validate")
+        }
     };
     let options = Options {
         chunk_size: args.chunk_size.max(1),
@@ -278,6 +299,17 @@ mod tests {
         let error = Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--max-rows", "0"])
             .expect_err("a cap of 0 would stop the first row");
         assert!(error.to_string().contains("0 is not in 1.."), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn validate_needs_no_source_or_output_and_runs_nothing_else() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--validate"])?;
+        assert!(args.validate);
+        for other in ["--plan", "--tui"] {
+            let refused = Args::try_parse_from(["tapas", "tapas.yml", "--validate", other]);
+            assert!(refused.is_err(), "--validate conflicts with {other}");
+        }
         Ok(())
     }
 }

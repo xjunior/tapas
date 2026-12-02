@@ -1,6 +1,7 @@
 //! What the command line refuses before it reads a config or connects to anything.
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -35,5 +36,64 @@ fn tui_is_refused_without_a_terminal_before_anything_else_happens() {
         stderr.trim(),
         "Error: --tui needs a terminal, but stdout isn't one; leave --tui out to run without the \
          screen"
+    );
+}
+
+/// Runs `tapas --validate` on a config with the given text and returns the finished process.
+fn validate(name: &str, yaml: &str) -> std::process::Output {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::write(&path, yaml).expect("the scratch config is written");
+    Command::new(tapas_bin())
+        .arg(&path)
+        .arg("--validate")
+        .output()
+        .expect("the tapas binary runs")
+}
+
+#[test]
+fn validate_accepts_a_good_config_without_a_source_or_since() {
+    // The sampler has a `since` and no --since is given: a run would refuse, validating doesn't.
+    let output = validate(
+        "validate-good.yml",
+        "samplers:\n  - table: orders\n    limit: { since: created_at }\n",
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "valid: 1 tables, 1 samplers"
+    );
+}
+
+#[test]
+fn validate_fails_on_a_bad_config_with_the_usual_message() {
+    let output = validate(
+        "validate-bad.yml",
+        "samplers:\n  - table: orders\n    colour: red\n",
+    );
+
+    assert!(!output.status.success(), "a bad config fails the run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown field `colour`"), "{stderr}");
+    assert!(output.stdout.is_empty(), "nothing is reported as valid");
+}
+
+#[test]
+fn validate_prints_tips_to_stderr_and_still_succeeds() {
+    let output = validate(
+        "validate-tips.yml",
+        "samplers:\n  - table: countries\n    limit: all\n  - table: users\n    limit: 10\n    deps:\n      \
+         country_id: countries.id\n",
+    );
+
+    assert!(output.status.success(), "a tip is not an error: {output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "valid: 2 tables, 2 samplers"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("warning: ") && stderr.contains("deps users.country_id -> countries.id"),
+        "{stderr}"
     );
 }
