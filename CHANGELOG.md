@@ -2,6 +2,18 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0](https://github.com/xjunior/tapas/compare/v1.4.0...v1.5.0) (2026-12-02)
+
+
+### Features
+
+* add --validate to check configs without connecting ([#42](https://github.com/xjunior/tapas/issues/42)) ([cddffd4](https://github.com/xjunior/tapas/commit/cddffd4fb041aad9a661e25fe104198aab9e5ab3))
+
+
+### Performance Improvements
+
+* skip samplers that add nothing beside one that takes every row ([#43](https://github.com/xjunior/tapas/issues/43)) ([5fbe805](https://github.com/xjunior/tapas/commit/5fbe805808c33a6a8ab1a0fbcff12d929a318be8))
+
 ## [1.4.0](https://github.com/xjunior/tapas/compare/v1.3.0...v1.4.0) (2026-12-02)
 
 
