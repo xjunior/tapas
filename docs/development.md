@@ -39,6 +39,7 @@ and a few queries.
 | `mysql/reach.rs` | `limit` with `rows` and `since` together, and tables that only `deps` pull in. |
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
+| `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, and a cycle reports its rounds. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
@@ -135,7 +136,10 @@ and a count of rows written. A guard registers each sampler, cycle and query, an
 ends. Rows are added once per batch, never per row, and the lock on the list is never held across an `.await`. The
 task is dropped, and so stops, when the extraction ends.
 
-Duplicates are found by hashing each row with 128-bit xxh3. Tables with a single sampler, outside any cycle, skip that.
+Duplicates are found by hashing the primary key's values with 128-bit xxh3, or the whole row when the table has no key. A
+row that changed between two reads, such as one in a busy table, is still one row, and the first read is the one written.
+`extract` reads the keys once, from the source's `information_schema`, and only when a table needs them. Tables with a
+single sampler, outside any cycle, skip all of that.
 
 ### Cycles
 

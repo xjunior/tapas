@@ -84,8 +84,9 @@ new, the cycle is closed.
 
 ## Safe by construction
 
-- No row appears twice. Where a table can get the same row from two places, tapas drops the repeats. A table with a
-  single sampler, outside a cycle, can't get one, and tapas skips the check.
+- No row appears twice. Where a table can get the same row from two places, tapas drops the repeats, matching rows by
+  primary key. If the row changed between the two reads, the first one stays. A table with a single sampler, outside a
+  cycle, can't get one, and tapas skips the check.
 - Fakes still join. tapas derives a fake from the original value, lowercased, and the run's seed. The same email
   becomes the same fake in every table, so what matched still matches.
 - Sanitizing happens last. Duplicates and kept values come from the original values, so a reference never breaks

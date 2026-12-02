@@ -184,6 +184,41 @@ impl Source {
         Ok(group_foreign_keys(rows))
     }
 
+    /// Returns the primary key columns of every table in the current database, in key order.
+    /// A table without a primary key has no entry.
+    pub async fn primary_keys(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        use mysql_async::prelude::Queryable;
+
+        let query = sql::primary_keys_query(self.dialect());
+        let rows: Vec<(String, String)> = match self {
+            Source::MySql(pool) => pool
+                .get_conn()
+                .await?
+                .query(query)
+                .await
+                .context("reading the source's primary keys")?,
+            Source::Postgres(pool) => {
+                let messages = pool
+                    .get()
+                    .await?
+                    .simple_query(query)
+                    .await
+                    .context("reading the source's primary keys")?;
+                let mut rows = Vec::new();
+                for message in messages {
+                    // Every value comes as text.
+                    let SimpleQueryMessage::Row(row) = message else {
+                        continue;
+                    };
+                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
+                    rows.push((text(0), text(1)));
+                }
+                rows
+            }
+        };
+        Ok(group_primary_keys(rows))
+    }
+
     /// Closes every connection.
     pub async fn disconnect(self) {
         match self {
@@ -193,6 +228,17 @@ impl Source {
             Source::Postgres(pool) => pool.close(),
         }
     }
+}
+
+/// Joins the rows of a primary keys query, one per column of a key, into one entry per table.
+/// Rows of one table come together and in the key's order.
+#[must_use]
+fn group_primary_keys(rows: Vec<(String, String)>) -> BTreeMap<String, Vec<String>> {
+    let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (table, column) in rows {
+        keys.entry(table).or_default().push(column);
+    }
+    keys
 }
 
 /// Joins the rows of a foreign keys query, one per column of a key, into one entry per key. Rows
@@ -382,5 +428,17 @@ mod tests {
         assert_eq!(keys[0].parent.to_string(), "users.(tenant_id, id)");
         assert_eq!(keys[1].columns.to_string(), "user_id");
         assert_eq!(keys[1].parent.to_string(), "users.id");
+    }
+
+    #[test]
+    fn joins_the_columns_of_a_primary_key_in_order() {
+        let keys = group_primary_keys(vec![
+            ("memberships".to_string(), "tenant_id".to_string()),
+            ("memberships".to_string(), "user_id".to_string()),
+            ("users".to_string(), "id".to_string()),
+        ]);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys["memberships"], ["tenant_id", "user_id"]);
+        assert_eq!(keys["users"], ["id"]);
     }
 }

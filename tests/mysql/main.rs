@@ -6,6 +6,7 @@ mod batch_rows;
 mod board;
 mod composite;
 mod cycles;
+mod dedupe;
 mod end_to_end;
 mod errors;
 mod foreign_keys;

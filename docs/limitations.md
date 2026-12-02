@@ -44,4 +44,5 @@ What tapas doesn't do yet, and what works differently than you might expect.
   out. Use `--disable-foreign-keys` and write the `deps` you want.
 - A sampler that runs in rounds can't cap its rows. `limit: all` and `limit: { since: … }` work, and `limit: 100`
   doesn't.
-- Every table needs a primary key, or rows that differ. tapas finds duplicates by hashing whole rows.
+- A table without a primary key needs rows that differ. tapas tells its rows apart by their whole values, so two
+  identical rows are one.

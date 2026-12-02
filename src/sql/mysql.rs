@@ -23,6 +23,10 @@ impl Syntax for MySql {
          FROM information_schema.KEY_COLUMN_USAGE \
          WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
          ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION";
+    const PRIMARY_KEYS_QUERY: &'static str = "SELECT TABLE_NAME, COLUMN_NAME \
+         FROM information_schema.KEY_COLUMN_USAGE \
+         WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'PRIMARY' \
+         ORDER BY TABLE_NAME, ORDINAL_POSITION";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH \
           FROM information_schema.COLUMNS \
