@@ -225,6 +225,49 @@ struct Shared {
     progress: Arc<Progress>,
 }
 
+impl Shared {
+    /// Starts a run with no rows written.
+    fn new(
+        plan: Plan,
+        source: Source,
+        options: Options,
+        sanitizer: Sanitizer,
+        output: mpsc::Sender<Vec<u8>>,
+        board: Option<Arc<Board>>,
+    ) -> Self {
+        let tables = plan
+            .tables
+            .iter()
+            .map(|(name, table)| {
+                let state = TableState::new_with_keys(&table.keep);
+                (name.clone(), Mutex::new(state))
+            })
+            .collect();
+        let named = plan
+            .named_keep
+            .iter()
+            .map(|(name, columns)| {
+                let state = TableState::new_with_keys(columns);
+                (name.clone(), Mutex::new(state))
+            })
+            .collect();
+        Self {
+            plan,
+            named,
+            requested: Mutex::default(),
+            source,
+            options,
+            output,
+            sanitizer,
+            tables,
+            row_cap: RowCap::new(options.max_rows),
+            started: Instant::now(),
+            progress: Arc::new(Progress::default()),
+            board,
+        }
+    }
+}
+
 /// Extracts every sampler's rows, sending INSERT statements to `output` with the values
 /// `sanitizer` covers replaced. Returns the number of rows written per table.
 ///
@@ -239,39 +282,10 @@ pub async fn extract(
     output: mpsc::Sender<Vec<u8>>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
-    let tables: HashMap<String, Mutex<TableState>> = plan
-        .tables
-        .iter()
-        .map(|(name, table)| {
-            let state = TableState::new_with_keys(&table.keep);
-            (name.clone(), Mutex::new(state))
-        })
-        .collect();
-    let named: HashMap<String, Mutex<TableState>> = plan
-        .named_keep
-        .iter()
-        .map(|(name, columns)| {
-            let state = TableState::new_with_keys(columns);
-            (name.clone(), Mutex::new(state))
-        })
-        .collect();
-    let started = Instant::now();
-    let progress = Arc::new(Progress::default());
-    let heartbeat_board = board.clone();
-    let context = Arc::new(Shared {
-        plan,
-        named,
-        requested: Mutex::default(),
-        source,
-        options,
-        output,
-        sanitizer,
-        tables,
-        row_cap: RowCap::new(options.max_rows),
-        started,
-        progress: Arc::clone(&progress),
-        board,
-    });
+    let context = Arc::new(Shared::new(plan, source, options, sanitizer, output, board));
+    let started = context.started;
+    let progress = Arc::clone(&context.progress);
+    let heartbeat_board = context.board.clone();
     // Dropped when the extraction ends, however it ends.
     let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
         log_at(started, heartbeat_board.as_deref(), &message);
