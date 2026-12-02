@@ -14,6 +14,8 @@ tapas [OPTIONS] <CONFIGS>...
 | `--since <SPAN>` | | How far back samplers with a `since` limit reach. |
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
 | `--plan` | | Print the plan and stop, without connecting. |
+| `--validate` | | Check the configs and stop, without connecting. For CI. |
+| `--strict` | | With `--validate`, fail on any warning. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. A table's own [`batch_rows`](configuration.md#wide-rows) replaces it. |
@@ -305,6 +307,35 @@ phones  (after users; sanitizes number: fake phone)
   line such as `cycles: 55 (123 tables)` counts them and the tables they hold.
 - With [`sanitize:`](sanitization.md), a line counts the rules for every table, and each table lists its own rules,
   as in `users  (every row; sanitizes ssn: fake ssn, login: template user_{id})`.
+
+## `--validate`
+
+`--validate` checks that every config parses and plans without errors, then exits. It never connects, and it needs no
+`--source`, `--output` or `--since`, so it suits CI.
+
+```
+$ tapas 'apps/**/tapas.yml' --validate
+valid: 5 tables, 7 samplers
+```
+
+It also prints tips for configs that work but do more than they need to. Each goes to stderr as a `warning:` line and
+leaves the exit status at `0`, unless you pass `--strict`.
+
+```
+warning: config sampler #2 (users): deps users.country_id -> countries.id is not needed, since config sampler #1 (countries) keeps every row of countries
+warning: config sampler #4 (users) adds nothing, since config sampler #3 (users) keeps every row of users
+```
+
+- A `deps` entry points at a table that keeps every row, so its rows are all there already.
+- A sampler shares its table with one that keeps every row, so its rows add nothing. A `limit` with `since` doesn't
+  count, since `--since` can narrow it.
+
+Add `--strict` to fail on any tip. tapas still prints each one, then exits with status `1` and
+`Error: --strict: 2 warnings found`. `--strict` works only with `--validate`.
+
+A bad config fails with the usual error, such as `unknown field` or a `dep` on a table no sampler reads, and exit
+status `1`. Rules that need the source's foreign keys, such as a `dep` that disagrees with one, are checked only by a
+real run or by `--plan --source`.
 
 ## The output
 
