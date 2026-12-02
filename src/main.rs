@@ -37,6 +37,10 @@ struct Args {
     #[arg(long, conflicts_with = "plan")]
     validate: bool,
 
+    /// With --validate, fail when it has any warning, so CI can hold configs to its tips.
+    #[arg(long)]
+    strict: bool,
+
     /// Source database, as mysql://user:password@host:port/database or
     /// postgres://user:password@host:port/database.
     #[arg(
@@ -126,18 +130,43 @@ fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     Ok(())
 }
 
+/// Fails if `--strict` was given without `--validate`, which is all it applies to.
+fn check_strict(strict: bool, validate: bool) -> Result<()> {
+    if strict && !validate {
+        bail!("--strict needs --validate; it has nothing to fail otherwise");
+    }
+    Ok(())
+}
+
+/// Returns the error that `--strict` raises for `warnings` warnings, or `None` when there are none.
+#[must_use]
+fn strict_error(warnings: usize) -> Option<String> {
+    match warnings {
+        0 => None,
+        1 => Some("--strict: 1 warning found".to_string()),
+        count => Some(format!("--strict: {count} warnings found")),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     // Before anything is read or connected to, so a refused run costs nothing.
     check_terminal(args.tui, io::stdout().is_terminal())?;
+    check_strict(args.strict, args.validate)?;
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
     if args.validate {
         let plan = Plan::try_new(config, args.since)?;
-        for tip in plan.warnings() {
+        let tips = plan.warnings();
+        for tip in &tips {
             eprintln!("warning: {tip}");
+        }
+        if args.strict
+            && let Some(error) = strict_error(tips.len())
+        {
+            bail!(error);
         }
         println!(
             "valid: {} tables, {} samplers",
@@ -311,5 +340,38 @@ mod tests {
             assert!(refused.is_err(), "--validate conflicts with {other}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn strict_is_off_unless_asked_for() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--validate"])?;
+        assert!(!args.strict, "tips are only warnings by default");
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--validate", "--strict"])?;
+        assert!(args.strict);
+        Ok(())
+    }
+
+    #[test]
+    fn strict_needs_validate() {
+        assert!(check_strict(false, false).is_ok());
+        assert!(check_strict(true, true).is_ok());
+        let error = check_strict(true, false).expect_err("nothing to fail without --validate");
+        assert_eq!(
+            error.to_string(),
+            "--strict needs --validate; it has nothing to fail otherwise"
+        );
+    }
+
+    #[test]
+    fn strict_counts_the_warnings() {
+        assert_eq!(strict_error(0), None);
+        assert_eq!(
+            strict_error(1).as_deref(),
+            Some("--strict: 1 warning found")
+        );
+        assert_eq!(
+            strict_error(3).as_deref(),
+            Some("--strict: 3 warnings found")
+        );
     }
 }

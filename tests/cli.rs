@@ -41,11 +41,17 @@ fn tui_is_refused_without_a_terminal_before_anything_else_happens() {
 
 /// Runs `tapas --validate` on a config with the given text and returns the finished process.
 fn validate(name: &str, yaml: &str) -> std::process::Output {
+    validate_with(name, yaml, &[])
+}
+
+/// Like [`validate`], with `extra` options after `--validate`.
+fn validate_with(name: &str, yaml: &str, extra: &[&str]) -> std::process::Output {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::write(&path, yaml).expect("the scratch config is written");
     Command::new(tapas_bin())
         .arg(&path)
         .arg("--validate")
+        .args(extra)
         .output()
         .expect("the tapas binary runs")
 }
@@ -95,5 +101,45 @@ fn validate_prints_tips_to_stderr_and_still_succeeds() {
     assert!(
         stderr.starts_with("warning: ") && stderr.contains("deps users.country_id -> countries.id"),
         "{stderr}"
+    );
+}
+
+const WITH_TIP: &str = "samplers:\n  - table: countries\n    limit: all\n  - table: users\n    limit: 10\n    \
+                        deps:\n      country_id: countries.id\n";
+
+#[test]
+fn strict_fails_on_a_tip_after_printing_it() {
+    let output = validate_with("validate-strict-tip.yml", WITH_TIP, &["--strict"]);
+
+    assert!(!output.status.success(), "--strict makes a tip an error");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("warning: "),
+        "the tip is still shown: {stderr}"
+    );
+    assert!(
+        stderr
+            .trim_end()
+            .ends_with("Error: --strict: 1 warning found"),
+        "{stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a refused config isn't reported as valid"
+    );
+}
+
+#[test]
+fn strict_accepts_a_config_without_tips() {
+    let output = validate_with(
+        "validate-strict-tidy.yml",
+        "samplers:\n  - table: orders\n    limit: all\n",
+        &["--strict"],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "valid: 1 tables, 1 samplers"
     );
 }

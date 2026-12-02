@@ -15,6 +15,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
 | `--plan` | | Print the plan and stop, without connecting. |
 | `--validate` | | Check the configs and stop, without connecting. For CI. |
+| `--strict` | | With `--validate`, fail on any warning. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. A table's own [`batch_rows`](configuration.md#wide-rows) replaces it. |
@@ -318,7 +319,7 @@ valid: 5 tables, 7 samplers
 ```
 
 It also prints tips for configs that work but do more than they need to. Each goes to stderr as a `warning:` line and
-leaves the exit status at `0`.
+leaves the exit status at `0`, unless you pass `--strict`.
 
 ```
 warning: config sampler #2 (users): deps users.country_id -> countries.id is not needed, since config sampler #1 (countries) keeps every row of countries
@@ -328,6 +329,9 @@ warning: config sampler #4 (users) adds nothing, since config sampler #3 (users)
 - A `deps` entry points at a table that keeps every row, so its rows are all there already.
 - A sampler shares its table with one that keeps every row, so its rows add nothing. A `limit` with `since` doesn't
   count, since `--since` can narrow it.
+
+Add `--strict` to fail on any tip. tapas still prints each one, then exits with status `1` and
+`Error: --strict: 2 warnings found`. `--strict` works only with `--validate`.
 
 A bad config fails with the usual error, such as `unknown field` or a `dep` on a table no sampler reads, and exit
 status `1`. Rules that need the source's foreign keys, such as a `dep` that disagrees with one, are checked only by a
