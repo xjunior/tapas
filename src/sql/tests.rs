@@ -323,6 +323,27 @@ fn asks_for_the_columns_of_tables() -> Result<(), Utf8Error> {
 }
 
 #[test]
+fn lists_primary_keys_of_the_current_database() {
+    assert_eq!(
+        primary_keys_query(Dialect::MySql),
+        "SELECT TABLE_NAME, COLUMN_NAME \
+         FROM information_schema.KEY_COLUMN_USAGE \
+         WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'PRIMARY' \
+         ORDER BY TABLE_NAME, ORDINAL_POSITION"
+    );
+    assert_eq!(
+        primary_keys_query(Dialect::Postgres),
+        "SELECT t.relname, a.attname \
+         FROM pg_constraint c \
+         JOIN pg_class t ON t.oid = c.conrelid \
+         CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(child, position) \
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.child \
+         WHERE c.contype = 'p' AND t.relnamespace = current_schema()::regnamespace \
+         ORDER BY t.relname, k.position"
+    );
+}
+
+#[test]
 fn lists_foreign_keys_of_the_current_database() {
     assert_eq!(
         foreign_keys_query(Dialect::MySql),

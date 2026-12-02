@@ -41,6 +41,10 @@ pub(super) trait Syntax {
     /// one row per column: constraint, table, column, parent table, parent column. Rows come
     /// ordered by table and constraint, and by the column's position in the key.
     const FOREIGN_KEYS_QUERY: &'static str;
+    /// The query that lists the primary keys of the tables of the current database or schema, one
+    /// row per column: table, column. Rows come ordered by table, and by the column's position in
+    /// the key.
+    const PRIMARY_KEYS_QUERY: &'static str;
     /// The query that lists the columns of tables in the current database, split around the
     /// list of table names: name, type, and the most characters a value holds.
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]);
@@ -270,6 +274,17 @@ pub fn foreign_keys_query(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::MySql => MySql::FOREIGN_KEYS_QUERY,
         Dialect::Postgres => Postgres::FOREIGN_KEYS_QUERY,
+    }
+}
+
+/// Returns the query that lists the primary keys of the tables of the current database or
+/// schema, one row per column: table, column. Rows come ordered by table, and by the column's
+/// position in the key.
+#[must_use]
+pub fn primary_keys_query(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::MySql => MySql::PRIMARY_KEYS_QUERY,
+        Dialect::Postgres => Postgres::PRIMARY_KEYS_QUERY,
     }
 }
 

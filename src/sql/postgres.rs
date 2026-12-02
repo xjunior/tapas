@@ -27,6 +27,13 @@ impl Syntax for Postgres {
          WHERE c.contype = 'f' AND t.relnamespace = current_schema()::regnamespace \
          AND p.relnamespace = current_schema()::regnamespace \
          ORDER BY t.relname, c.conname, k.position";
+    const PRIMARY_KEYS_QUERY: &'static str = "SELECT t.relname, a.attname \
+         FROM pg_constraint c \
+         JOIN pg_class t ON t.oid = c.conrelid \
+         CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(child, position) \
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.child \
+         WHERE c.contype = 'p' AND t.relnamespace = current_schema()::regnamespace \
+         ORDER BY t.relname, k.position";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT table_name, column_name, data_type, character_maximum_length \
           FROM information_schema.columns \
