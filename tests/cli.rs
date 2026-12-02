@@ -46,7 +46,10 @@ fn validate(name: &str, yaml: &str) -> std::process::Output {
 
 /// Like [`validate`], with `extra` options after `--validate`.
 fn validate_with(name: &str, yaml: &str, extra: &[&str]) -> std::process::Output {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // Made at run time: CI runs an unpacked archive, where a build-time path may not exist.
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let path = dir.join(name);
     fs::write(&path, yaml).expect("the scratch config is written");
     Command::new(tapas_bin())
         .arg(&path)
