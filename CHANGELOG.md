@@ -2,6 +2,19 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0](https://github.com/xjunior/tapas/compare/v1.3.0...v1.4.0) (2026-12-02)
+
+
+### Features
+
+* add an install script that takes a version ([#38](https://github.com/xjunior/tapas/issues/38)) ([2969d60](https://github.com/xjunior/tapas/commit/2969d60ad5f88ec7de5b4e043426faaeec564bcc))
+* publish a multi-arch Alpine image to Docker Hub ([#40](https://github.com/xjunior/tapas/issues/40)) ([9bd38f3](https://github.com/xjunior/tapas/commit/9bd38f345e25180d9364d53bd675d1445f293ebd))
+
+
+### Bug Fixes
+
+* tell rows apart by primary key when dropping duplicates ([#41](https://github.com/xjunior/tapas/issues/41)) ([080e152](https://github.com/xjunior/tapas/commit/080e1526bef0f77394d73ebd4067db2dd22f3c44))
+
 ## [1.3.0](https://github.com/xjunior/tapas/compare/v1.2.0...v1.3.0) (2026-11-30)
 
 
