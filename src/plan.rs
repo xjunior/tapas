@@ -222,6 +222,49 @@ impl Plan {
         Ok(plan)
     }
 
+    /// Returns performance tips for configs that plan fine but do more work than they need to.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        // Full whatever --since says, so a `limit` with `since` never counts.
+        let full_samplers: Vec<&Sampler> = self
+            .samplers
+            .iter()
+            .filter(|sampler| sampler.is_unfiltered() && sampler.since_columns().is_empty())
+            .collect();
+        let first_full = |table: &str| {
+            full_samplers
+                .iter()
+                .find(|sampler| sampler.table == table)
+                .copied()
+        };
+
+        let mut tips: Vec<String> = Vec::new();
+        let mut seen_deps: BTreeSet<(&str, &Columns)> = BTreeSet::new();
+        for sampler in self.samplers.iter().filter(|sampler| !sampler.pulled_in) {
+            if sampler.redundant
+                && let Some(full) = first_full(&sampler.table)
+            {
+                tips.push(format!(
+                    "{} adds nothing, since {} keeps every row of {}",
+                    sampler.origin, full.origin, sampler.table
+                ));
+            }
+            for (columns, parent) in &sampler.deps {
+                // `deps` belongs to the table, so the same entry on several samplers is one tip.
+                if let Some(full) = first_full(&parent.table)
+                    && seen_deps.insert((&sampler.table, columns))
+                {
+                    tips.push(format!(
+                        "{}: deps {}.{columns} -> {parent} is not needed, since {} keeps every \
+                         row of {}",
+                        sampler.origin, sampler.table, full.origin, parent.table
+                    ));
+                }
+            }
+        }
+        tips
+    }
+
     /// Returns the deps of sampler `index` whose parent is in the sampler's own cycle and doesn't
     /// keep every row. Those values grow while the cycle runs.
     ///
@@ -773,6 +816,26 @@ mod tests {
             .with_context(|| format!("{table} isn't in the run order"))
     }
 
+    fn warnings(yaml: &str) -> Result<Vec<String>> {
+        Ok(plan(yaml)?.warnings())
+    }
+
+    #[test]
+    fn warns_about_deps_on_a_table_that_keeps_every_row() -> Result<()> {
+        let tips = warnings(
+            "samplers:\n  - table: countries\n    limit: all\n  - table: users\n    limit: 10\n    \
+             deps:\n      country_id: countries.id\n",
+        )?;
+        assert_eq!(
+            tips,
+            [
+                "config sampler #2 (users): deps users.country_id -> countries.id is not needed, since \
+              config sampler #1 (countries) keeps every row of countries"
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_sampler_beside_one_that_keeps_every_row_does_not_run() -> Result<()> {
         let plan = plan(
@@ -849,12 +912,37 @@ mod tests {
     }
 
     #[test]
+    fn warns_about_a_sampler_beside_one_that_keeps_every_row() -> Result<()> {
+        let tips = warnings(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    where: admin = 1\n    limit: all\n",
+        )?;
+        assert_eq!(
+            tips,
+            [
+                "config sampler #2 (users) adds nothing, since config sampler #1 (users) keeps every row of users"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_redundant_sampler_keeps_its_batch_rows() -> Result<()> {
         let plan = plan(
             "samplers:\n  - table: users\n    limit: all\n  - table: users\n    where: admin = 1\n    \
              limit: all\n    batch_rows: 20\n",
         )?;
         assert_eq!(plan.tables["users"].batch_rows, Some(20));
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_with_since_is_not_a_full_table() -> Result<()> {
+        // Without --since the plan treats it as full, but --since can narrow it.
+        let tips = warnings(
+            "samplers:\n  - table: orders\n    limit: { since: created_at }\n  - table: items\n    \
+             limit: 5\n    deps:\n      order_id: orders.id\n  - table: orders\n    limit: 3\n",
+        )?;
+        assert!(tips.is_empty(), "{tips:?}");
         Ok(())
     }
 
@@ -866,6 +954,23 @@ mod tests {
         )?;
         assert_eq!(plan.samplers.len(), 2, "no sampler is pulled in");
         assert!(plan.tables["countries"].keep.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_sampler_beside_a_full_one_is_no_tip() -> Result<()> {
+        // It still runs: the `of` below follows its rows.
+        let tips = warnings(
+            "samplers:\n  - table: users\n    limit: all\n  - table: users\n    name: admins\n    \
+             where: admin = 1\n    limit: all\n  - table: phones\n    of:\n      user_id: admins.id\n",
+        )?;
+        assert!(tips.is_empty(), "{tips:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tidy_config_has_no_warnings() -> Result<()> {
+        assert!(warnings(TIMED)?.is_empty());
         Ok(())
     }
 
