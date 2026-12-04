@@ -41,7 +41,7 @@ and a few queries.
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
-| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, and a cycle reports its rounds. |
+| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, and what a target user needs. |
@@ -178,6 +178,13 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 `board` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
 and the rows it returned and wrote. `extract` adds to them once per query and per batch, never per row, with relaxed
 atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per query and batch.
+
+`activity` adds what the counters can't say: which queries run right now. `run_query` takes a ticket when it starts,
+marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
+removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length
+and the statement it is running. A snapshot copies the few queries in flight (at most `--connections` run, and the
+rest wait for a connection), so the screen holds the registry's lock for a moment every 100 ms and the run never
+holds it across an `.await`.
 
 The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
 extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it

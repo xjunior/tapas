@@ -6,6 +6,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use mysql_async::Opts;
 
+use crate::activity::Phase;
 use crate::board::Board;
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
@@ -160,18 +161,30 @@ async fn run_on(
         }
         Some(_) | None => None,
     };
-    let (sink, sender) =
-        match Sink::open(output, dialect, &tables, options.debug, ctrl_c.interrupt()).await {
-            Ok(opened) => opened,
-            Err(error) => {
-                close_display(display, board.as_deref(), false).await;
-                return Err(error);
-            }
-        };
+    let activity = board.as_ref().map(|board| Arc::clone(board.activity()));
+    let (sink, sender) = match Sink::open(
+        output,
+        dialect,
+        &tables,
+        options.debug,
+        ctrl_c.interrupt(),
+        activity,
+    )
+    .await
+    {
+        Ok(opened) => opened,
+        Err(error) => {
+            close_display(display, board.as_deref(), false).await;
+            return Err(error);
+        }
+    };
     let extracted = tokio::select! {
         extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
         () = interrupt.first() => Err(anyhow!("interrupted")),
     };
+    if let Some(board) = &board {
+        board.activity().set_phase(Phase::Finishing);
+    }
     let outcome = if extracted.is_ok() {
         Outcome::Keep
     } else {
