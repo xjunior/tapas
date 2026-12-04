@@ -1,29 +1,28 @@
 # Sanitization
 
-tapas replaces sensitive values as it writes them, so your sample carries no personal data out of production. Rules
-match column names. Each rule says what the values become. That can be an invented value, a fixed one, `NULL`, or text
-built from the row's other columns.
+tapas replaces sensitive values as it writes them, so a sample carries no personal data out of production. Read this
+before you share a sample. Rules match column names, and each one says what the values become: an invented value, a
+fixed one, `NULL`, or text built from the row's other columns.
 
 ```yaml
 samplers:
-  - table: orders
+  - table: users
     limit: { since: created_at }
-    deps:
-      user_id: users.id
+  - table: addresses
+    of: { user_id: users.id }
 
 sanitize:
-  columns:                              # every table
+  columns:                                # every table
     "*_id": keep
     "*email*": { fake: email }
-    "*notes*": { value: Redacted }
-    "*encrypted*": null
-  tables:                               # one table; wins over `columns`
+  tables:                                 # one table; wins over `columns`
     users:
       first_name: { fake: first_name }
       last_name: { fake: last_name }
-      ssn: { fake: ssn }
-      login: { template: "user_{id}" }
-      recovery_email: keep
+      date_of_birth: null
+      password_digest: { value: Redacted }
+    addresses:
+      street: { template: "{id} Main St" }
 ```
 
 ## Replacements
@@ -34,7 +33,7 @@ sanitize:
 | `{ value: Redacted }` | That text or number. |
 | `{ template: "user_{id}@example.com" }` | The text, with each `{column}` replaced by that column's value in the same row. |
 | `null` | `NULL`. |
-| `keep` | Themselves. Use it for exceptions to a broader rule, and to tell [`tapas validate --source`](cli.md#checking-the-schema) that a sensitive-looking column is fine. |
+| `keep` | Themselves. Use it for exceptions to a broader rule, and to tell [`tapas validate`](cli.md#tapas-validate) that a column that looks sensitive is fine. |
 
 `NULL` and empty values stay as they are, whatever the replacement. A sanitized sample keeps the same gaps as the
 source.
@@ -46,23 +45,23 @@ can belong to a real person.
 
 | `fake:` | Example | Why it's safe |
 | --- | --- | --- |
-| `first_name` | `Maria` | |
-| `last_name` | `Lopez` | |
-| `name` | `Maria Lopez` | |
-| `email` | `maria.lopez.3j9x0a2b1c4d@example.com` | `example.com`, `.net` and `.org` are reserved domains. |
-| `username` | `maria_3j9x0a2b1c4d` | |
-| `phone` | `415-555-0137` | `555-0100` to `555-0199` is set aside for fiction. |
-| `ssn` | `912345678` | Areas 900 to 999 are never issued. Digits only, so it fits a numeric column. |
-| `credit_card` | `4000001234567899` | Passes the Luhn check, in the `400000` test range. Digits only. |
-| `street_address` | `1234 Maple Ave` | |
-| `secondary_address` | `Apt. 12` | |
-| `city` | `Springfield` | |
-| `state` | `OR` | |
-| `zip` | `97201` | |
-| `company` | `Lopez Group` | |
-| `date_of_birth` | `1978-04-23` | Between 1945 and 2005. |
-| `ip` | `192.0.2.17` | From the documentation networks. |
-| `lorem` | `Lorem dolor sit amet tempor magna.` | |
+| `first_name` | `Ivan` | |
+| `last_name` | `Moreau` | |
+| `name` | `Omar Smith` | |
+| `email` | `priya.weber.1cm4dxq7di10h@example.org` | `example.com`, `.net` and `.org` are reserved domains. |
+| `username` | `ana_3gv81av2a2877` | |
+| `phone` | `314-555-0109` | `555-0100` to `555-0199` is set aside for fiction. |
+| `ssn` | `945558767` | Areas 900 to 999 are never issued. Digits only, so it fits a numeric column. |
+| `credit_card` | `4000000814101129` | Passes the Luhn check, in the `400000` test range. Digits only. |
+| `street_address` | `3262 Orchard St` | |
+| `secondary_address` | `Apt. 138` | |
+| `city` | `Kingston` | |
+| `state` | `OK` | |
+| `zip` | `95147` | |
+| `company` | `Jensen Group` | |
+| `date_of_birth` | `1979-08-27` | Between 1945 and 2005. |
+| `ip` | `198.51.100.245` | From the documentation networks. |
+| `lorem` | `Minim amet eiusmod ipsum dolore enim ex magna ad adipiscing sit.` | |
 
 tapas cuts a fake that is longer than its column to fit.
 
@@ -79,9 +78,9 @@ sanitize:
 
 | Source | Sample |
 | --- | --- |
-| `users.email = 'ana@corp.com'` | `users.email = 'chen.okafor.1x8k2m0q9z3ab@example.org'` |
-| `orders.customer_email = 'ANA@corp.com'` | `orders.customer_email = 'chen.okafor.1x8k2m0q9z3ab@example.org'` |
-| `users.email = 'bo@corp.com'` | `users.email = 'lena.ito.0w2kq7v9d1r5x@example.com'` |
+| `users.email = 'ana@corp.com'` | `users.email = 'priya.weber.1cm4dxq7di10h@example.org'` |
+| `orders.customer_email = 'ANA@corp.com'` | `orders.customer_email = 'priya.weber.1cm4dxq7di10h@example.org'` |
+| `users.email = 'bo@corp.com'` | `users.email = 'tariq.singh.1gjn9dkupot7p@example.com'` |
 
 - Case doesn't count. `Ana@corp.com` and `ana@corp.com` get the same fake, because MySQL's usual collations treat
   them as equal. Postgres values get the same fakes as MySQL ones.
@@ -89,13 +88,14 @@ sanitize:
   different emails practically never collide in a unique index.
 - Only the same kind of fake lines up. `first_name` of `Ana` and `name` of `Ana Lee` are unrelated.
 
-Within a run, fakes always agree. Across runs, they agree only with the same [`--sanitize-seed`](cli.md#--sanitize-seed).
-Without one, each run picks its own seed, so nobody can link samples taken on different days.
+Within a run, fakes always agree. Across runs, they agree only with the same
+[`--sanitize-seed`](cli.md#--sanitize-seed). Without one, each run picks its own seed, so nobody can link samples taken
+on different days.
 
 A re-run onto a target that has part of the sample needs the same seed. With another one, the same person gets a
-different fake, and the target ends up with two. That is why a `--target` run, which commits [per table](cli.md#--transaction) so it can be re-run,
-refuses to start without `--sanitize-seed` when any rule is `fake`. Rules that are `value`, `template`,
-`keep` or `null` don't use the seed.
+different fake, and the target ends up with two. That's why a `--target` run, which commits per table by default so
+it can be re-run, refuses to start without `--sanitize-seed` when any rule is `fake`, unless you pass
+[`--transaction run`](cli.md#--transaction). Rules that are `value`, `template`, `keep` or `null` don't use the seed.
 
 Keep a fixed seed secret. With it, anyone can fake every candidate value, every possible SSN for example, and match
 the results against your sample.
@@ -144,36 +144,56 @@ No rule depends on the order your files load in, because of three limits.
 
 ## Checks
 
-Before it extracts anything, tapas reads the columns of the tables your rules cover, in one query. It refuses to start
+`tapas validate --source` and `tapas plan --source` warn about each column whose name looks personal and that no rule
+covers, so a new column doesn't slip through:
+
+```text
+warning: users.recovery_email looks like an email address, but no sanitize rule covers it; add a rule, or `keep` to leave it as it is
+```
+
+The check reads names only. It ignores case and separators, so `Email`, `e_mail` and `userEmail` are alike.
+
+| Looks like | When the name has |
+| --- | --- |
+| A secret | `password`, `passwd`, `token`, `secret`, `apikey`, `accesskey` or `privatekey`, or the word `pwd` |
+| An email address | `email` |
+| A phone number | `phone` |
+| A government ID | `socialsecurity` or `passport`, or the word `ssn` |
+| A person's name | `firstname`, `lastname`, `fullname` or `surname` |
+| A date of birth | `birth`, or the word `dob` |
+| Payment details | `creditcard`, or the word `iban` |
+
+It skips a name that only describes or points at such data: one that starts with `is` or `has`, or ends with `id`,
+`ids`, `at`, `on`, `count`, `type`, `kind`, `status`, `verified`, `confirmed`, `sent` or `enabled`, such as
+`email_id` or `phone_verified`. It misses what a name doesn't say, such as `street`, `card_number`, or a `notes` column
+full of emails. Write rules for those yourself.
+
+Before it extracts anything, a run reads the columns of the tables your rules cover, in one query. It refuses to start
 when any of these happens.
 
 - A table's rule names a column the table doesn't have. This way a typo can't let a column through.
-- A rule matches a column that a reference follows, from either side of an `of` or `deps`. Changing it would break
-  the reference.
-
-  ```
-  shared.yml sanitize.columns.*email*: orders.customer_email can't be sanitized, because a reference follows it.
-  Add `customer_email: keep` under sanitize.tables.orders
-  ```
-
+- A rule matches a column that a reference follows, from either side of a foreign key, `deps` or `of`. Changing it
+  would break the reference. See [the error](tuning.md#cant-be-sanitized-because-a-reference-follows-it).
 - A text fake, a template, or a value that isn't a number goes into a numeric column.
-- A value is longer than its column.
+- A `value` is longer than its column.
 - A template uses a column that is missing, or sanitized too. A sanitized column would put its original value back.
 
-`tapas plan` lists each table's own rules. It doesn't connect, so it can't tell you which columns the globs match.
+`tapas validate` doesn't make these checks; only a run does. `tapas plan` lists each table's own rules, but not which
+columns the globs match.
 
 ## How values are written
 
 tapas writes fixed and fake values as quoted strings. A template becomes SQL that the database runs as it loads the
-row, cut to the column's size. A `NULL` column makes the whole value `NULL`.
+row, cut to the column's size. A `NULL` column makes the whole value `NULL`. With `email` as a template and
+`first_name` as a fake:
 
 ```sql
 -- MySQL
-INSERT INTO `users` (`id`, `email`, `login`) VALUES
-(42, 'chen.okafor.1x8k2m0q9z3ab@example.org', LEFT(CONCAT('user_', 42), 40));
+INSERT INTO `users` (`id`, `email`, `first_name`, …) VALUES
+(12, LEFT(CONCAT('user_', 12, '@example.com'), 255), 'Mateo', …);
 -- Postgres
-INSERT INTO "users" ("id", "email", "login") OVERRIDING SYSTEM VALUE VALUES
-('42', 'chen.okafor.1x8k2m0q9z3ab@example.org', LEFT(CAST('user_' || '42' AS text), 40));
+INSERT INTO "users" ("id", "email", "first_name", …) OVERRIDING SYSTEM VALUE VALUES
+('12', LEFT(CAST('user_' || '12' || '@example.com' AS text), 255), 'Mateo', …);
 ```
 
 tapas works out duplicate rows and the values children follow from the original values, before sanitizing. So

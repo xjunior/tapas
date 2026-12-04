@@ -587,10 +587,8 @@ warning: users.recovery_email looks like an email address, but no sanitize rule 
 ```
 
 The column's name suggests personal data, and no rule matches it. Add a rule, or `keep` if the values aren't personal.
-The check reads names only. It knows emails, phone numbers, people's names, dates of birth, secrets, government IDs,
-and card and bank account numbers. It skips a name that only describes such data, such as `email_id` or
-`phone_verified`, and it misses what a name doesn't say, such as `street` or `card_number`. See
-[Sanitization](sanitization.md#checks).
+The check reads names only, so it misses what a name doesn't say, such as `street` or `card_number`.
+[Checks](sanitization.md#checks) lists the names it knows and the ones it skips.
 
 ### No sampler reaches this table
 
