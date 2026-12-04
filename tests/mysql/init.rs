@@ -98,8 +98,8 @@ async fn drafts_a_config_that_passes_strict_validation_and_runs() -> Result<()> 
     for line in [
         "foreign_keys: false",
         "  # countries, ~2 rows: kept whole.",
-        "  # events, ~20k rows, too many to keep whole: no timestamp column, so the newest 100 by \
-         primary key.",
+        // The estimate of a big table (~19k to ~20k) moves from run to run, so it isn't pinned.
+        "rows, too many to keep whole: no timestamp column, so the newest 100 by primary key.",
         "    order_by: id DESC",
         "    limit: { since: created_at }",
         "    of: { order_id: orders.id }",
