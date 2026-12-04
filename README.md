@@ -30,7 +30,7 @@ tapas tapas.yml --since '2 weeks' --source mysql://user:password@host/shop -o sa
   same fake everywhere it appears, so data that matched still matches.
 - It runs fast. Independent tables, samplers and chunks run at once over a pool of read-only connections, and rows
   stream through instead of loading into memory.
-- You see the queries first. `--plan` prints every query without touching the database, `--plan --explain` flags the ones MySQL would run as whole-table scans, and `--plan --source` forecasts how many rows each table adds to the sample.
+- You see the queries first. `tapas plan` prints every query without touching the database, `tapas plan --explain` flags the ones MySQL would run as whole-table scans, and `tapas plan --source` forecasts how many rows each table adds to the sample.
 
 ## Install
 
@@ -71,7 +71,7 @@ catalogs, never a row, and writes a `tapas.yml` with a comment on every choice. 
 
 ```sh
 tapas init --source mysql://user:password@host:3306/shop -o tapas.yml
-tapas tapas.yml --validate --strict --source mysql://user:password@host:3306/shop
+tapas validate tapas.yml --strict --source mysql://user:password@host:3306/shop
 ```
 
 See [`tapas init`](docs/cli.md#tapas-init) for what it chooses and why. To write the YAML yourself, say what you want.
@@ -101,8 +101,8 @@ samplers:
 Look at the plan first. Then run it and load the result.
 
 ```sh
-tapas tapas.yml --since '2 weeks' --plan
-tapas tapas.yml --since '2 weeks' --source mysql://user:password@host:3306/shop -o sample.sql
+tapas plan tapas.yml --since '2 weeks'
+tapas run tapas.yml --since '2 weeks' --source mysql://user:password@host:3306/shop -o sample.sql
 mysql shop_dev < sample.sql
 ```
 
@@ -142,7 +142,7 @@ There's a fuller config in [tapas.example.yml](tapas.example.yml).
 - [Configuration](docs/configuration.md) covers samplers, `of`, `deps`, foreign keys, names, time windows and cycles,
   plus [one file with every option](docs/configuration.md#everything-in-one-file).
 - [Sanitization](docs/sanitization.md) shows how to replace sensitive values with fakes, fixed values or templates.
-- [Command line](docs/cli.md) lists every flag, [`tapas init`](docs/cli.md#tapas-init), the connection URLs and their environment variables, and what the
+- [Command line](docs/cli.md) lists every subcommand and flag, [`tapas init`](docs/cli.md#tapas-init), the connection URLs and their environment variables, and what the
   output looks like.
 - [How it works](docs/how-it-works.md) explains how a sample stays consistent. The internals are in
   [Development](docs/development.md#architecture).

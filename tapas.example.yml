@@ -1,7 +1,7 @@
 # A small shop: countries, users, their phones, and orders with their line items.
 #
-#   tapas tapas.example.yml --since '2 weeks' --plan
-#   tapas tapas.example.yml --since '2 weeks' -o sample.sql
+#   tapas plan tapas.example.yml --since '2 weeks'
+#   tapas run tapas.example.yml --since '2 weeks' -o sample.sql
 
 samplers:
   # Every country.

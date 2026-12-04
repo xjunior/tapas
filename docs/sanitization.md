@@ -34,7 +34,7 @@ sanitize:
 | `{ value: Redacted }` | That text or number. |
 | `{ template: "user_{id}@example.com" }` | The text, with each `{column}` replaced by that column's value in the same row. |
 | `null` | `NULL`. |
-| `keep` | Themselves. Use it for exceptions to a broader rule, and to tell [`--validate --source`](cli.md#checking-the-schema) that a sensitive-looking column is fine. |
+| `keep` | Themselves. Use it for exceptions to a broader rule, and to tell [`tapas validate --source`](cli.md#checking-the-schema) that a sensitive-looking column is fine. |
 
 `NULL` and empty values stay as they are, whatever the replacement. A sanitized sample keeps the same gaps as the
 source.
@@ -160,7 +160,7 @@ when any of these happens.
 - A value is longer than its column.
 - A template uses a column that is missing, or sanitized too. A sanitized column would put its original value back.
 
-`--plan` lists each table's own rules. It doesn't connect, so it can't tell you which columns the globs match.
+`tapas plan` lists each table's own rules. It doesn't connect, so it can't tell you which columns the globs match.
 
 ## How values are written
 
