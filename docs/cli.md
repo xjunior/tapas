@@ -15,7 +15,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table already has: `skip` or `update`. |
 | `--since <SPAN>` | | How far back samplers with a `since` limit reach. |
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
-| `--plan` | | Print the plan and stop, without connecting. |
+| `--plan` | | Print the plan and stop. Without `--source` it doesn't connect. With one, it also forecasts the sample's size. |
 | `--explain` | | With `--plan` and a MySQL `--source`, list the queries the database would run as whole-table scans. |
 | `--validate` | | Check the configs and stop. With `--source`, also check them against the source's schema. For CI. |
 | `--strict` | | With `--validate`, fail on any warning. |
@@ -412,6 +412,45 @@ phones  (after users; sanitizes number: fake phone)
   line such as `cycles: 55 (123 tables)` counts them and the tables they hold.
 - With [`sanitize:`](sanitization.md), a line counts the rules for every table, and each table lists its own rules,
   as in `users  (every row; sanitizes ssn: fake ssn, login: template user_{id})`.
+
+### Size forecast
+
+`--plan --source <URL>` ends the plan with the rows each table would add to the sample, largest first, and the total.
+Use it to tune limits before a real run. It reads the source's catalog statistics only, never a row, and works with
+MySQL and Postgres. Without `--source` there is nothing to estimate from, so it prints none.
+
+```
+$ tapas tapas.yml --since '2 weeks' --plan --source mysql://user:secret@host/shop
+…
+forecast: rows each table adds to the sample, largest first (estimates from the source's statistics, not counts)
+  ~33405 rows  events  tapas.yml sampler #3 (events)
+  <=489 rows  users  pulled in by foreign key orders_ibfk_1  (upper bound)
+  ~389 rows  orders  tapas.yml sampler #2 (orders)
+  ~25 rows  countries  pulled in by foreign key users_ibfk_1
+forecast: total <=34308 rows (an upper bound)
+```
+
+On that database a real run wrote 12509 events, 100 users, 400 orders and 25 countries.
+
+Every number is a guess, and `<=` marks one that is only an upper bound. Each line names the sampler that adds the most
+rows to its table. The rules:
+
+| Sampler | Rows it adds |
+|---|---|
+| `limit: N` | the smaller of `N` and the table's estimate |
+| `limit: all` | the table's estimate |
+| `limit: { since: … }` | on MySQL, the optimizer's estimate for the query (the same `EXPLAIN` that `--explain` runs); otherwise the table's estimate, as an upper bound |
+| `of` | the parent sample's rows times the table's average rows per parent row (its estimate over the parent table's), never more than the table's estimate |
+| `deps`, foreign keys | the rows of the child that point at it, never more than the table's estimate |
+
+- Samplers on one table never add up past the table's estimate.
+- A `where` isn't taken into account, so it can only make a number too high.
+- In a cycle, each table starts from the rows its own samplers take, and the rows pulled in on top are an upper bound,
+  since some are rows it took already.
+- A table the source has no statistics for yet shows as `unknown`, and the total says it leaves those out. Run
+  `ANALYZE TABLE` (MySQL) or `ANALYZE` (Postgres) to give it some.
+- The statistics are as old as the last analyze, and the optimizer's guess for an unindexed range is rough, so expect to
+  be off by a few times on a `since` limit.
 
 ### `--explain`
 
