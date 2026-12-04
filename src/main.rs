@@ -6,16 +6,25 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::{Result, bail};
-use clap::{Parser, ValueEnum};
+use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
 use tapas::{Config, Options, Output, Plan, Since};
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
+///
+/// `tapas init --source URL` drafts a starter config from the source's schema.
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(
+    version,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
+)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// YAML files listing the samplers. Glob patterns work too: quote them, as in
     /// 'apps/**/tapas.yml', and tapas expands them itself.
     #[arg(required = true)]
@@ -128,6 +137,33 @@ struct Args {
     tui: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Write a commented starter tapas.yml from the source's schema.
+    ///
+    /// It reads the source's catalogs, never a row, and every choice in the draft has a comment
+    /// saying why. Edit the draft, then check it with `tapas tapas.yml --validate --strict
+    /// --source URL`.
+    Init(InitArgs),
+}
+
+#[derive(Debug, ClapArgs)]
+struct InitArgs {
+    /// Source database, as mysql://user:password@host:port/database or
+    /// postgres://user:password@host:port/database.
+    #[arg(long, env = "TAPAS_SOURCE_URL", hide_env_values = true)]
+    source: String,
+
+    /// File to write the config to. Without it the config goes to stdout. An existing file is
+    /// never overwritten unless --force is given.
+    #[arg(long, short)]
+    output: Option<PathBuf>,
+
+    /// Overwrite --output when it already exists.
+    #[arg(long, requires = "output")]
+    force: bool,
+}
+
 /// What `--debug` shows.
 #[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
 enum DebugLevel {
@@ -199,6 +235,18 @@ fn strict_error(warnings: usize) -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(Command::Init(init)) = &args.command {
+        let tables = tapas::init_config(&init.source, init.output.as_deref(), init.force).await?;
+        if let Some(path) = &init.output {
+            eprintln!(
+                "wrote {} ({tables} tables). Review it, then check it with:\n  tapas {} --validate \
+                 --strict --source URL",
+                path.display(),
+                path.display()
+            );
+        }
+        return Ok(());
+    }
     // Before anything is read or connected to, so a refused run costs nothing.
     check_terminal(args.tui, io::stdout().is_terminal())?;
     check_strict(args.strict, args.validate)?;
@@ -545,5 +593,40 @@ mod tests {
             ]);
             assert!(refused.is_err(), "{flag} means nothing for a SQL file");
         }
+    }
+
+    #[test]
+    fn init_takes_a_source_an_output_and_force() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "init", "--source", "mysql://h/d"])?;
+        let Some(Command::Init(init)) = args.command else {
+            panic!("`init` is a subcommand, not a config file");
+        };
+        assert_eq!(init.source, "mysql://h/d");
+        assert_eq!(init.output, None, "no -o writes to stdout");
+        assert!(!init.force);
+
+        let args = Args::try_parse_from([
+            "tapas",
+            "init",
+            "--source",
+            "mysql://h/d",
+            "-o",
+            "tapas.yml",
+            "--force",
+        ])?;
+        let Some(Command::Init(init)) = args.command else {
+            panic!("`init` is a subcommand");
+        };
+        assert_eq!(init.output, Some(PathBuf::from("tapas.yml")));
+        assert!(init.force);
+        Ok(())
+    }
+
+    #[test]
+    fn a_config_file_is_still_a_config_file() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "init.yml", "--plan"])?;
+        assert!(args.command.is_none());
+        assert_eq!(args.configs, ["init.yml"]);
+        Ok(())
     }
 }

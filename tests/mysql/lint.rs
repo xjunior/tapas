@@ -13,7 +13,10 @@ use super::support::{connect, recreate, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id BIGINT PRIMARY KEY, email VARCHAR(80), name VARCHAR(40));
-CREATE TABLE events (id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL);
+CREATE TABLE events (
+  id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL,
+  CONSTRAINT events_user_fk FOREIGN KEY (user_id) REFERENCES users (id)
+);
 CREATE VIEW user_emails AS SELECT id, email FROM users;
 INSERT INTO users VALUES (1, 'a@example.com', 'ana'), (2, 'b@example.com', 'bo');
 INSERT INTO events VALUES (1, 1), (2, 1), (3, 2);
@@ -68,7 +71,29 @@ async fn reads_tables_columns_and_estimates_from_the_catalogs_alone() -> Result<
     );
     let names: Vec<&str> = schema.tables.keys().map(String::as_str).collect();
     assert_eq!(names, ["events", "users"], "a view isn't a table");
-    assert_eq!(schema.tables["users"].columns, ["id", "email", "name"]);
+    let users = &schema.tables["users"];
+    let columns: Vec<(&str, &str)> = users
+        .columns
+        .iter()
+        .map(|column| (column.name.as_str(), column.data_type.as_str()))
+        .collect();
+    assert_eq!(
+        columns,
+        [("id", "bigint"), ("email", "varchar"), ("name", "varchar")]
+    );
+    assert_eq!(users.primary_key, ["id"]);
+    assert!(schema.tables["events"].primary_key == ["id"]);
+    let keys: Vec<String> = schema
+        .foreign_keys
+        .iter()
+        .map(|key| {
+            format!(
+                "{} {}.{} -> {}",
+                key.name, key.table, key.columns, key.parent
+            )
+        })
+        .collect();
+    assert_eq!(keys, ["events_user_fk events.user_id -> users.id"]);
     assert_eq!(schema.tables["events"].estimated_rows, Some(3));
     Ok(())
 }

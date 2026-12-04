@@ -2,9 +2,11 @@
 
 ```sh
 tapas [OPTIONS] <CONFIGS>...
+tapas init --source <URL> [-o <FILE>] [--force]
 ```
 
-`<CONFIGS>` are YAML files or quoted glob patterns, such as `'apps/**/tapas.yml'`.
+`<CONFIGS>` are YAML files or quoted glob patterns, such as `'apps/**/tapas.yml'`. [`tapas init`](#tapas-init) drafts
+a config from the source's schema.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -26,6 +28,37 @@ tapas [OPTIONS] <CONFIGS>...
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
 | `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |
 | `--tui` | | Shows a live progress screen. Needs a terminal. |
+
+## `tapas init`
+
+`tapas init` writes a starter config from the source's schema. It reads the catalogs only, never a row, so it is safe
+on a large database. The draft is yours to edit: each choice has a short comment saying why, such as
+`# orders, ~2.4M rows, too many to keep whole: the rows within --since, by created_at.`
+
+```sh
+tapas init --source mysql://user:password@host:3306/shop -o tapas.yml
+tapas tapas.yml --validate --strict --source mysql://user:password@host:3306/shop
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--source <URL>` | The database to read, as for a run. Reads `TAPAS_SOURCE_URL` too. Required. |
+| `-o`, `--output <FILE>` | Where to write the config. Without it the config goes to stdout, and nothing else is printed. |
+| `--force` | Overwrite `<FILE>` when it exists. Without it, `tapas init` stops before it connects, with `<FILE> already exists; pass --force to overwrite it`. |
+
+The draft passes `--validate --strict --source` with no warning, so you start from a config the checks accept. It
+follows these rules of thumb. [Drafting a config](configuration.md#drafting-a-config-with-tapas-init) explains each one and its
+limits.
+
+- A table of at most 10,000 estimated rows gets `limit: all`.
+- A larger table gets `limit: { since: <column> }`, by `created_at`, then `updated_at`, then another timestamp or date
+  column. Without one, it gets `order_by: <primary key> DESC` and `limit: 100`.
+- A table nothing points at takes the rows of a sampled parent with `of`. Every other foreign key becomes a `deps`.
+- Tables come parents first, and a foreign-key cycle is broken by name, with a comment.
+- A column that looks sensitive gets an active `sanitize` rule. Review every one.
+
+A source with no tables is an error. Views and, on Postgres, partitions aren't tables, so the draft leaves them out and
+says so.
 
 ## `--source`
 
