@@ -8,7 +8,7 @@ tapas [OPTIONS] <CONFIGS>...
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--source <URL>` | | The database to read. Required unless you pass `--plan`. |
+| `--source <URL>` | | The database to read. Required unless you pass `--plan` or `--validate`, which also use it to check the schema. |
 | `-o`, `--output <FILE>` | | The SQL file to write. tapas gzips it if `<FILE>` ends in `.gz`. Give this or `--target`, unless you pass `--plan`. |
 | `--target <URL>` | | The database to write into. Give this or `--output`, unless you pass `--plan`. |
 | `--transaction <MODE>` | `run` | With `--target`, when to commit: `run` or `table`. |
@@ -17,7 +17,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
 | `--plan` | | Print the plan and stop, without connecting. |
 | `--explain` | | With `--plan` and a MySQL `--source`, list the queries the database would run as whole-table scans. |
-| `--validate` | | Check the configs and stop, without connecting. For CI. |
+| `--validate` | | Check the configs and stop. With `--source`, also check them against the source's schema. For CI. |
 | `--strict` | | With `--validate`, fail on any warning. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
@@ -378,7 +378,8 @@ closes. `--tui` fails when stdout isn't a terminal, and you can't combine it wit
 
 `--plan` prints every table in the order tapas would run it, with the queries its samplers send. Without `--source`, it
 doesn't connect. It writes the queries for MySQL, and it can't read the foreign keys, which the first line says. With
-`--source`, it connects only to read the foreign keys, and writes the queries for that kind of database.
+`--source`, it connects only to read the foreign keys and the schema, and writes the queries for that kind of database.
+It then prints the schema warnings of [`--validate`](#--validate) to stderr.
 
 ```
 $ tapas tapas.example.yml --since '2 weeks' --plan
@@ -442,8 +443,8 @@ into a range read.
 
 ## `--validate`
 
-`--validate` checks that every config parses and plans without errors, then exits. It never connects, and it needs no
-`--source`, `--output` or `--since`, so it suits CI.
+`--validate` checks that every config parses and plans without errors, then exits. Without `--source` it never
+connects, and it needs no `--output` or `--since`, so it suits CI.
 
 ```
 $ tapas 'apps/**/tapas.yml' --validate
@@ -467,8 +468,41 @@ Add `--strict` to fail on any tip. tapas still prints each one, then exits with 
 `Error: --strict: 2 warnings found`. `--strict` works only with `--validate`.
 
 A bad config fails with the usual error, such as `unknown field` or a `dep` on a table no sampler reads, and exit
-status `1`. Rules that need the source's foreign keys, such as a `dep` that disagrees with one, are checked only by a
-real run or by `--plan --source`.
+status `1`. Rules that need the source's foreign keys, such as a `dep` that disagrees with one, are checked by a real
+run, and by `--plan` or `--validate` with a `--source`.
+
+### Checking the schema
+
+With `--source`, `--validate` also reads the source's tables, columns and foreign keys, and warns about what the config
+misses. It reads the catalogs only (`information_schema` on MySQL, `pg_class` and `pg_attribute` on Postgres) and never
+a row, so it's safe on a large database. `--plan --source` prints the same warnings. `--source` also reads
+`TAPAS_SOURCE_URL`, so with that set, `--validate` connects.
+
+```
+$ tapas tapas.yml --validate --source "$TAPAS_SOURCE_URL"
+warning: users.email looks like an email address, but no sanitize rule covers it; add a rule, or `keep` to leave it as it is
+warning: audit_log: no sampler reaches this table, so the sample has none of its rows
+warning: tapas.yml sampler #1 (orders): deps orders.user_id -> users.id repeats foreign key orders_user_fk, which tapas follows already
+warning: tapas.yml sampler #2 (events): `limit: all` copies every row of events, which the source estimates at 5000000 rows
+valid: 4 tables, 5 samplers
+```
+
+- **A sensitive column with no rule.** A column of a table the samplers reach has a name that suggests an email, phone
+  number, secret (password, token, key), person's name, date of birth, government ID or card number, and no
+  [sanitize rule](sanitization.md#which-rule-wins) matches it. Any rule counts, `keep` too, so `email: keep` says the
+  column is fine as it is. A name that only points at or describes such data, such as `email_id`, `phone_verified`,
+  `has_password` or `token_count`, doesn't count. tapas reads names, never values, so a sensitive column with a plain
+  name goes unnoticed.
+- **A table no sampler reaches.** The source has a table that no sampler names, no `deps` or `of` leads to, and no
+  followed foreign key pulls in, so the sample has none of its rows. Views and, on Postgres, partitions aren't tables.
+  A table can't be marked as left out on purpose, so `--strict` keeps failing until a sampler reaches it.
+- **A `deps` that repeats a foreign key.** The entry says what a foreign key of the source says too, and tapas follows
+  the key anyway. With `--disable-foreign-keys` or `foreign_keys: false` the entry is the only thing that says it, so
+  tapas doesn't warn.
+- **A `limit: all` on a large table.** A sampler with `limit: all`, and no `where`, `of` or `since`, copies a table the
+  source estimates at 1,000,000 rows or more. The estimate comes from the source's statistics (`TABLE_ROWS` on MySQL,
+  `reltuples` on Postgres), so it can be stale, and Postgres has none until the table is first analyzed. A table with
+  no estimate isn't flagged.
 
 ## The output
 

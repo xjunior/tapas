@@ -39,9 +39,12 @@ struct Args {
     explain: bool,
 
     /// Check that the YAML files are valid and plan without errors, then exit. It prints a summary
-    /// and warnings, such as a `deps` on a table that keeps every row. It doesn't connect and
-    /// needs no --since, so it suits CI. Rules that need the source's foreign keys are checked
-    /// only by a real run or `--plan --source`.
+    /// and warnings, such as a `deps` on a table that keeps every row. Without --source it doesn't
+    /// connect and needs no --since, so it suits CI. With --source it also reads the source's
+    /// tables and foreign keys, never a row, and warns about a column that looks sensitive (email,
+    /// phone, token, ...) with no sanitize rule, a table no sampler reaches, a `deps` that repeats
+    /// a foreign key, and a `limit: all` on a table estimated at a million rows or more. `keep`
+    /// counts as a rule. --plan --source gives the same warnings.
     #[arg(long, conflicts_with = "plan")]
     validate: bool,
 
@@ -176,6 +179,13 @@ fn check_strict(strict: bool, validate: bool) -> Result<()> {
     Ok(())
 }
 
+/// Prints each of `tips` to stderr as a warning.
+fn print_warnings(tips: &[String]) {
+    for tip in tips {
+        eprintln!("warning: {tip}");
+    }
+}
+
 /// Returns the error that `--strict` raises for `warnings` warnings, or `None` when there are none.
 #[must_use]
 fn strict_error(warnings: usize) -> Option<String> {
@@ -196,12 +206,22 @@ async fn main() -> Result<()> {
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
-    if args.validate {
-        let plan = Plan::try_new(config, args.since)?;
-        let tips = plan.warnings();
-        for tip in &tips {
-            eprintln!("warning: {tip}");
+    let mut foreign_keys = Vec::new();
+    let mut unread = false;
+    if follows_foreign_keys(args.disable_foreign_keys, config.foreign_keys) {
+        match args.source.as_deref() {
+            Some(source) => foreign_keys = tapas::foreign_keys(source).await?,
+            // Only --plan and --validate run without a source.
+            None => unread = true,
         }
+    }
+    let plan = Plan::try_new_with_foreign_keys(config, args.since, &foreign_keys)?;
+    if args.validate {
+        let mut tips = plan.warnings();
+        if let Some(source) = args.source.as_deref() {
+            tips.extend(tapas::lint_source(&plan, source, &foreign_keys).await?);
+        }
+        print_warnings(&tips);
         if args.strict
             && let Some(error) = strict_error(tips.len())
         {
@@ -214,16 +234,6 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let mut foreign_keys = Vec::new();
-    let mut unread = false;
-    if follows_foreign_keys(args.disable_foreign_keys, config.foreign_keys) {
-        match args.source.as_deref() {
-            Some(source) => foreign_keys = tapas::foreign_keys(source).await?,
-            // Only --plan runs without a source.
-            None => unread = true,
-        }
-    }
-    let plan = Plan::try_new_with_foreign_keys(config, args.since, &foreign_keys)?;
     if args.plan {
         let dialect = match args.source.as_deref() {
             Some(url) => Dialect::from_url(url)
@@ -238,6 +248,9 @@ async fn main() -> Result<()> {
             let source = args.source.as_deref().expect("--explain needs --source");
             println!();
             print!("{}", tapas::explain(&plan, source, args.connections).await?);
+        }
+        if let Some(source) = args.source.as_deref() {
+            print_warnings(&tapas::lint_source(&plan, source, &foreign_keys).await?);
         }
         return Ok(());
     }
@@ -417,6 +430,20 @@ mod tests {
             let refused = Args::try_parse_from(["tapas", "tapas.yml", "--validate", other]);
             assert!(refused.is_err(), "--validate conflicts with {other}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_takes_a_source_to_check_its_schema() -> Result<()> {
+        let args = Args::try_parse_from([
+            "tapas",
+            "tapas.yml",
+            "--validate",
+            "--source",
+            "mysql://db/shop",
+        ])?;
+        assert!(args.validate);
+        assert_eq!(args.source.as_deref(), Some("mysql://db/shop"));
         Ok(())
     }
 

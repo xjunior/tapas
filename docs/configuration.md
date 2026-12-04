@@ -14,7 +14,8 @@ A table with no sampler, or a sampler with no `limit` and no `of`, brings no row
 when another table's [`deps`](#of-and-deps) point at it.
 
 A config can also say how to replace sensitive values, under `sanitize:` (see [Sanitization](sanitization.md)), and
-whether to follow foreign keys, under `foreign_keys:` (see [Foreign keys](#foreign-keys)).
+whether to follow foreign keys, under `foreign_keys:` (see [Foreign keys](#foreign-keys)). `--validate --source` checks
+the config against the source's schema: see [Checking the schema](cli.md#checking-the-schema).
 
 ## Files
 
@@ -454,4 +455,5 @@ sanitize:
 - Prefer `of` and `deps` to subqueries in `where`. They keep every reference intact, and tapas can run them in
   parallel.
 - Keep `where` for conditions on the table's own columns, such as `state NOT IN ('draft')`.
-- Run `--plan` after every change.
+- Run `--plan` after every change, and `--validate --source` in CI. It warns about columns that look sensitive and no
+  `sanitize` rule covers, tables no sampler reaches, and a `limit: all` on a large table.

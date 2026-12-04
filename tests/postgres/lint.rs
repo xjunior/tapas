@@ -1,5 +1,9 @@
 //! The `--validate` lint on Postgres: what it reads from the source.
 
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::{env, fs, process};
+
 use anyhow::Result;
 use tapas::source::Source;
 use tapas::sql::Dialect;
@@ -80,5 +84,140 @@ async fn reads_tables_columns_and_estimates_from_the_catalogs_alone() -> Result<
         schema.tables["logs"].estimated_rows, None,
         "a partitioned table has none"
     );
+    Ok(())
+}
+
+const E2E_SCHEMA: &str = "
+CREATE TABLE users (id integer PRIMARY KEY, email text, name text);
+CREATE TABLE orders (
+  id integer PRIMARY KEY, user_id integer NOT NULL,
+  CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id)
+);
+CREATE TABLE events (id integer PRIMARY KEY);
+CREATE TABLE audit_log (id integer PRIMARY KEY, note text);
+INSERT INTO users VALUES (1, 'a@example.com', 'ana');
+INSERT INTO orders VALUES (1, 1);
+INSERT INTO events SELECT generate_series(1, 1500000);
+ANALYZE;
+";
+
+const CONFIG: &str = "
+samplers:
+  - table: orders
+    limit: all
+    deps:
+      user_id: users.id
+  - table: events
+    limit: all
+";
+
+const EMAIL: &str = "warning: users.email looks like an email address, but no sanitize rule \
+                     covers it; add a rule, or `keep` to leave it as it is";
+const UNREACHED: &str = "warning: audit_log: no sampler reaches this table, so the sample has \
+                         none of its rows";
+
+/// Where the config of a run is written, which its warnings name.
+fn config_path() -> PathBuf {
+    env::temp_dir().join(format!("tapas-lint-pg-{}.yml", process::id()))
+}
+
+fn repeated() -> String {
+    format!(
+        "warning: {} sampler #1 (orders): deps orders.user_id -> users.id repeats foreign key \
+         orders_user_fk, which tapas follows already",
+        config_path().display()
+    )
+}
+
+fn large_copy() -> String {
+    format!(
+        "{} sampler #2 (events): `limit: all` copies every row of events",
+        config_path().display()
+    )
+}
+
+/// Runs the tapas binary on `config` with `args`, with no source URL but the ones in `args`.
+fn tapas(config: &str, args: &[&str]) -> Result<Output> {
+    let path = config_path();
+    fs::write(&path, config)?;
+    // nextest sets the variable to wherever it unpacked the binary.
+    let binary =
+        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
+    let output = Command::new(binary)
+        .arg(&path)
+        .args(args)
+        .env_remove("TAPAS_SOURCE_URL")
+        .output();
+    fs::remove_file(&path)?;
+    Ok(output?)
+}
+
+fn warnings(output: &Output) -> Vec<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test]
+async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result<()> {
+    let Some(base) = url() else { return Ok(()) };
+    let database = "tapas_lint_e2e";
+    let admin = connect(&format!("{base}/postgres")).await?;
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+        .await?;
+    admin
+        .batch_execute(&format!("CREATE DATABASE {database}"))
+        .await?;
+    connect(&format!("{base}/{database}"))
+        .await?
+        .batch_execute(E2E_SCHEMA)
+        .await?;
+    let source = format!("{base}/{database}");
+
+    let output = tapas(CONFIG, &["--validate", "--source", &source])?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let tips = warnings(&output);
+    assert!(output.status.success(), "warnings don't fail it: {stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("valid: "));
+    assert_eq!(tips.len(), 4, "{stderr}");
+    assert_eq!(&tips[..3], [EMAIL, UNREACHED, repeated().as_str()]);
+    assert!(tips[3].contains(&large_copy()), "{}", tips[3]);
+
+    let strict = tapas(CONFIG, &["--validate", "--strict", "--source", &source])?;
+    assert!(!strict.status.success(), "--strict fails on them");
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("Error: --strict: 4 warnings found"));
+
+    // `--plan` runs the same lint, and still prints the plan.
+    let plan = tapas(CONFIG, &["--plan", "--source", &source])?;
+    assert!(plan.status.success());
+    assert_eq!(warnings(&plan), tips);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("orders"));
+
+    // Without `--source`, it connects to nothing and finds nothing in a schema.
+    let offline = tapas(CONFIG, &["--validate"])?;
+    assert!(offline.status.success());
+    assert!(warnings(&offline).is_empty());
+
+    // Without foreign keys, the `deps` is the only thing that says it.
+    let unfollowed = tapas(
+        CONFIG,
+        &["--validate", "--disable-foreign-keys", "--source", &source],
+    )?;
+    assert!(warnings(&unfollowed).iter().all(|tip| *tip != repeated()));
+
+    // A rule that covers the column, and a `keep` that says it's fine, both quiet it.
+    for rule in ["email: { fake: email }", "email: keep"] {
+        let config = format!("{CONFIG}sanitize:\n  tables:\n    users:\n      {rule}\n");
+        let covered = tapas(&config, &["--validate", "--source", &source])?;
+        assert!(warnings(&covered).iter().all(|tip| tip != EMAIL), "{rule}");
+    }
+
+    admin
+        .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
+        .await?;
     Ok(())
 }
