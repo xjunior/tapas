@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::{Result, bail};
-use clap::{Parser, ValueEnum};
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
@@ -40,7 +41,8 @@ struct Args {
 
     /// Check that the YAML files are valid and plan without errors, then exit. It prints a summary
     /// and warnings, such as a `deps` on a table that keeps every row. Without --source it doesn't
-    /// connect and needs no --since, so it suits CI. With --source it also reads the source's
+    /// connect and needs no --since, so it suits CI. With --source on the command line, not
+    /// TAPAS_SOURCE_URL, it also reads the source's
     /// tables and foreign keys, never a row, and warns about a column that looks sensitive (email,
     /// phone, token, ...) with no sanitize rule, a table no sampler reaches (`limit: empty` leaves one out), a `deps` that repeats
     /// a foreign key, and a `limit: all` on a table estimated at a million rows or more. `keep`
@@ -198,7 +200,13 @@ fn strict_error(warnings: usize) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
+    let matches = Args::command().get_matches();
+    let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    // A CI job often has the variable set for other steps, and validating stays offline unless
+    // `--source` is given on the command line.
+    if args.validate && matches.value_source("source") == Some(ValueSource::EnvVariable) {
+        args.source = None;
+    }
     // Before anything is read or connected to, so a refused run costs nothing.
     check_terminal(args.tui, io::stdout().is_terminal())?;
     check_strict(args.strict, args.validate)?;
