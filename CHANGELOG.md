@@ -2,6 +2,22 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0](https://github.com/xjunior/tapas/compare/v1.7.0...v2.0.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* commit a target per table by default ([#57](https://github.com/xjunior/tapas/issues/57))
+* turn the mode flags into plan and validate subcommands ([#56](https://github.com/xjunior/tapas/issues/56))
+
+### Features
+
+* add tapas init to draft a config from the source's schema ([#54](https://github.com/xjunior/tapas/issues/54)) ([5ada31c](https://github.com/xjunior/tapas/commit/5ada31c5b6e10462517a1fc51ae5dcd9e2d9dd67))
+* commit a target per table by default ([#57](https://github.com/xjunior/tapas/issues/57)) ([761cb7a](https://github.com/xjunior/tapas/commit/761cb7a78dd8b140dc1995aee7925b36c03030c5))
+* forecast the sample's size with --plan --source ([#55](https://github.com/xjunior/tapas/issues/55)) ([59f26ce](https://github.com/xjunior/tapas/commit/59f26ce97bd89d443e7df297bc4bb6068cc24f6b))
+* lint the source's schema in --validate and --plan ([#51](https://github.com/xjunior/tapas/issues/51)) ([36e130d](https://github.com/xjunior/tapas/commit/36e130d694b1fb689a843fbaa916370b97a6f91f))
+* turn the mode flags into plan and validate subcommands ([#56](https://github.com/xjunior/tapas/issues/56)) ([978b767](https://github.com/xjunior/tapas/commit/978b767f8bf22982293e300cd8206b0bda404982))
+
 ## [1.7.0](https://github.com/xjunior/tapas/compare/v1.6.0...v1.7.0) (2026-12-04)
 
 
