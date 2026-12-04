@@ -232,9 +232,9 @@ async fn run_on(
             && plan.sanitize.uses_fakes()
         {
             bail!(
-                "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, \
-                 and a re-run with another seed would fake the same person differently. Pass \
-                 --sanitize-seed, or --transaction run to commit once"
+                "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
+                 `fake` values, and a re-run with another seed would fake the same person \
+                 differently. Pass --sanitize-seed, or --transaction run to commit once"
             );
         }
     }
@@ -817,9 +817,9 @@ mod tests {
             .expect_err("fakes without a seed differ from run to run");
         assert_eq!(
             error.to_string(),
-            "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and \
-             a re-run with another seed would fake the same person differently. Pass \
-             --sanitize-seed, or --transaction run to commit once"
+            "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
+             `fake` values, and a re-run with another seed would fake the same person \
+             differently. Pass --sanitize-seed, or --transaction run to commit once"
         );
 
         // With a seed, or with rules that don't use one, the run goes on to connect.

@@ -1,46 +1,79 @@
-# A small shop: countries, users, their phones, and orders with their line items.
+# Every key a config can have, on the shop of docs/tuning.md. docs/configuration.md explains each one, and
+# docs/sanitization.md the rules under `sanitize:`.
 #
+#   tapas validate tapas.example.yml --strict
 #   tapas plan tapas.example.yml --since '2 weeks'
-#   tapas run tapas.example.yml --since '2 weeks' -o sample.sql
+#   tapas tapas.example.yml --since '2 weeks' -o sample.sql
+
+# Follow the source's foreign keys, as well as the `deps` below. This is the default; `false` follows only what the
+# config declares.
+foreign_keys: true
 
 samplers:
-  # Every country.
+  # Small tables, kept whole. Every reference into them lands without a `deps`.
   - table: countries
     limit: all
+  - table: products
+    limit: all
+  - table: schema_migrations
+    limit: all
 
-  # The 100 newest users, and every admin. Each brings along the country it points at.
+  # The users who signed up within --since...
   - table: users
-    order_by: id DESC
-    limit: 100
-    deps:
-      country_id: countries.id
+    limit: { since: created_at }
+  # ...and every admin. The name lets an `of` follow just these rows.
   - table: users
+    name: admins
     where: admin = 1
     limit: all
 
-  # Orders placed within --since, whoever placed them. Their users come along.
+  # The orders placed or changed within --since. Their users come along through the foreign key, and the address
+  # each one ships to through `deps`, since the schema has no foreign key for it. A key over several columns is a
+  # list item: `- { tenant_id: users.tenant_id, user_id: users.id }`.
   - table: orders
-    limit: { since: created_at }
+    limit: { since: [created_at, updated_at] }
     deps:
-      user_id: users.id
+      shipping_address_id: addresses.id
+  # Every order of the admins, however old.
+  - table: orders
+    of: { user_id: admins.id }
 
-  # The phones of every user in the sample.
-  - table: phones
-    of:
-      user_id: users.id
-
-  # The line items of every order in the sample.
+  # The rows that belong to what's already in the sample, and no others.
+  - table: addresses
+    of: { user_id: users.id }
   - table: line_items
-    of:
-      order_id: orders.id
+    of: { order_id: orders.id }
+  - table: payments
+    of: { order_id: orders.id }
 
-# Personal data is replaced on the way out: see docs/sanitization.md. The same email gets the
-# same fake in every table.
+  # At most the 1000 newest events of the sampled users within --since: `order_by` says which. Events carry JSON,
+  # so they go 50 rows to an INSERT instead of --batch-rows.
+  - table: events
+    of: { user_id: users.id }
+    order_by: id DESC
+    limit: { rows: 1000, since: created_at }
+    batch_rows: 50
+
+  # A table you leave out on purpose. The shop has none, so this one is commented out.
+  # - table: audit_logs
+  #   limit: empty
+
+# Replace personal data on the way out.
 sanitize:
+  # Rules for every table. The first glob that matches a column wins, so the `keep` exceptions go first.
   columns:
+    "*_id": keep
     "*email*": { fake: email }
+  # Rules for one table, which win over `columns`.
   tables:
     users:
-      name: { fake: name }
-    phones:
-      number: { fake: phone }
+      first_name: { fake: first_name }
+      last_name: { fake: last_name }
+      phone: { fake: phone }
+      date_of_birth: null
+      password_digest: { value: Redacted }
+    addresses:
+      street: { template: "{id} Main St" }
+      zip: { fake: zip }
+    payments:
+      card_number: { fake: credit_card }

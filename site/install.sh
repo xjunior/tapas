@@ -2,7 +2,7 @@
 # Installs tapas from a GitHub release, on Linux or macOS.
 #
 #   bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)"           # latest
-#   bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)" _ 1.3.0   # a version
+#   bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)" _ X.Y.Z   # a version
 #
 # Environment:
 #   TAPAS_INSTALL_DIR  where to put the binary. Defaults to /usr/local/bin when it is writable,
@@ -16,7 +16,7 @@ fail() {
   exit 1
 }
 
-# Prints the release tag to install, such as v1.3.0. The argument may be "1.3.0" or "v1.3.0".
+# Prints the release tag to install, such as vX.Y.Z. The argument may be "X.Y.Z" or "vX.Y.Z".
 resolve_tag() {
   local version="${1:-}"
   if [ -n "$version" ]; then
@@ -70,6 +70,8 @@ verify() {
 main() {
   [ "$#" -le 1 ] || fail "usage: install.sh [version]"
   command -v curl >/dev/null || fail "curl is required"
+  command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
+    fail "sha256sum or shasum is required to check the download"
 
   local tag target name base dest
   tag="$(resolve_tag "${1:-}")"

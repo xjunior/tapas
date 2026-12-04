@@ -1,233 +1,322 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tapas, small plates of your production data</title>
-<meta name="description" content="tapas samples a MySQL or Postgres database into a SQL file or another database, keeping every reference intact.">
+<title>tapas: small plates of your production data</title>
+<meta name="description" content="tapas samples a MySQL or Postgres database into a SQL file or another database, keeps every reference intact, and replaces personal data with fakes.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbf8f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1815" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://tapas.softlol.com/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="tapas">
+<meta property="og:title" content="tapas: small plates of your production data">
+<meta property="og:description" content="Sample a MySQL or Postgres database into a SQL file or another database, with every reference intact and no personal data.">
+<meta property="og:url" content="https://tapas.softlol.com/">
+<meta name="twitter:card" content="summary">
 <style>
   :root {
-    --bg: #fbf8f3; --fg: #231f1b; --muted: #6b625a; --card: #ffffff; --line: #e8e0d4;
-    --accent: #c2410c; --accent-fg: #ffffff; --code-bg: #2a2420; --code-fg: #f5ede3;
+    --bg: #fbf8f3; --fg: #231f1b; --muted: #6b625a; --card: #ffffff; --line: #e8e0d4; --control: #8a7d71;
+    --accent: #c2410c; --code-bg: #2a2420; --code-fg: #f5ede3; --code-accent: #fdba74;
   }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg: #1c1815; --fg: #f3ece3; --muted: #a99d90; --card: #26211d; --line: #3a322b;
-      --accent: #fb923c; --accent-fg: #1c1815; --code-bg: #120f0d; --code-fg: #f5ede3;
+    :root {
+      --bg: #1c1815; --fg: #f3ece3; --muted: #a99d90; --card: #26211d; --line: #3a322b; --control: #857869;
+      --accent: #fb923c; --code-bg: #120f0d; --code-fg: #f5ede3; --code-accent: #fdba74;
     }
   }
-  :root[data-theme="dark"] {
-    --bg: #1c1815; --fg: #f3ece3; --muted: #a99d90; --card: #26211d; --line: #3a322b;
-    --accent: #fb923c; --accent-fg: #1c1815; --code-bg: #120f0d; --code-fg: #f5ede3;
-  }
+  [hidden] { display: none !important; }
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
   body {
     margin: 0; background: var(--bg); color: var(--fg);
     font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
-  a { color: var(--accent); }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .install :focus-visible, pre:focus-visible { outline-color: var(--code-accent); }
+  .skip { position: absolute; left: 8px; top: -48px; z-index: 1; background: var(--card); padding: 8px 12px; }
+  .skip:focus { top: 8px; }
+  .visually-hidden {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
   .wrap { max-width: 960px; margin: 0 auto; padding: 0 16px; }
-  nav { display: flex; justify-content: space-between; align-items: center; padding: 20px 0; }
+  nav { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 20px; padding: 20px 0; }
   nav .brand { font-weight: 700; font-size: 1.2rem; color: var(--fg); text-decoration: none; }
-  nav .links { display: flex; gap: 20px; font-size: .95rem; }
-  nav .links a { color: var(--muted); text-decoration: none; }
-  nav .links a:hover { color: var(--accent); }
-  header.hero { padding: 56px 0 40px; }
-  h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+  nav ul { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; list-style: none; font-size: .95rem; }
+  nav ul a { color: var(--muted); text-decoration: none; }
+  nav ul a:hover { color: var(--accent); text-decoration: underline; }
+  .hero { padding: 40px 0 32px; }
+  h1 { font-size: clamp(2.1rem, 6vw, 3.6rem); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
   h1 span { color: var(--accent); }
   .lede { font-size: 1.2rem; color: var(--muted); max-width: 40em; margin: 0 0 28px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+  .tabs button {
+    background: transparent; color: var(--muted); border: 1px solid var(--control); border-radius: 6px;
+    padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .tabs button:hover { color: var(--fg); border-color: var(--fg); }
+  .tabs button[aria-selected="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
+  .panel { max-width: 36em; margin: 0 0 18px; }
+  .panel h2 { font-size: 1rem; margin: 0 0 8px; letter-spacing: 0; }
   .install {
-    display: flex; align-items: center; gap: 12px; max-width: 34em;
-    background: var(--code-bg); color: var(--code-fg); border-radius: 10px; padding: 12px 14px;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--code-bg); color: var(--code-fg); border-radius: 10px; padding: 10px 12px 10px 14px;
     font: 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-  .install code { flex: 1; overflow-x: auto; white-space: nowrap; }
+  .install code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 4px 0; }
   button.copy {
-    background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 6px;
-    padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
+    flex: none; background: var(--code-accent); color: #1c1815; border: 0; border-radius: 6px;
+    padding: 6px 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
   }
-  .tabs { display: flex; gap: 6px; margin: 0 0 8px; }
-  .tabs button {
-    background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px;
-    padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer;
-  }
-  .tabs button[aria-selected="true"] { background: var(--code-bg); color: var(--code-fg); border-color: var(--code-bg); }
-  .hint { color: var(--muted); font-size: .9rem; margin-top: 10px; }
-  section { padding: 40px 0; }
+  .hint { color: var(--muted); font-size: .92rem; margin: 10px 0 0; }
+  section { padding: 36px 0; }
   h2 { font-size: 1.7rem; margin: 0 0 12px; letter-spacing: -0.01em; }
+  h3 { font-size: 1.05rem; margin: 0 0 6px; }
   p { margin: 0 0 14px; }
-  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-top: 24px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin: 24px 0 0; padding: 0; list-style: none; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
-  .card h3 { margin: 0 0 6px; font-size: 1.05rem; }
   .card p { margin: 0; color: var(--muted); font-size: .97rem; }
   pre {
     background: var(--code-bg); color: var(--code-fg); border-radius: 10px; padding: 16px;
     overflow-x: auto; font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 14px 0;
   }
-  code.inline { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: .9em; }
-  .cols { display: grid; gap: 24px; grid-template-columns: 1fr; }
-  @media (min-width: 800px) { .cols { grid-template-columns: 1fr 1fr; } }
-  .docs { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 18px; }
+  pre .c { color: #c9b9a8; }
+  code.inline { background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: .9em; white-space: nowrap; }
+  .flow { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin: 20px 0 16px; padding: 0; list-style: none; }
+  @media (min-width: 800px) { .flow { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .step b { display: block; color: var(--accent); font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; }
+  .step h3 { margin: 4px 0 6px; }
+  .step p { margin: 0; color: var(--muted); font-size: .95rem; }
+  .docs { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin: 18px 0 0; padding: 0; list-style: none; }
   .docs a {
-    display: block; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    padding: 14px 16px; text-decoration: none; color: var(--fg);
+    display: block; height: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; text-decoration: none; color: var(--fg); font-weight: 600;
   }
   .docs a:hover { border-color: var(--accent); }
-  .docs small { display: block; color: var(--muted); font-size: .88rem; }
-  .flow { display: grid; gap: 12px; grid-template-columns: 1fr; margin-top: 20px; }
-  @media (min-width: 800px) { .flow { grid-template-columns: repeat(4, 1fr); } }
-  .step { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; position: relative; }
-  .step b { display: block; color: var(--accent); font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; }
-  .step h3 { margin: 4px 0 6px; font-size: 1.05rem; }
-  .step p { margin: 0; color: var(--muted); font-size: .95rem; }
+  .docs small { display: block; color: var(--muted); font-size: .88rem; font-weight: 400; }
   footer { border-top: 1px solid var(--line); margin-top: 24px; padding: 28px 0 48px; color: var(--muted); font-size: .92rem; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <nav>
-    <a class="brand" href="#">tapas</a>
-    <div class="links">
-      <a href="#quick-start">Quick start</a>
-      <a href="#how">How it works</a>
-      <a href="#docs">Docs</a>
-      <a href="https://github.com/xjunior/tapas">GitHub</a>
-    </div>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap">
+  <nav aria-label="Main">
+    <a class="brand" href="./">tapas</a>
+    <ul>
+      <li><a href="#quick-start">Quick start</a></li>
+      <li><a href="#how">How it works</a></li>
+      <li><a href="#docs">Docs</a></li>
+      <li><a href="https://github.com/xjunior/tapas">GitHub</a></li>
+    </ul>
   </nav>
+</header>
 
-  <header class="hero">
-    <h1>Small plates of your <span>production data</span>.</h1>
-    <p class="lede">tapas takes a sample of a MySQL or Postgres database and writes it to a SQL file or straight into another database. Every reference stays intact, so nothing points at a row that isn't there.</p>
-    <div class="tabs" role="tablist" aria-label="Install method">
-      <button type="button" role="tab" id="tab-brew" data-cmd="brew install xjunior/tap/tapas" aria-selected="true">Homebrew</button>
-      <button type="button" role="tab" id="tab-script" data-cmd="bash -c &quot;$(curl -fsSL https://tapas.softlol.com/install.sh)&quot;" aria-selected="false">Script</button>
-    </div>
-    <div class="install">
-      <code id="cmd">brew install xjunior/tap/tapas</code>
-      <button class="copy" id="copy" type="button">Copy</button>
-    </div>
-    <p class="hint" id="hint-brew">Or grab a binary for Linux or macOS from the <a href="https://github.com/xjunior/tapas/releases">releases</a>.</p>
-    <p class="hint" id="hint-script" hidden>Works on Linux and macOS. To pick a version, add it after the command: <code class="inline">_ 1.3.0</code>. <a href="https://tapas.softlol.com/install.sh">Read the script</a> first if you like.</p>
-  </header>
+<main id="main" class="wrap">
+  <section class="hero" aria-labelledby="title">
+    <h1 id="title">Small plates of your <span>production data</span>.</h1>
+    <p class="lede">tapas takes a sample of a MySQL or Postgres database and writes it to a SQL file, or straight into another database of the same kind. Every reference stays intact, so nothing points at a row that isn't there.</p>
 
-  <section>
-    <h2>Why bother?</h2>
+    <div class="tabs" role="tablist" aria-label="Install with" hidden>
+      <button type="button" role="tab" id="tab-brew" aria-controls="panel-brew" aria-selected="true">Homebrew</button>
+      <button type="button" role="tab" id="tab-script" aria-controls="panel-script" aria-selected="false" tabindex="-1">Script</button>
+      <button type="button" role="tab" id="tab-docker" aria-controls="panel-docker" aria-selected="false" tabindex="-1">Docker</button>
+      <button type="button" role="tab" id="tab-cargo" aria-controls="panel-cargo" aria-selected="false" tabindex="-1">Cargo</button>
+    </div>
+    <div class="panel" id="panel-brew">
+      <h2>Install with Homebrew</h2>
+      <div class="install">
+        <code id="cmd-brew">brew install xjunior/tap/tapas</code>
+        <button class="copy" type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew command" hidden>Copy</button>
+      </div>
+      <p class="hint">On macOS or Linux.</p>
+    </div>
+    <div class="panel" id="panel-script">
+      <h2>Install with the script</h2>
+      <div class="install">
+        <code id="cmd-script">bash -c "$(curl -fsSL https://tapas.softlol.com/install.sh)"</code>
+        <button class="copy" type="button" data-copy="cmd-script" aria-label="Copy the install script command" hidden>Copy</button>
+      </div>
+      <p class="hint">On macOS or Linux, x86_64 or arm64. It picks the build for your system, checks its checksum and installs it into <code class="inline">/usr/local/bin</code>, or <code class="inline">~/.local/bin</code> when that isn't writable. For a version such as X.Y.Z, add <code class="inline">_ X.Y.Z</code> at the end. <a href="install.sh">Read the script</a> first if you like.</p>
+    </div>
+    <div class="panel" id="panel-docker">
+      <h2>Run with Docker</h2>
+      <div class="install">
+        <code id="cmd-docker">docker run --rm -v "$PWD:/work" chjunior/tapas --help</code>
+        <button class="copy" type="button" data-copy="cmd-docker" aria-label="Copy the Docker command" hidden>Copy</button>
+      </div>
+      <p class="hint">A small Alpine image that works with both MySQL and Postgres. Mount your config and output folder at <code class="inline">/work</code>.</p>
+    </div>
+    <div class="panel" id="panel-cargo">
+      <h2>Build with Cargo</h2>
+      <div class="install">
+        <code id="cmd-cargo">cargo install --git https://github.com/xjunior/tapas</code>
+        <button class="copy" type="button" data-copy="cmd-cargo" aria-label="Copy the Cargo command" hidden>Copy</button>
+      </div>
+      <p class="hint">Builds tapas from source, with Rust 1.89 or newer.</p>
+    </div>
+    <p class="hint">Or download a build for Linux or macOS from the <a href="https://github.com/xjunior/tapas/releases">releases</a>.</p>
+    <p class="visually-hidden" role="status" id="copy-status"></p>
+  </section>
+
+  <section aria-labelledby="why">
+    <h2 id="why">Why bother?</h2>
     <p>Everyone wants a database that feels like production without being production. A full dump is too big. <code class="inline">LIMIT 1000</code> leaves orders pointing at users who didn't make the cut. And the script someone wrote two years ago died at the third migration.</p>
-    <p>With tapas you describe what to take. It works out the rest, which means the order, the parallelism and the rows other rows need.</p>
-
-    <div class="grid">
-      <div class="card"><h3>Samplers say what to take</h3><p>Plain SQL, a time window, a row limit, or "whatever belongs to the rows I already have".</p></div>
-      <div class="card"><h3>References hold</h3><p><code class="inline">deps</code> pulls in what your rows point at. tapas also reads the source's foreign keys, so you only write the links the schema doesn't state.</p></div>
-      <div class="card"><h3>One config, many sizes</h3><p><code class="inline">--since '2 weeks'</code> for a laptop, <code class="inline">--since '3 months'</code> for a review environment.</p></div>
-      <div class="card"><h3>No personal data</h3><p>Emails, names and SSNs become fakes that look real. The same email gets the same fake everywhere, so joins still join.</p></div>
-      <div class="card"><h3>Fast</h3><p>Independent tables and chunks run at once over read-only connections, and rows stream through instead of loading into memory.</p></div>
-      <div class="card"><h3>Check the queries first</h3><p><code class="inline">tapas plan</code> prints every query without touching the database.</p></div>
-    </div>
+    <p>With tapas you describe what to take, in a bit of YAML. It works out the rest: the order, the parallelism, and the rows other rows need.</p>
+    <ul class="grid">
+      <li class="card"><h3>A draft to start from</h3><p><code class="inline">tapas init</code> reads your schema, never a row, and writes a config with a comment on every choice.</p></li>
+      <li class="card"><h3>Samplers say what to take</h3><p>Plain SQL, a time window, a row limit, or "whatever belongs to the rows I already have". One config fits many sizes: <code class="inline">--since '2 weeks'</code> for a laptop, <code class="inline">--since '3 months'</code> for a review environment.</p></li>
+      <li class="card"><h3>References hold</h3><p>tapas reads the source's foreign keys and brings every row your rows point at, so you only write the links the schema doesn't state.</p></li>
+      <li class="card"><h3>No personal data</h3><p>Emails, names and SSNs become fakes that look real. The same email gets the same fake everywhere, so joins still join.</p></li>
+      <li class="card"><h3>Check before you run</h3><p><code class="inline">tapas validate</code> flags columns that look personal but have no sanitize rule. <code class="inline">tapas plan</code> prints every query and forecasts the size, without reading a row.</p></li>
+      <li class="card"><h3>Fast</h3><p>Independent tables, samplers and chunks run at once over read-only connections, and rows stream through instead of loading into memory.</p></li>
+    </ul>
   </section>
 
-  <section id="quick-start">
-    <h2>Quick start</h2>
-    <p>Say what you want, then check the plan, run it and load it.</p>
-    <div class="cols">
-      <div>
-<pre>samplers:
+  <section id="quick-start" aria-labelledby="quick-start-title">
+    <h2 id="quick-start-title">Quick start</h2>
+    <p>Point tapas at the source once. The variable keeps the password off the command line. Then draft a config, check it, look at the plan, and run it:</p>
+<pre tabindex="0"><code>export TAPAS_SOURCE_URL='mysql://user:password@host:3306/shop'
+
+tapas init -o tapas.yml                                 <span class="c"># draft a config from the source's schema</span>
+tapas validate tapas.yml --strict                       <span class="c"># check it against the source</span>
+tapas plan tapas.yml --since '2 weeks'                  <span class="c"># see what a run would read, and how much</span>
+tapas tapas.yml --since '2 weeks' -o sample.sql --tui   <span class="c"># run it, and watch</span></code></pre>
+    <p>Read the draft before you validate it: every choice has a comment, and the sanitize rules are guesses from column names. A config looks like this:</p>
+<pre tabindex="0"><code>samplers:
   - table: countries
-    limit: all
-
-  - table: orders
-    limit: { since: created_at }
-    deps:
-      user_id: users.id
-
+    limit: all                    <span class="c"># every country</span>
   - table: users
-    where: admin = 1
-    limit: all
-    deps:
-      country_id: countries.id
-
+    limit: { since: created_at }  <span class="c"># the users who signed up within --since</span>
+  - table: orders
+    limit: { since: created_at }  <span class="c"># the orders placed within --since, and the users who placed them</span>
   - table: line_items
-    of:
-      order_id: orders.id</pre>
-      </div>
-      <div>
-<pre># look at the queries first
-tapas plan tapas.yml --since '2 weeks'
-
-# write a SQL file
-tapas tapas.yml --since '2 weeks' \
-  --source mysql://user:pass@host/shop \
-  -o sample.sql
-
-# or pour it into another database
-tapas tapas.yml --since '2 weeks' \
-  --source mysql://user:pass@host/shop \
-  --target mysql://root@localhost/shop_dev</pre>
-        <p>Postgres works the same way with <code class="inline">postgres://</code> URLs. tapas writes <code class="inline">INSERT</code>s only, so the target needs its schema already.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="how">
-    <h2>How it works</h2>
-    <p>Start from the rows you asked for, then follow every reference until nothing is left dangling. <code class="inline">LIMIT 1000</code> cuts each table alone. tapas cuts along the links.</p>
-    <div class="flow">
-      <div class="step"><b>1 · Plan</b><h3>Draw the graph</h3><p>Your <code class="inline">deps</code>, <code class="inline">of</code> and the source's foreign keys become edges. <code class="inline">tapas plan</code> prints the queries and stops.</p></div>
-      <div class="step"><b>2 · Extract</b><h3>Follow the links</h3><p>Each table runs once the ones it follows are done. Independent tables run in parallel, over read-only connections.</p></div>
-      <div class="step"><b>3 · Remember</b><h3>Keep only keys</h3><p>Children get the ids they need, not whole rows. tapas drops duplicate rows.</p></div>
-      <div class="step"><b>4 · Write</b><h3>Stream out</h3><p>INSERTs stream to a file or a target. A slow disk slows the reads and leaves your memory alone.</p></div>
-    </div>
-    <p class="hint"><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">Read the full story</a>.</p>
-  </section>
-
-  <section>
-    <h2>Keep the data, lose the people</h2>
-    <p>Rules match column names and say what the values become. Everything else is copied as is, so check new columns against your rules.</p>
-<pre>sanitize:
-  columns:
-    "*email*": { fake: email }
-    "*notes*": { value: Redacted }
+    of: { order_id: orders.id }   <span class="c"># the items of those orders</span>
+sanitize:
   tables:
     users:
-      ssn: { fake: ssn }
-      login: { template: "user_{id}" }</pre>
+      email: { fake: email }      <span class="c"># a fake address instead of the real one</span></code></pre>
+    <p>Load the sample into a database that has your schema, since tapas writes only <code class="inline">INSERT</code>s:</p>
+<pre tabindex="0"><code>mysql shop_dev &lt; sample.sql</code></pre>
+    <p>Or write straight into it with <code class="inline">--target</code>. A target run needs a <a href="https://github.com/xjunior/tapas/blob/main/docs/cli.md#--sanitize-seed">seed</a> for its fakes, so that a re-run fakes the same values. Postgres works the same way, with <code class="inline">postgres://</code> URLs and <code class="inline">psql shop_dev -f sample.sql</code>.</p>
+    <p>The <a href="https://github.com/xjunior/tapas/blob/main/docs/tuning.md">tuning guide</a> takes these steps on a real database, from the draft to a small, safe sample.</p>
   </section>
 
-  <section id="docs">
-    <h2>Documentation</h2>
-    <div class="docs">
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/configuration.md">Configuration<small>Samplers, of, deps, time windows, cycles</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/sanitization.md">Sanitization<small>Fakes, fixed values and templates</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/cli.md">Command line<small>Every flag and connection URL</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>How a sample stays consistent</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/limitations.md">Limitations<small>What tapas doesn't do yet</small></a>
-      <a href="https://github.com/xjunior/tapas/blob/main/docs/development.md">Development<small>Building, testing, releasing</small></a>
-    </div>
+  <section id="how" aria-labelledby="how-title">
+    <h2 id="how-title">How it works</h2>
+    <p>Start from the rows you asked for, then follow every reference until nothing is left dangling. <code class="inline">LIMIT 1000</code> cuts each table on its own. tapas cuts along the links.</p>
+    <ol class="flow">
+      <li class="step"><b>1 · Plan</b><h3>Draw the graph</h3><p>The source's foreign keys, your <code class="inline">deps</code> and your <code class="inline">of</code> become arrows. <code class="inline">tapas plan</code> prints the queries and stops here.</p></li>
+      <li class="step"><b>2 · Extract</b><h3>Follow the links</h3><p>Each table runs once the tables it follows have found their rows. Independent tables run side by side, over read-only connections.</p></li>
+      <li class="step"><b>3 · Remember</b><h3>Keep only keys</h3><p>The next tables get the values they need, not whole rows. A row found twice is written once.</p></li>
+      <li class="step"><b>4 · Write</b><h3>Stream out</h3><p><code class="inline">INSERT</code>s stream to a file or a target. A slow disk slows the reads and leaves your memory alone.</p></li>
+    </ol>
+    <p><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">Read the full story</a>.</p>
   </section>
 
-  <footer>
-    MIT licensed. <a href="https://github.com/xjunior/tapas">Source on GitHub</a> · <a href="https://github.com/xjunior/tapas/blob/main/CHANGELOG.md">Changelog</a>
-  </footer>
-</div>
+  <section aria-labelledby="people">
+    <h2 id="people">Keep the data, lose the people</h2>
+    <p>Rules match column names and say what the values become. tapas copies every column that no rule matches, so <code class="inline">tapas validate</code> flags the columns whose names look personal but have no rule.</p>
+<pre tabindex="0"><code>sanitize:
+  columns:
+    "*email*": { fake: email }               <span class="c"># in every table</span>
+  tables:
+    users:
+      first_name: { fake: first_name }
+      date_of_birth: null
+      password_digest: { value: Redacted }
+    addresses:
+      street: { template: "{id} Main St" }   <span class="c"># built from the row's own columns</span></code></pre>
+    <p>Fakes look real and fit their column, and NULL and empty values stay as they are. <a href="https://github.com/xjunior/tapas/blob/main/docs/sanitization.md">Every kind of fake, and the checks</a>.</p>
+  </section>
+
+  <section id="docs" aria-labelledby="docs-title">
+    <h2 id="docs-title">Documentation</h2>
+    <ul class="docs">
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/tuning.md">Tuning guide<small>From a draft to a tuned config, on a worked example</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/configuration.md">Configuration<small>Every key of tapas.yml, with examples</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/sanitization.md">Sanitization<small>How to replace personal data</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/cli.md">Command line<small>Every subcommand and flag, the output and the exit status</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/how-it-works.md">How it works<small>How a sample stays consistent, and what to expect of a run</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/limitations.md">Limitations<small>What tapas doesn't do</small></a></li>
+      <li><a href="https://github.com/xjunior/tapas/blob/main/docs/development.md">Development<small>Building, testing, releasing, and how the code fits together</small></a></li>
+    </ul>
+  </section>
+</main>
+
+<footer class="wrap">
+  MIT licensed. <a href="https://github.com/xjunior/tapas">Source on GitHub</a> · <a href="https://github.com/xjunior/tapas/blob/main/CHANGELOG.md">Changelog</a>
+</footer>
+
 <script>
-  var button = document.getElementById("copy");
-  var cmd = document.getElementById("cmd");
-  var tabs = document.querySelectorAll(".tabs button");
-  tabs.forEach(function (tab) {
-    tab.addEventListener("click", function () {
-      tabs.forEach(function (other) { other.setAttribute("aria-selected", String(other === tab)); });
-      cmd.textContent = tab.dataset.cmd;
-      document.getElementById("hint-brew").hidden = tab.id !== "tab-brew";
-      document.getElementById("hint-script").hidden = tab.id !== "tab-script";
+  (function () {
+    // Without JavaScript every install panel shows, under its own heading. With it, tabs pick one.
+    var tablist = document.querySelector('[role="tablist"]');
+    var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+    var status = document.getElementById("copy-status");
+
+    function panelOf(tab) { return document.getElementById(tab.getAttribute("aria-controls")); }
+
+    function select(tab, moveFocus) {
+      tabs.forEach(function (other) {
+        var selected = other === tab;
+        other.setAttribute("aria-selected", String(selected));
+        other.tabIndex = selected ? 0 : -1;
+        panelOf(other).hidden = !selected;
+      });
+      if (moveFocus) { tab.focus(); }
+    }
+
+    tabs.forEach(function (tab, index) {
+      var panel = panelOf(tab);
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tab.id);
+      panel.querySelector("h2").hidden = true;
+      tab.addEventListener("click", function () { select(tab, false); });
+      tab.addEventListener("keydown", function (event) {
+        var moves = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 };
+        if (!(event.key in moves)) { return; }
+        event.preventDefault();
+        select(tabs[(moves[event.key] + tabs.length) % tabs.length], true);
+      });
     });
-  });
-  button.addEventListener("click", function () {
-    try {
-      navigator.clipboard.writeText(cmd.textContent);
-      button.textContent = "Copied";
-      setTimeout(function () { button.textContent = "Copy"; }, 1500);
-    } catch (e) {}
-  });
+    tablist.hidden = false;
+    select(tabs[0], false);
+
+    function selectText(element) {
+      var range = document.createRange();
+      range.selectNodeContents(element);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    document.querySelectorAll("button.copy").forEach(function (button) {
+      var code = document.getElementById(button.dataset.copy);
+      var timer;
+      function say(label, message) {
+        button.textContent = label;
+        status.textContent = message;
+        clearTimeout(timer);
+        timer = setTimeout(function () { button.textContent = "Copy"; }, 2000);
+      }
+      function fallBack() {
+        selectText(code);
+        say("Selected", "The command is selected. Press Control+C, or Command+C on a Mac, to copy it.");
+      }
+      button.hidden = false;
+      button.addEventListener("click", function () {
+        if (!navigator.clipboard || !window.isSecureContext) { fallBack(); return; }
+        navigator.clipboard.writeText(code.textContent).then(function () {
+          say("Copied", "Copied the command.");
+        }, fallBack);
+      });
+    });
+  })();
 </script>
 </body>
 </html>
