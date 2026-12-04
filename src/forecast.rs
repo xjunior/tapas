@@ -38,6 +38,9 @@ pub struct Forecast {
 /// Estimates the rows each table of `plan` adds to the sample from the `schema`'s statistics.
 /// `optimizer` holds the optimizer's row estimate for the samplers, by origin, whose `since`
 /// query could be explained.
+///
+/// Walks the tables parents first. A sampler that waits for a parent not walked yet, because the
+/// two are in a cycle, comes after every other sampler, and starts from the rows those took.
 #[must_use]
 pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>) -> Forecast {
     let mut forecaster = Forecaster {
@@ -47,40 +50,51 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
         samplers: vec![None; plan.samplers.len()],
         tables: BTreeMap::new(),
     };
+    let mut waiting: Vec<(&str, usize)> = Vec::new();
+    for name in &plan.order {
+        let Some(stats) = forecaster.table_rows(name) else {
+            continue;
+        };
+        for &index in &plan.tables[name].samplers {
+            let sampler = &plan.samplers[index];
+            if forecaster.waits_for_a_parent(sampler) {
+                waiting.push((name, index));
+            } else {
+                forecaster.samplers[index] = Some(forecaster.sampler_rows(sampler, stats));
+            }
+        }
+        forecaster.settle(name, stats);
+    }
+    // In walk order, each reading what the ones before it found.
+    for (name, index) in waiting {
+        let stats = forecaster.table_rows(name).expect("only known tables wait");
+        let sampler = &plan.samplers[index];
+        let rows = forecaster.sampler_rows(sampler, stats);
+        // Rows pulled in may be rows the table took on its own already.
+        forecaster.samplers[index] = Some(Estimate {
+            upper_bound: rows.upper_bound || sampler.pulled_in,
+            ..rows
+        });
+        forecaster.settle(name, stats);
+    }
+
     let mut tables: Vec<TableForecast> = Vec::new();
-    // Parents come first, so a sampler's `of` is estimated before the sampler.
     for name in &plan.order {
         let indexes = &plan.tables[name].samplers;
         let Some(&first) = indexes.first() else {
             continue;
         };
-        let origin: &str = &plan.samplers[first].origin;
-        let Some(stats) = forecaster.table_rows(name) else {
-            tables.push(TableForecast {
-                table: name.clone(),
-                origin: origin.to_string(),
-                estimate: None,
-            });
-            continue;
-        };
-        let mut total = Estimate::estimated(0);
-        let mut largest: Option<(u64, &str)> = None;
-        for &index in indexes {
-            let sampler = &plan.samplers[index];
-            let rows = forecaster.sampler_rows(sampler, stats);
-            forecaster.samplers[index] = Some(rows);
-            total.rows = total.rows.saturating_add(rows.rows);
-            total.upper_bound |= rows.upper_bound;
-            if largest.is_none_or(|(most, _)| rows.rows > most) {
-                largest = Some((rows.rows, &sampler.origin));
+        let (estimate, origin) = match forecaster.table_rows(name) {
+            Some(stats) => {
+                let (total, origin) = forecaster.total(indexes, stats);
+                (Some(total), origin)
             }
-        }
-        let total = total.capped(stats);
-        forecaster.tables.insert(name, total);
+            None => (None, plan.samplers[first].origin.as_str()),
+        };
         tables.push(TableForecast {
             table: name.clone(),
-            origin: largest.map_or(origin, |(_, origin)| origin).to_string(),
-            estimate: Some(total),
+            origin: origin.to_string(),
+            estimate,
         });
     }
     // Stable, so equal tables keep the plan's order. Unknown ones sort last.
@@ -176,7 +190,7 @@ struct Forecaster<'a> {
     tables: BTreeMap<&'a str, Estimate>,
 }
 
-impl Forecaster<'_> {
+impl<'a> Forecaster<'a> {
     /// Returns the statistics' rows of `table`, if the source has any.
     fn table_rows(&self, table: &str) -> Option<u64> {
         self.schema.tables.get(table)?.estimated_rows
@@ -194,6 +208,43 @@ impl Forecaster<'_> {
         match sampler.row_cap() {
             Some(cap) => reach.capped(cap),
             None => reach,
+        }
+    }
+
+    /// Returns whether `sampler` reads the rows of a parent that has statistics but no rows
+    /// estimated yet.
+    fn waits_for_a_parent(&self, sampler: &Sampler) -> bool {
+        sampler.of.values().any(|parent| {
+            self.table_rows(self.plan.parent_table(parent)).is_some()
+                && self.sample_of(parent).is_none()
+        })
+    }
+
+    /// Adds up the rows of the samplers `indexes` that have them, which add to no more than the
+    /// table's `stats`, and names the sampler that adds the most, the first on a tie.
+    fn total(&self, indexes: &[usize], stats: u64) -> (Estimate, &str) {
+        let mut total = Estimate::estimated(0);
+        let mut largest: Option<(u64, &str)> = None;
+        for &index in indexes {
+            let Some(rows) = self.samplers[index] else {
+                continue;
+            };
+            total.rows = total.rows.saturating_add(rows.rows);
+            total.upper_bound |= rows.upper_bound;
+            if largest.is_none_or(|(most, _)| rows.rows > most) {
+                largest = Some((rows.rows, &self.plan.samplers[index].origin));
+            }
+        }
+        let origin = largest.map_or(self.plan.samplers[indexes[0]].origin.as_str(), |(_, o)| o);
+        (total.capped(stats), origin)
+    }
+
+    /// Remembers the rows `table`'s samplers have so far, for the samplers of its children.
+    fn settle(&mut self, table: &'a str, stats: u64) {
+        let indexes = &self.plan.tables[table].samplers;
+        if indexes.iter().any(|&index| self.samplers[index].is_some()) {
+            let (total, _) = self.total(indexes, stats);
+            self.tables.insert(table, total);
         }
     }
 
@@ -459,6 +510,24 @@ mod tests {
         let forecast = estimate(&plan, &schema, &none());
 
         assert_eq!(rows_of(&forecast, "users"), Some((5, false)));
+    }
+
+    #[test]
+    fn a_cycle_starts_from_the_rows_its_tables_take_on_their_own() {
+        // The orders of the users it takes point back at users, which makes a cycle.
+        let plan = plan(
+            "samplers:\n  - table: users\n    limit: 100\n  - table: orders\n    of:\n      \
+             user_id: users.id\n    deps:\n      user_id: users.id\n",
+            None,
+        );
+        // 4 orders per user on average.
+        let schema = schema(&[("users", Some(5_000)), ("orders", Some(20_000))]);
+
+        let forecast = estimate(&plan, &schema, &none());
+
+        assert_eq!(rows_of(&forecast, "orders"), Some((400, false)));
+        // The users it takes, and the ones the orders point at: some are the same.
+        assert_eq!(rows_of(&forecast, "users"), Some((500, true)));
     }
 
     #[test]
