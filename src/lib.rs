@@ -9,6 +9,7 @@ pub mod extract;
 pub mod fake;
 pub mod forecast;
 pub mod heartbeat;
+pub mod init;
 pub mod interrupt;
 pub mod lint;
 pub mod output;
@@ -27,5 +28,7 @@ pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::{ForeignKey, Plan};
-pub use run::{explain, forecast, foreign_keys, lint_source, run, run_with_board, run_with_tui};
+pub use run::{
+    explain, forecast, foreign_keys, init_config, lint_source, run, run_with_board, run_with_tui,
+};
 pub use since::Since;

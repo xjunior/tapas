@@ -1,6 +1,9 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,6 +14,7 @@ use crate::activity::Phase;
 use crate::board::Board;
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
+use crate::init;
 use crate::interrupt::CtrlC;
 use crate::lint::schema_warnings;
 use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
@@ -377,6 +381,58 @@ pub async fn lint_source(
     let schema = source.schema().await;
     source.disconnect().await;
     Ok(schema_warnings(plan, &schema?, foreign_keys))
+}
+
+/// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
+/// config for them with [`init::draft`], and writes it to `output`, or to stdout without one.
+/// Returns how many tables the draft covers.
+///
+/// # Errors
+///
+/// Fails before it connects when `output` exists and `overwrite` is false, and fails when the
+/// source has no tables or the file can't be written.
+pub async fn init_config(
+    source_url: &str,
+    output: Option<&Path>,
+    overwrite: bool,
+) -> Result<usize> {
+    if let Some(path) = output
+        && !overwrite
+        && path
+            .try_exists()
+            .with_context(|| format!("looking for {}", path.display()))?
+    {
+        bail!(
+            "{} already exists; pass --force to overwrite it",
+            path.display()
+        );
+    }
+    let dialect = dialect_of(source_url, "source")?;
+    let source = Source::try_new(dialect, source_url, 1)?;
+    let schema = source.schema().await;
+    source.disconnect().await;
+    let schema = schema?;
+    let text = init::draft(&schema, dialect)?;
+    match output {
+        Some(path) => {
+            let mut options = OpenOptions::new();
+            options.write(true);
+            if overwrite {
+                options.create(true).truncate(true);
+            } else {
+                // Not `create`: a file that appeared since the check above is not overwritten.
+                options.create_new(true);
+            }
+            options
+                .open(path)
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
+        None => io::stdout()
+            .write_all(text.as_bytes())
+            .context("writing the config")?,
+    }
+    Ok(schema.tables.len())
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads

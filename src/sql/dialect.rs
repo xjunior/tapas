@@ -312,9 +312,9 @@ pub fn primary_keys_query(dialect: Dialect) -> &'static str {
 }
 
 /// Returns the query that lists the base tables of the current database or schema with their
-/// columns, one row per column: table, column, and the table's estimated rows. It reads the
-/// catalogs only, never a table. A table with no columns has one row, without a column. Rows come
-/// ordered by table, and by the column's position.
+/// columns, one row per column: table, column, the column's type, and the table's estimated rows.
+/// It reads the catalogs only, never a table. A table with no columns has one row, without a column.
+/// Rows come ordered by table, and by the column's position.
 #[must_use]
 pub fn schema_query(dialect: Dialect) -> &'static str {
     match dialect {

@@ -66,7 +66,15 @@ cargo install --git https://github.com/xjunior/tapas
 
 ## Quick start
 
-Say what you want in a YAML file.
+Start from a draft of your schema, or write the YAML yourself. To draft one, run `tapas init`. It reads the
+catalogs, never a row, and writes a `tapas.yml` with a comment on every choice. Edit it, then check it.
+
+```sh
+tapas init --source mysql://user:password@host:3306/shop -o tapas.yml
+tapas tapas.yml --validate --strict --source mysql://user:password@host:3306/shop
+```
+
+See [`tapas init`](docs/cli.md#tapas-init) for what it chooses and why. To write the YAML yourself, say what you want.
 
 ```yaml
 # tapas.yml
@@ -134,7 +142,7 @@ There's a fuller config in [tapas.example.yml](tapas.example.yml).
 - [Configuration](docs/configuration.md) covers samplers, `of`, `deps`, foreign keys, names, time windows and cycles,
   plus [one file with every option](docs/configuration.md#everything-in-one-file).
 - [Sanitization](docs/sanitization.md) shows how to replace sensitive values with fakes, fixed values or templates.
-- [Command line](docs/cli.md) lists every flag, the connection URLs and their environment variables, and what the
+- [Command line](docs/cli.md) lists every flag, [`tapas init`](docs/cli.md#tapas-init), the connection URLs and their environment variables, and what the
   output looks like.
 - [How it works](docs/how-it-works.md) explains how a sample stays consistent. The internals are in
   [Development](docs/development.md#architecture).

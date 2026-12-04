@@ -220,3 +220,54 @@ fn plan_without_a_source_prints_no_forecast() {
         "nothing to estimate from: {stdout}"
     );
 }
+
+#[test]
+fn init_needs_a_source() {
+    let (succeeded, stderr) = refused(&["init"]);
+    assert!(!succeeded, "init has nothing to read without a source");
+    assert!(
+        stderr.contains("the following required arguments were not provided")
+            && stderr.contains("Usage: tapas init --source <SOURCE>"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn init_refuses_an_existing_file_before_it_connects_unless_forced() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let path = dir.join("init-existing.yml");
+    fs::write(&path, "mine\n").expect("the scratch file is written");
+    let path = path.to_str().expect("the path is UTF-8");
+
+    // Nothing listens on the source, so another error would mean it got past the check.
+    let args = ["init", "--source", "mysql://127.0.0.1:1/shop", "-o", path];
+    let (succeeded, stderr) = refused(&args);
+    assert!(!succeeded);
+    assert_eq!(
+        stderr,
+        format!("Error: {path} already exists; pass --force to overwrite it")
+    );
+    assert_eq!(
+        fs::read_to_string(path).expect("the file is still there"),
+        "mine\n",
+        "a refused run leaves the file alone"
+    );
+
+    let (succeeded, stderr) = refused(&[&args[..], &["--force"]].concat());
+    assert!(!succeeded, "nothing listens on the source");
+    assert!(
+        !stderr.contains("already exists"),
+        "--force skips the check: {stderr}"
+    );
+}
+
+#[test]
+fn init_refuses_a_source_that_is_neither_mysql_nor_postgres() {
+    let (succeeded, stderr) = refused(&["init", "--source", "http://127.0.0.1:1/shop"]);
+    assert!(!succeeded);
+    assert_eq!(
+        stderr,
+        "Error: the source URL must start with mysql:// or postgres://"
+    );
+}

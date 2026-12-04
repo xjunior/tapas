@@ -13,7 +13,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::plan::ForeignKey;
 use crate::postgres;
 use crate::sanitize::ColumnInfo;
-use crate::schema::Schema;
+use crate::schema::{Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, Dialect, Kind};
 
 /// Session settings for every Postgres source connection: it only reads, and writes values as
@@ -198,13 +198,14 @@ impl Source {
         Ok(columns)
     }
 
-    /// Returns the base tables of the current database with their columns and the row counts the
-    /// source estimates, from its catalogs alone: no table is read.
+    /// Returns the base tables of the current database with their columns, types, primary keys,
+    /// foreign keys and the row counts the source estimates, from its catalogs alone: no table is
+    /// read.
     pub async fn schema(&self) -> Result<Schema> {
         use mysql_async::prelude::Queryable;
 
         let query = sql::schema_query(self.dialect());
-        let rows: Vec<(String, Option<String>, Option<u64>)> = match self {
+        let rows: Vec<SchemaQueryRow> = match self {
             Source::MySql(pool) => pool
                 .get_conn()
                 .await?
@@ -227,17 +228,34 @@ impl Source {
                     let text = |index: usize| row.get(index).unwrap_or_default().to_string();
                     // Negative: Postgres has no statistics for the table yet.
                     let estimate: Option<i64> = row
-                        .get(2)
+                        .get(3)
                         .map(str::parse)
                         .transpose()
                         .context("reading a table's estimated rows")?;
                     let estimate = estimate.and_then(|rows| u64::try_from(rows).ok());
-                    rows.push((text(0), row.get(1).map(str::to_string), estimate));
+                    rows.push((
+                        text(0),
+                        row.get(1).map(str::to_string),
+                        row.get(2).map(str::to_string),
+                        estimate,
+                    ));
                 }
                 rows
             }
         };
-        Ok(Schema::from_rows(rows))
+        let rows = rows
+            .into_iter()
+            .map(|(table, name, data_type, estimated_rows)| SchemaRow {
+                table,
+                column: name.map(|name| SourceColumn {
+                    name,
+                    data_type: data_type.unwrap_or_default().to_lowercase(),
+                }),
+                estimated_rows,
+            })
+            .collect();
+        Ok(Schema::from_rows(rows)
+            .with_keys(self.primary_keys().await?, self.foreign_keys().await?))
     }
 
     /// Returns the foreign keys between tables of the current database, which a sample follows
@@ -320,6 +338,9 @@ impl Source {
         }
     }
 }
+
+/// A row of the schema query: table, column, type, and the table's estimated rows.
+type SchemaQueryRow = (String, Option<String>, Option<String>, Option<u64>);
 
 /// Joins the rows of a primary keys query, one per column of a key, into one entry per table.
 /// Rows of one table come together and in the key's order.

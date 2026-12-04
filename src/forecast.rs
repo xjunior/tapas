@@ -315,6 +315,7 @@ impl<'a> Forecaster<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::{SchemaRow, SourceColumn};
     use crate::since::Since;
 
     fn plan(samplers: &str, since: Option<&str>) -> Plan {
@@ -327,7 +328,14 @@ mod tests {
         Schema::from_rows(
             tables
                 .iter()
-                .map(|&(table, rows)| (table.to_string(), Some("id".to_string()), rows))
+                .map(|&(table, rows)| SchemaRow {
+                    table: table.to_string(),
+                    column: Some(SourceColumn {
+                        name: "id".to_string(),
+                        ..SourceColumn::default()
+                    }),
+                    estimated_rows: rows,
+                })
                 .collect(),
         )
     }

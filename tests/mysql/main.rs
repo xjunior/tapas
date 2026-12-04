@@ -13,6 +13,7 @@ mod explain;
 mod forecast;
 mod foreign_keys;
 mod full_children;
+mod init;
 mod lint;
 mod max_rows;
 mod reach;

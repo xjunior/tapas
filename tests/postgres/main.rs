@@ -13,6 +13,7 @@ use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
 mod forecast;
+mod init;
 mod lint;
 
 const SCHEMA: &str = r#"
