@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 
 use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
+use super::status::Status;
 use crate::board::{SamplerProgress, State, Summary};
 use crate::plan::summarize_cycles;
 
@@ -83,55 +84,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
             draw_sidebar(frame, side, report, table);
         }
         Some(_) | None => draw_list(frame, body, app, report, &shown),
-    }
-}
-
-/// How a table is doing, from its samplers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
-    Done,
-    Running,
-    /// Running, in a group of tables that depend on each other and so run in rounds.
-    Cycling,
-    Waiting,
-    /// Nothing to extract: other tables pull rows in, but no sampler asks for any.
-    Empty,
-}
-
-impl Status {
-    fn of(table: &TableInfo, summary: &Summary) -> Self {
-        if table.samplers.is_empty() {
-            Self::Empty
-        } else if summary.done == summary.samplers {
-            Self::Done
-        } else if summary.running > 0 || summary.done > 0 {
-            if table.cycle.is_some() {
-                Self::Cycling
-            } else {
-                Self::Running
-            }
-        } else {
-            Self::Waiting
-        }
-    }
-
-    fn glyph(self) -> char {
-        match self {
-            Self::Done => '✓',
-            Self::Running => '▶',
-            Self::Cycling => '↻',
-            Self::Waiting => '·',
-            Self::Empty => '—',
-        }
-    }
-
-    fn color(self) -> Color {
-        match self {
-            Self::Done => Color::Green,
-            Self::Running => Color::Yellow,
-            Self::Cycling => Color::Cyan,
-            Self::Waiting | Self::Empty => Color::DarkGray,
-        }
     }
 }
 

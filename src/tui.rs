@@ -3,6 +3,7 @@
 mod app;
 mod model;
 mod screen;
+mod status;
 mod view;
 
 pub use screen::Tui;
