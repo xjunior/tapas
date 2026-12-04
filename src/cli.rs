@@ -125,16 +125,17 @@ pub struct RunArgs {
 
     /// Database to write the sample straight into, of the same kind as the source, as
     /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
-    /// Its tables must exist. By default everything goes in one transaction, committed only if
-    /// the whole sample worked; a failure or Ctrl+C rolls it back. See --transaction.
+    /// Its tables must exist. By default each table commits as it finishes, so a failure or
+    /// Ctrl+C keeps the tables already done and a re-run completes the sample. See --transaction.
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     pub target: Option<String>,
 
-    /// When --target commits. `run` commits once, when the whole sample worked. `table` commits as
-    /// each table finishes, and the tables of a dependency cycle together, so a failed run keeps
-    /// the tables already finished and a re-run completes the sample. Needs --sanitize-seed when
-    /// the config has `fake` rules.
-    #[arg(long, value_enum, default_value_t = Transaction::Run, conflicts_with = "output")]
+    /// When --target commits. `table` (default) commits as each table finishes, and the tables of
+    /// a dependency cycle together, so a failed run keeps the tables already finished and a re-run
+    /// completes the sample. It needs --sanitize-seed when the config has `fake` rules. `run`
+    /// commits once, when the whole sample worked, and a failure leaves the target as it was, but
+    /// it holds its locks for the whole run.
+    #[arg(long, value_enum, default_value_t = Transaction::Table, conflicts_with = "output")]
     pub transaction: Transaction,
 
     /// What --target does with a row whose key the table already has. `skip` keeps the target's
@@ -565,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_target_runs_in_one_transaction_and_skips_conflicts_unless_told_otherwise() -> Result<()> {
+    fn a_target_commits_per_table_and_skips_conflicts_unless_told_otherwise() -> Result<()> {
         let run = [
             "t.yml",
             "--source",
@@ -578,8 +579,8 @@ mod tests {
         };
         assert_eq!(
             parsed.transaction,
-            Transaction::Run,
-            "one transaction is the default"
+            Transaction::Table,
+            "committing per table is the default"
         );
         assert_eq!(
             parsed.on_conflict,
@@ -600,6 +601,16 @@ mod tests {
         };
         assert_eq!(parsed.transaction, Transaction::Table);
         assert_eq!(parsed.on_conflict, Conflict::Update);
+
+        let Command::Run(parsed) = parse(&[&run[..], &["--transaction", "run"]].concat())?.command
+        else {
+            panic!("run");
+        };
+        assert_eq!(
+            parsed.transaction,
+            Transaction::Run,
+            "one transaction is still there to ask for"
+        );
         Ok(())
     }
 

@@ -25,8 +25,9 @@ What tapas doesn't do yet, and what works differently than you might expect.
   those tables first.
 - A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
   first duplicate.
-- With [`--transaction table`](cli.md#--transaction), a failed run isn't all or nothing: the tables it finished stay.
-  Run it again to finish.
+- A failed `--target` run isn't all or nothing: the tables it finished stay. Run it again to finish, and keep
+  [`--on-conflict`](cli.md#--on-conflict) on so the rows already there are skipped or overwritten. For all or nothing,
+  use [`--transaction run`](cli.md#--transaction), which holds its locks for the whole run.
 - Source and target must be the same kind of database. A MySQL source writes MySQL SQL and a Postgres source writes
   Postgres SQL. tapas refuses a target of the other kind.
 - tapas handles one Postgres schema. It reads and writes the tables of the connection's current schema. See
