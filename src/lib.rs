@@ -9,6 +9,7 @@ pub mod extract;
 pub mod fake;
 pub mod heartbeat;
 pub mod interrupt;
+pub mod lint;
 pub mod output;
 pub mod plan;
 pub mod postgres;
