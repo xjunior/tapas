@@ -7,6 +7,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
 use super::model::Model;
+use super::status::Status;
+use super::tab::Tab;
+use crate::board::{SamplerProgress, Summary};
 
 /// How many tables Page Up and Page Down move by.
 const PAGE: usize = 10;
@@ -27,6 +30,7 @@ pub enum Outcome {
 #[derive(Debug, Default)]
 pub struct App {
     filter: String,
+    tab: Tab,
     open: bool,
     table: TableState,
     last_esc: Option<Instant>,
@@ -37,6 +41,12 @@ impl App {
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// The tab the list is on.
+    #[must_use]
+    pub fn tab(&self) -> Tab {
+        self.tab
     }
 
     /// Whether the sidebar of the selected table is open.
@@ -55,14 +65,15 @@ impl App {
         &mut self.table
     }
 
-    /// Returns the indexes into `model.tables` of the tables whose name has the filter in it,
-    /// ignoring case.
+    /// Returns the indexes into `model.tables` of the tables on the current tab whose name has
+    /// the filter in it, ignoring case.
     #[must_use]
-    pub fn shown(&self, model: &Model) -> Vec<usize> {
+    pub fn shown(&self, model: &Model, progress: &[SamplerProgress]) -> Vec<usize> {
         let needle = self.filter.to_lowercase();
         let mut shown = Vec::new();
         for (index, table) in model.tables.iter().enumerate() {
-            if table.name.to_lowercase().contains(&needle) {
+            let status = Status::of(table, &Summary::of(progress, &table.samplers));
+            if self.tab.includes(table, status) && table.name.to_lowercase().contains(&needle) {
                 shown.push(index);
             }
         }
@@ -89,6 +100,14 @@ impl App {
                     self.table.select(Some(0));
                 }
             }
+            KeyCode::Tab => {
+                self.tab = self.tab.next();
+                self.table.select(Some(0));
+            }
+            KeyCode::BackTab => {
+                self.tab = self.tab.previous();
+                self.table.select(Some(0));
+            }
             KeyCode::Up => self.table.select(Some(self.selected().saturating_sub(1))),
             KeyCode::Down => self.table.select(Some((self.selected() + 1).min(last))),
             KeyCode::PageUp => self
@@ -109,8 +128,6 @@ impl App {
             KeyCode::Char(_)
             | KeyCode::Home
             | KeyCode::End
-            | KeyCode::Tab
-            | KeyCode::BackTab
             | KeyCode::Delete
             | KeyCode::Insert
             | KeyCode::F(_)
@@ -136,6 +153,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::State;
     use crate::tui::model::TableInfo;
 
     fn model(names: &[&str]) -> Model {
@@ -150,6 +168,28 @@ mod tests {
             samplers: Vec::new(),
             cycles: Vec::new(),
         }
+    }
+
+    /// A table per state: `done` finished, `busy` running, `idle` waiting, `loop` in a cycle.
+    fn run() -> (Model, Vec<SamplerProgress>) {
+        let mut model = model(&["done", "busy", "idle", "loop"]);
+        let states = [State::Done, State::Running, State::Waiting, State::Running];
+        let mut progress = Vec::new();
+        for (index, state) in states.into_iter().enumerate() {
+            model.tables[index].samplers = vec![index];
+            progress.push(SamplerProgress {
+                state,
+                queries: 2,
+                queries_done: 0,
+                row_cap: None,
+                round: 0,
+                returned: 0,
+                written: 0,
+            });
+        }
+        model.tables[3].cycle = Some(0);
+        model.cycles = vec![vec!["loop".to_string()]];
+        (model, progress)
     }
 
     fn press(app: &mut App, code: KeyCode, shown: usize) -> Outcome {
@@ -171,20 +211,20 @@ mod tests {
         let model = model(&["users", "Orders", "order_items", "invoices"]);
         let mut app = App::default();
         assert_eq!(
-            app.shown(&model),
+            app.shown(&model, &[]),
             [0, 1, 2, 3],
             "no filter shows everything"
         );
 
         type_text(&mut app, "ORD", 4);
         assert_eq!(app.filter(), "ORD");
-        assert_eq!(app.shown(&model), [1, 2]);
+        assert_eq!(app.shown(&model, &[]), [1, 2]);
 
         press(&mut app, KeyCode::Backspace, 2);
         press(&mut app, KeyCode::Backspace, 2);
         press(&mut app, KeyCode::Backspace, 2);
         assert_eq!(
-            app.shown(&model),
+            app.shown(&model, &[]),
             [0, 1, 2, 3],
             "erasing it shows everything again"
         );
@@ -330,5 +370,80 @@ mod tests {
         esc_at(&mut app, start + Duration::from_millis(100));
         assert!(!app.is_open());
         assert_eq!(app.filter(), "");
+    }
+
+    #[test]
+    fn tab_and_shift_tab_switch_through_the_tabs_and_wrap() {
+        let mut app = App::default();
+        assert_eq!(app.tab(), Tab::All);
+
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Tab, 4);
+            seen.push(app.tab());
+        }
+        assert_eq!(
+            seen,
+            [Tab::Running, Tab::Waiting, Tab::Done, Tab::Cycles, Tab::All],
+            "tab goes forward and wraps"
+        );
+
+        press(&mut app, KeyCode::BackTab, 4);
+        assert_eq!(app.tab(), Tab::Cycles, "shift+tab goes back and wraps");
+    }
+
+    #[test]
+    fn each_tab_lists_the_tables_in_that_state() {
+        let (model, progress) = run();
+        let mut app = App::default();
+        let listed = |app: &App| app.shown(&model, &progress);
+        assert_eq!(listed(&app), [0, 1, 2, 3]);
+
+        press(&mut app, KeyCode::Tab, 4);
+        assert_eq!(listed(&app), [1, 3], "running includes the one in a cycle");
+        press(&mut app, KeyCode::Tab, 2);
+        assert_eq!(listed(&app), [2]);
+        press(&mut app, KeyCode::Tab, 1);
+        assert_eq!(listed(&app), [0]);
+        press(&mut app, KeyCode::Tab, 1);
+        assert_eq!(listed(&app), [3], "cycles lists the tables in one");
+    }
+
+    #[test]
+    fn a_table_with_nothing_to_extract_counts_as_done() {
+        let model = model(&["lookup"]);
+        let mut app = App::default();
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Tab, 1);
+        }
+        assert_eq!(app.tab(), Tab::Done);
+        assert_eq!(app.shown(&model, &[]), [0]);
+    }
+
+    #[test]
+    fn the_typed_filter_narrows_the_tab() {
+        let (model, progress) = run();
+        let mut app = App::default();
+        press(&mut app, KeyCode::Tab, 4);
+        type_text(&mut app, "o", 2);
+        assert_eq!(
+            app.shown(&model, &progress),
+            [3],
+            "done also has an o, but it is not running"
+        );
+
+        type_text(&mut app, "x", 0);
+        assert_eq!(app.shown(&model, &progress), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn switching_tabs_goes_back_to_the_first_table() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 4);
+        press(&mut app, KeyCode::Down, 4);
+        assert_eq!(app.selected(), 2);
+
+        press(&mut app, KeyCode::Tab, 4);
+        assert_eq!(app.selected(), 0, "the old position means nothing");
     }
 }

@@ -243,6 +243,7 @@ the error.
 │ Total  ██████████████████░░░░░░░░░░░░  62%   18/29 samplers   1,284,903 rows │
 │        tables: 9 done · 4 running · 3 waiting · cycles: 1 (1 table)          │
 └──────────────────────────────────────────────────────────────────────────────┘
+ [All 16]  Running 4  Waiting 3  Done 9  Cycles 1
  Filter: ord█   2 of 16
  Table                         Progress                 %           Rows  Samplers
  ✓ users                       ██████████████████████  100%        48,210  2/2
@@ -251,8 +252,13 @@ the error.
  · invoices                    ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
 ```
 
-Type to filter tables by name. `↑` and `↓` move. `Enter` opens a sidebar with each sampler of the table, showing its
-progress, the rows it returned and wrote, and the tables it waits on. `Esc` closes the sidebar, then clears the filter.
+The tab row counts the tables in each state. `Tab` and `Shift+Tab` switch between `All`, `Running`, `Waiting`, `Done`
+and `Cycles`, and the list shows only that tab's tables. `Running` includes the tables in a cycle, `Done` includes the
+ones with nothing to extract, and `Cycles` lists every table in a [cycle](configuration.md#cycles), whatever its state.
+A table moves from one tab to the next as the run goes.
+
+Type to filter tables by name, within the tab. `↑` and `↓` move. `Enter` opens a sidebar with each sampler of the table,
+showing its progress, the rows it returned and wrote, and the tables it waits on. `Esc` closes the sidebar, then clears the filter.
 `Ctrl+C` stops the run as it does without `--tui`, and a target rolls back.
 
 The header counts the [cycles](configuration.md#cycles) and the tables in them. A table in a cycle carries its cycle's

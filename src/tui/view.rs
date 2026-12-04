@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
+use super::tab::Tab;
 use crate::board::{SamplerProgress, State, Summary};
 use crate::plan::summarize_cycles;
 
@@ -19,10 +20,9 @@ const WIDE: u16 = 80;
 const TOTAL_BAR: usize = 30;
 const TABLE_BAR: usize = 22;
 const SIDEBAR_BAR: usize = 16;
-const HELP: &str =
-    " type to filter · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
+const HELP: &str = " type to filter · tab views · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
 const HELP_FINISHED: &str =
-    " done · esc esc or ctrl+c close · type to filter · ↑↓ move · enter open";
+    " done · esc esc or ctrl+c close · type to filter · tab views · ↑↓ move · enter open";
 
 /// What the run looks like at one moment.
 #[derive(Debug, Clone, Copy)]
@@ -40,8 +40,9 @@ pub struct Report<'a> {
 /// Draws the whole display. `app` is borrowed mutably because the table scrolls to keep its
 /// selected row in view.
 pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
-    let [header, filter, body, footer] = Layout::vertical([
+    let [header, tabs, filter, body, footer] = Layout::vertical([
         Constraint::Length(4),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(1),
@@ -49,7 +50,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     .areas(frame.area());
 
     let model = report.model;
-    let shown = app.shown(model);
+    let shown = app.shown(model, report.progress);
     let selected = app.selected().min(shown.len().saturating_sub(1));
     app.table_mut().select(if shown.is_empty() {
         None
@@ -58,6 +59,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     });
 
     draw_header(frame, header, report);
+    draw_tabs(frame, tabs, app.tab(), report);
     let filter_line = format!(
         " Filter: {}█   {} of {}",
         app.filter(),
@@ -83,22 +85,38 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
             draw_list(frame, list, app, report, &shown);
             draw_sidebar(frame, side, report, table);
         }
+        Some(_) | None if shown.is_empty() => {
+            frame.render_widget(
+                Paragraph::new(" No tables here.").style(Style::new().fg(Color::DarkGray)),
+                body,
+            );
+        }
         Some(_) | None => draw_list(frame, body, app, report, &shown),
     }
+}
+
+/// Draws one label per tab with the number of tables under it, the current one in brackets.
+fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, report: &Report) {
+    let mut line = String::from(" ");
+    for tab in Tab::TABS {
+        let count = tab.count(report.model, report.progress);
+        if tab == current {
+            line.push_str(&format!("[{} {count}]  ", tab.label()));
+        } else {
+            line.push_str(&format!("{} {count}  ", tab.label()));
+        }
+    }
+    frame.render_widget(Paragraph::new(line.trim_end().to_string()), area);
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
     let extracting = report.model.extracting();
     let total = Summary::of(report.progress, &extracting);
-    let (mut done, mut running, mut waiting) = (0, 0, 0);
-    for table in &report.model.tables {
-        let summary = Summary::of(report.progress, &table.samplers);
-        match Status::of(table, &summary) {
-            Status::Done | Status::Empty => done += 1,
-            Status::Running | Status::Cycling => running += 1,
-            Status::Waiting => waiting += 1,
-        }
-    }
+    let (done, running, waiting) = (
+        Tab::Done.count(report.model, report.progress),
+        Tab::Running.count(report.model, report.progress),
+        Tab::Waiting.count(report.model, report.progress),
+    );
     let fraction = total.fraction.unwrap_or(1.0);
     let mut tables_line =
         format!("        tables: {done} done · {running} running · {waiting} waiting");
@@ -476,6 +494,7 @@ mod tests {
         let running = screen_of(&mut App::default(), 100, 24, false);
         assert!(running.contains("ctrl+c stop (rolls back)"), "{running}");
         assert!(!running.contains("esc esc"), "{running}");
+        assert!(running.contains("tab views"), "{running}");
 
         let finished = screen_of(&mut App::default(), 100, 24, true);
         assert!(
@@ -486,6 +505,50 @@ mod tests {
             !finished.contains("rolls back"),
             "nothing is left to roll back: {finished}"
         );
+    }
+
+    #[test]
+    fn the_tab_row_counts_the_tables_of_each_tab_and_marks_the_current_one() {
+        let text = screen(&mut App::default(), 100, 24);
+        assert!(
+            text.contains("[All 3]  Running 1  Waiting 1  Done 1  Cycles 0"),
+            "{text}"
+        );
+
+        let mut app = App::default();
+        press(&mut app, KeyCode::Tab, 3);
+        let text = screen(&mut app, 100, 24);
+        assert!(
+            text.contains("All 3  [Running 1]  Waiting 1"),
+            "the mark moves: {text}"
+        );
+
+        let text = screen_with_cycle(&mut App::default(), 100, 24);
+        assert!(text.contains("Cycles 2"), "{text}");
+    }
+
+    #[test]
+    fn the_list_shows_only_the_tables_of_the_current_tab() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Tab, 3);
+        press(&mut app, KeyCode::Tab, 1);
+        let text = screen(&mut app, 100, 24);
+        assert!(text.contains("[Waiting 1]"), "{text}");
+        assert!(text.contains("1 of 3"), "{text}");
+        assert!(text.contains("invoices"), "{text}");
+        assert!(!text.contains("users"), "{text}");
+        assert!(!text.contains("orders"), "{text}");
+    }
+
+    #[test]
+    fn a_tab_with_no_tables_says_so() {
+        let mut app = App::default();
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Tab, 0);
+        }
+        let text = screen(&mut app, 100, 24);
+        assert!(text.contains("[Cycles 0]"), "{text}");
+        assert!(text.contains("No tables here."), "{text}");
     }
 
     #[test]
