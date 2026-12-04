@@ -8,6 +8,7 @@ pub mod explain;
 pub mod extract;
 pub mod fake;
 pub mod heartbeat;
+pub mod init;
 pub mod interrupt;
 pub mod lint;
 pub mod output;
