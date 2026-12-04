@@ -61,15 +61,10 @@ wrote tapas.yml (9 tables). Review it, then check it with:
   tapas validate tapas.yml --strict --source URL
 ```
 
-`tapas init` reads the source's catalogs, never its rows. It picks each table's limit from its estimated size:
-
-- Up to 10,000 rows: the whole table, with `limit: all`.
-- Larger, with a foreign key, and nothing points at it: the rows that belong to its parent's rows in the sample, with
-  `of`.
-- Larger otherwise: the rows within `--since`, by `created_at`, else `updated_at`, else the first timestamp column. A
-  table with no timestamp column gets its newest 100 rows by primary key.
-
-It adds a sanitize rule for each column whose name looks personal, and a comment on every choice:
+`tapas init` reads the source's catalogs, never its rows. It keeps small tables whole, hangs a table that nothing
+points at off its parent with `of`, and gives the rest a `since` window, or their newest 100 rows when they have no
+timestamp ([the rules](configuration.md#drafting-a-config-with-tapas-init)). It adds a sanitize rule for each column
+whose name looks personal, and a comment on every choice:
 
 ```yaml
 # tapas.yml, drafted by `tapas init` from the source's schema. No row was read: only its catalogs.
@@ -708,7 +703,8 @@ A key is misspelled. The message lists the keys that fit there. See [Configurati
 Error: tapas.yml sampler #1 (line_items): line_items.order_id depends on orders.id, but no sampler extracts orders
 ```
 
-An `of` or `deps` names a parent table that no sampler extracts. Add a sampler for the parent.
+An `of` names a parent table that no sampler extracts. Add a sampler for the parent. A `deps` needs none, since it
+pulls in the rows it points at.
 
 ### A row limit can't be used on a sampler that depends on its own cycle
 
