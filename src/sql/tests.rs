@@ -747,7 +747,7 @@ fn splits_an_insert_with_a_conflict_clause_into_one_per_row() -> Result<(), Utf8
 fn lists_the_tables_and_columns_of_the_current_database() {
     assert_eq!(
         schema_query(Dialect::MySql),
-        "SELECT t.TABLE_NAME, c.COLUMN_NAME, t.TABLE_ROWS \
+        "SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, t.TABLE_ROWS \
          FROM information_schema.TABLES t \
          LEFT JOIN information_schema.COLUMNS c \
          ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
@@ -758,7 +758,7 @@ fn lists_the_tables_and_columns_of_the_current_database() {
     // negative, which reads as unknown.
     assert_eq!(
         schema_query(Dialect::Postgres),
-        "SELECT c.relname, a.attname, c.reltuples::bigint \
+        "SELECT c.relname, a.attname, format_type(a.atttypid, NULL), c.reltuples::bigint \
          FROM pg_class c \
          LEFT JOIN pg_attribute a \
          ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \

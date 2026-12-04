@@ -36,7 +36,8 @@ impl Syntax for Postgres {
          WHERE c.contype = 'p' AND t.relnamespace = current_schema()::regnamespace \
          ORDER BY t.relname, k.position";
     // A partition is part of a table, not a table. A negative estimate means no statistics yet.
-    const SCHEMA_QUERY: &'static str = "SELECT c.relname, a.attname, c.reltuples::bigint \
+    const SCHEMA_QUERY: &'static str = "SELECT c.relname, a.attname, format_type(a.atttypid, NULL), \
+         c.reltuples::bigint \
          FROM pg_class c \
          LEFT JOIN pg_attribute a \
          ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \

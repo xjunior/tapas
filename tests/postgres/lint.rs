@@ -12,7 +12,11 @@ use super::{connect, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id bigint PRIMARY KEY, email text, \"displayName\" text);
-CREATE TABLE events (id bigint PRIMARY KEY, user_id bigint NOT NULL);
+CREATE TABLE events (
+  id bigint PRIMARY KEY,
+  user_id bigint NOT NULL,
+  CONSTRAINT events_user_fk FOREIGN KEY (user_id) REFERENCES users (id)
+);
 CREATE TABLE fresh (id bigint);
 CREATE TABLE logs (logged_on date NOT NULL, line text) PARTITION BY RANGE (logged_on);
 CREATE TABLE logs_2024 PARTITION OF logs FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
@@ -70,11 +74,30 @@ async fn reads_tables_columns_and_estimates_from_the_catalogs_alone() -> Result<
         ["events", "fresh", "logs", "users"],
         "no view, and no partition"
     );
+    let users = &schema.tables["users"];
+    let columns: Vec<(&str, &str)> = users
+        .columns
+        .iter()
+        .map(|column| (column.name.as_str(), column.data_type.as_str()))
+        .collect();
     assert_eq!(
-        schema.tables["users"].columns,
-        ["id", "email"],
+        columns,
+        [("id", "bigint"), ("email", "text")],
         "a dropped column is gone"
     );
+    assert_eq!(users.primary_key, ["id"]);
+    assert!(schema.tables["logs"].primary_key.is_empty());
+    let keys: Vec<String> = schema
+        .foreign_keys
+        .iter()
+        .map(|key| {
+            format!(
+                "{} {}.{} -> {}",
+                key.name, key.table, key.columns, key.parent
+            )
+        })
+        .collect();
+    assert_eq!(keys, ["events_user_fk events.user_id -> users.id"]);
     assert_eq!(schema.tables["events"].estimated_rows, Some(3));
     assert_eq!(
         schema.tables["fresh"].estimated_rows, None,

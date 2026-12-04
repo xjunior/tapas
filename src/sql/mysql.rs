@@ -28,7 +28,7 @@ impl Syntax for MySql {
          FROM information_schema.KEY_COLUMN_USAGE \
          WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'PRIMARY' \
          ORDER BY TABLE_NAME, ORDINAL_POSITION";
-    const SCHEMA_QUERY: &'static str = "SELECT t.TABLE_NAME, c.COLUMN_NAME, t.TABLE_ROWS \
+    const SCHEMA_QUERY: &'static str = "SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, t.TABLE_ROWS \
          FROM information_schema.TABLES t \
          LEFT JOIN information_schema.COLUMNS c \
          ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \

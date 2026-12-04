@@ -43,6 +43,7 @@ fn unsanitized_columns(plan: &Plan, schema: &Schema) -> Vec<String> {
         };
         let own: &[Rule] = plan.sanitize.tables.get(table).map_or(&[], Vec::as_slice);
         for column in &source.columns {
+            let column = column.name.as_str();
             let Some(what) = sensitive::classify(column) else {
                 continue;
             };
@@ -135,7 +136,7 @@ mod tests {
 
     use super::*;
     use crate::config::{ColumnRef, Columns, Config};
-    use crate::schema::SourceTable;
+    use crate::schema::{SourceColumn, SourceTable};
 
     fn plan(yaml: &str, foreign_keys: &[ForeignKey]) -> Result<Plan> {
         let config: Config = yaml.parse()?;
@@ -149,8 +150,15 @@ mod tests {
             schema.tables.insert(
                 (*name).to_string(),
                 SourceTable {
-                    columns: columns.iter().map(|column| (*column).to_string()).collect(),
+                    columns: columns
+                        .iter()
+                        .map(|column| SourceColumn {
+                            name: (*column).to_string(),
+                            data_type: "text".to_string(),
+                        })
+                        .collect(),
                     estimated_rows: *estimated_rows,
+                    ..SourceTable::default()
                 },
             );
         }
