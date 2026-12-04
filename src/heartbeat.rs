@@ -148,7 +148,7 @@ pub fn describe(snapshot: &Snapshot) -> Option<String> {
 
 /// Writes `duration` as `45s`, `5m07s` or `1h02m`.
 #[must_use]
-fn format_duration(duration: Duration) -> String {
+pub(crate) fn format_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
