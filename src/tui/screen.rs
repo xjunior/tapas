@@ -143,7 +143,13 @@ fn show(
             }
             drawn = Some(Instant::now());
         }
-        match handle_keys(&mut app, model, presses, finished.load(Ordering::Relaxed)) {
+        match handle_keys(
+            &mut app,
+            model,
+            board,
+            presses,
+            finished.load(Ordering::Relaxed),
+        ) {
             Ok(Keys { close: true, .. }) => return,
             Ok(Keys { pressed, .. }) => redraw = pressed,
             // Without a keyboard there's no way to press Ctrl+C. Giving the terminal back makes
@@ -166,6 +172,7 @@ struct Keys {
 fn handle_keys(
     app: &mut App,
     model: &Model,
+    board: &Board,
     presses: &Presses,
     finished: bool,
 ) -> io::Result<Keys> {
@@ -183,7 +190,7 @@ fn handle_keys(
             continue;
         }
         pressed = true;
-        let shown = app.shown(model).len();
+        let shown = app.shown(model, &board.snapshot()).len();
         match app.on_key(key, shown, Instant::now()) {
             Outcome::Interrupt if finished => close = true,
             Outcome::Interrupt => presses.press(),
