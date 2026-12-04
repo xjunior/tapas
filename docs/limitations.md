@@ -20,6 +20,13 @@ What tapas doesn't do yet, and what works differently than you might expect.
   source has. A target that is behind on migrations refuses the INSERTs, and tapas stops and shows the statement and
   the target's error, such as ``running INSERT INTO `users` (`id`, `name`) VALUES …`` and
   `Unknown column 'name' in 'field list'`. [`--debug`](cli.md#--debug) shows the row the target refused.
+- A table with no unique key, such as a log table with no primary key, can't clash, so each re-run onto a target adds
+  its rows again. [`--on-conflict`](cli.md#--on-conflict) can only skip or overwrite a row that clashes on a key. Empty
+  those tables first.
+- A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
+  first duplicate.
+- With [`--transaction table`](cli.md#--transaction), a failed run isn't all or nothing: the tables it finished stay.
+  Run it again to finish.
 - Source and target must be the same kind of database. A MySQL source writes MySQL SQL and a Postgres source writes
   Postgres SQL. tapas refuses a target of the other kind.
 - tapas handles one Postgres schema. It reads and writes the tables of the connection's current schema. See
