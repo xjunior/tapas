@@ -139,9 +139,11 @@ struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Write a commented starter tapas.yml from the source's schema. It reads the source's
-    /// catalogs, never a row, and every choice in the draft has a comment saying why. Edit the
-    /// draft, then check it with `tapas tapas.yml --validate --strict --source URL`.
+    /// Write a commented starter tapas.yml from the source's schema.
+    ///
+    /// It reads the source's catalogs, never a row, and every choice in the draft has a comment
+    /// saying why. Edit the draft, then check it with `tapas tapas.yml --validate --strict
+    /// --source URL`.
     Init(InitArgs),
 }
 
