@@ -35,8 +35,10 @@ struct Args {
     #[arg(long)]
     since: Option<Since>,
 
-    /// Print the tables and queries tapas would run, without connecting. The queries are written
-    /// for the --source database, or for MySQL without one.
+    /// Print the tables and queries tapas would run. Without --source it doesn't connect, and the
+    /// queries are written for MySQL. With one, they are written for that database, and the plan
+    /// ends with a forecast of the rows each table adds to the sample, from the source's
+    /// statistics alone (MySQL and Postgres). Every number is an estimate.
     #[arg(long)]
     plan: bool,
 
@@ -298,6 +300,11 @@ async fn main() -> Result<()> {
             print!("{}", tapas::explain(&plan, source, args.connections).await?);
         }
         if let Some(source) = args.source.as_deref() {
+            println!();
+            print!(
+                "{}",
+                tapas::forecast(&plan, source, args.connections).await?
+            );
             print_warnings(&tapas::lint_source(&plan, source, &foreign_keys).await?);
         }
         return Ok(());

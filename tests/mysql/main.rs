@@ -10,6 +10,7 @@ mod dedupe;
 mod end_to_end;
 mod errors;
 mod explain;
+mod forecast;
 mod foreign_keys;
 mod full_children;
 mod init;
