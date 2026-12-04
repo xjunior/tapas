@@ -61,9 +61,10 @@ tapas never holds a whole table in memory.
   list.
 - Memory stays flat. Rows stream through, and tapas holds the ids that children need, never the tables. A slow disk or
   target slows the reads down instead of filling memory.
-- A failed run to a file leaves nothing behind. tapas keeps the sample only if the whole run worked. See
-  [The output](cli.md#the-output). A `--target` run commits each table as it finishes, so a failed run keeps the
-  tables already done. [`--transaction run`](cli.md#--transaction) makes it all or nothing.
+- A failed run leaves nothing behind. tapas keeps the sample only if the whole run worked. See
+  [The output](cli.md#the-output). The exception is `--target` with
+  [`--transaction table`](cli.md#--transaction), which commits each table as it finishes, so a failed run keeps the
+  tables already done.
 - A target takes a re-run. Rows the table already has are skipped or overwritten, so you can run the same command
   again after a failure. See [`--on-conflict`](cli.md#--on-conflict).
 - tapas only reads the source. It opens read-only connections and sends no changes to it.

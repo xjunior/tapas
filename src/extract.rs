@@ -58,7 +58,7 @@ impl Default for Options {
             log_queries: false,
             max_rows: None,
             on_conflict: Conflict::Skip,
-            transaction: Transaction::Table,
+            transaction: Transaction::Run,
         }
     }
 }

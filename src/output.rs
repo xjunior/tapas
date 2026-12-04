@@ -77,8 +77,7 @@ pub enum Transaction {
     /// Once, when the whole run worked. A failure or Ctrl+C leaves the target as it was.
     Run,
     /// As each table finishes, and together for the tables of a dependency cycle. A failure rolls
-    /// back only what isn't committed yet, so the tables already finished stay. The default: a
-    /// run-long transaction holds its locks for the whole run.
+    /// back only what isn't committed yet, so the tables already finished stay.
     Table,
 }
 

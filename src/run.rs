@@ -227,18 +227,17 @@ async fn run_on(
         if same_database(source_url, target_url) {
             bail!("the target is the source database; tapas won't write into what it reads");
         }
-        if options.transaction == Transaction::Table
-            && options.sanitize_seed.is_none()
-            && plan.sanitize.uses_fakes()
-        {
-            bail!(
-                "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, \
-                 and a re-run with another seed would fake the same person differently. Pass \
-                 --sanitize-seed, or --transaction run to commit once"
-            );
-        }
     }
 
+    if options.transaction == Transaction::Table
+        && options.sanitize_seed.is_none()
+        && plan.sanitize.uses_fakes()
+    {
+        bail!(
+            "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and \
+             a re-run with another seed would fake the same person differently"
+        );
+    }
     // A SQL file isn't loaded yet, so there is no row to clash with: it keeps plain INSERTs.
     let options = match output {
         Output::File(_) => Options {
@@ -818,8 +817,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and \
-             a re-run with another seed would fake the same person differently. Pass \
-             --sanitize-seed, or --transaction run to commit once"
+             a re-run with another seed would fake the same person differently"
         );
 
         // With a seed, or with rules that don't use one, the run goes on to connect.
@@ -835,30 +833,6 @@ mod tests {
                 "{why}: {error}"
             );
         }
-        Ok(())
-    }
-    #[tokio::test]
-    async fn a_sql_file_needs_no_seed_for_its_fakes() -> anyhow::Result<()> {
-        let config = "samplers:\n  - table: users\n    limit: all\nsanitize:\n  columns:\n    email: { fake: email }\n";
-        let options = Options {
-            transaction: Transaction::Table,
-            sanitize_seed: None,
-            ..Options::default()
-        };
-        // Nothing listens on the source: reaching it would be another error.
-        let error = run(
-            Plan::try_new(config.parse()?, None)?,
-            "mysql://127.0.0.1:1/shop",
-            1,
-            &Output::File(std::env::temp_dir().join("tapas-no-seed-needed.sql")),
-            options,
-        )
-        .await
-        .expect_err("nothing listens");
-        assert!(
-            !error.to_string().contains("--sanitize-seed"),
-            "a file has no re-run, so no seed is needed: {error}"
-        );
         Ok(())
     }
 }

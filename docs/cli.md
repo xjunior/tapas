@@ -35,7 +35,7 @@ sample.sql`. A config file named `run`, `plan`, `validate`, `init` or `help` nee
 | --- | --- | --- |
 | `-o`, `--output <FILE>` | | The SQL file to write. tapas gzips it if `<FILE>` ends in `.gz`. Give this or `--target`. |
 | `--target <URL>` | | The database to write into. Give this or `--output`. |
-| `--transaction <MODE>` | `table` | With `--target`, when to commit: `table` or `run`. |
+| `--transaction <MODE>` | `run` | With `--target`, when to commit: `run` or `table`. |
 | `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table already has: `skip` or `update`. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
@@ -122,8 +122,8 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 ```
 
 - Its tables must already exist. tapas only inserts. It never creates, empties or drops anything.
-- Each table commits as it finishes, so a failed run keeps the tables it finished. Run it again to complete the sample.
-  [`--transaction run`](#--transaction) commits once, only after the whole sample worked.
+- By default everything goes in one transaction, committed only once the whole sample worked. A failed run leaves the
+  target as it was. [`--transaction table`](#--transaction) commits as each table finishes instead.
 - A target that already has some of the sample takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
 - Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error. tapas first lets the
@@ -148,24 +148,21 @@ rows your application inserts next don't clash with copied ones. MySQL's `AUTO_I
 
 ### `--transaction`
 
-`--transaction table` is the default: each table commits as it finishes. A table is finished when all its samplers are,
-and the tables of a dependency cycle finish together, so they commit together. A failure or Ctrl+C rolls back only what
-isn't committed yet. The tables already committed stay, so a failed run isn't all or nothing. Fix the problem and run the
-same command again: the tables that are there are skipped or overwritten, and the rest go in. Short transactions hold
-their locks briefly, queue fewer queries behind them and roll back fast, which matters on a shared target.
+`--transaction run` is the default: one transaction, committed once the whole sample worked.
 
-`--transaction run` commits once, when the whole sample worked. A failed run leaves the target as it was. The one
-transaction holds its locks for the whole run and can take long to roll back. Use it only when a half-loaded target is
-worse than a locked one.
+`--transaction table` commits as each table finishes. A table is finished when all its samplers are, and the tables of
+a dependency cycle finish together, so they commit together. A failure or Ctrl+C rolls back only what isn't committed
+yet. The tables already committed stay, so a failed run is no longer all or nothing. Fix the problem and run the same
+command again: the tables that are there are skipped or overwritten, and the rest go in.
 
 ```sh
 tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://root@localhost:3306/shop_dev \
-  --sanitize-seed "$SEED"
+  --transaction table --sanitize-seed "$SEED"
 ```
 
-- `table` needs [`--sanitize-seed`](#--sanitize-seed) when the config has a `fake` rule, and tapas refuses to start
-  without it. A re-run with another seed would fake the same person differently. `value`, `template`, `keep` and `null`
-  rules don't use the seed. Pass `--transaction run` instead if you can't give a seed.
+- It needs [`--sanitize-seed`](#--sanitize-seed) when the config has a `fake` rule, and tapas refuses to start without
+  it. A re-run with another seed would fake the same person differently. `value`, `template`, `keep` and `null` rules
+  don't use the seed.
 - Statements of different tables interleave on the one connection, so a commit can include rows of tables that are
   still running. That is safe because every write is [idempotent](#--on-conflict): the re-run covers them.
 - On Postgres, the sequences move past the copied rows only when the run ends well. After a failed run, run it again
@@ -286,8 +283,8 @@ Caused by:
 ```
 
 It counts the rows in the per table counts at the end of a run, after tapas drops duplicates. `<N>` must be at least 1.
-A failed run discards its output like any other failure, except that a `--target` run keeps the tables it already
-committed, unless it has [`--transaction run`](#--transaction). See [The output](#the-output) and [`--target`](#--target).
+A failed run discards its output like any other failure, except that [`--transaction table`](#--transaction) keeps the
+tables it already committed. See [The output](#the-output) and [`--target`](#--target).
 tapas counts rows per batch of `--batch-rows`, and queries run in parallel, so the total in the error can pass `<N>` by
 a few batches.
 
@@ -301,8 +298,8 @@ export TAPAS_SANITIZE_SEED="$(cat /run/secrets/tapas-seed)"
 tapas tapas.yml --since '2 weeks' -o sample.sql
 ```
 
-Without it, each run picks its own seed. Within one run, fakes always line up. A `--target` run, which commits [per table](#--transaction)
-by default, refuses to start without a seed when the config has a `fake` rule, because a re-run would fake the same values
+Without it, each run picks its own seed. Within one run, fakes always line up. [`--transaction table`](#--transaction)
+refuses to start without a seed when the config has a `fake` rule, because a re-run would fake the same values
 differently.
 
 Treat the seed like a password, and keep it off the command line the same way. See
