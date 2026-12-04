@@ -30,10 +30,14 @@ pub fn schema_warnings(plan: &Plan, schema: &Schema, foreign_keys: &[ForeignKey]
     tips
 }
 
-/// Warns about each sensitive-looking column of a table the plan reaches that no rule matches.
+/// Warns about each sensitive-looking column of a table whose rows the sample copies that no rule
+/// matches. A table named with `limit: empty` that nothing refers to copies none.
 fn unsanitized_columns(plan: &Plan, schema: &Schema) -> Vec<String> {
     let mut tips = Vec::new();
-    for table in plan.tables.keys() {
+    for (table, table_plan) in &plan.tables {
+        if table_plan.samplers.is_empty() {
+            continue;
+        }
         let Some(source) = schema.tables.get(table) else {
             continue;
         };
@@ -65,7 +69,10 @@ fn unreached_tables(plan: &Plan, schema: &Schema) -> Vec<String> {
         .keys()
         .filter(|table| !plan.tables.contains_key(*table))
         .map(|table| {
-            format!("{table}: no sampler reaches this table, so the sample has none of its rows")
+            format!(
+                "{table}: no sampler reaches this table, so the sample has none of its rows; add \
+                 one, or write `limit: empty` to leave it out"
+            )
         })
         .collect()
 }
@@ -238,8 +245,10 @@ samplers:
         assert_eq!(
             tips,
             [
-                "audit_log: no sampler reaches this table, so the sample has none of its rows",
-                "users: no sampler reaches this table, so the sample has none of its rows"
+                "audit_log: no sampler reaches this table, so the sample has none of its rows; add one, or \
+                 write `limit: empty` to leave it out",
+                "users: no sampler reaches this table, so the sample has none of its rows; add one, or \
+                 write `limit: empty` to leave it out"
             ]
         );
         // With it, the rows of `users` come along, so its sensitive columns matter.
@@ -254,7 +263,53 @@ samplers:
             [
                 "users.email looks like an email address, but no sanitize rule covers it; add a \
                  rule, or `keep` to leave it as it is",
-                "audit_log: no sampler reaches this table, so the sample has none of its rows"
+                "audit_log: no sampler reaches this table, so the sample has none of its rows; add one, or \
+                 write `limit: empty` to leave it out"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn limit_empty_leaves_a_table_out_on_purpose() -> Result<()> {
+        let yaml = "
+samplers:
+  - table: users
+    limit: all
+  - table: audit_log
+    limit: empty
+";
+        let source = schema(&[
+            ("users", &["id"], None),
+            ("audit_log", &["id", "ip_token"], None),
+        ]);
+        // Named, so not unreached, and nothing copies its rows, so no rule is missing.
+        let tips = schema_warnings(&plan(yaml, &[])?, &source, &[]);
+        assert!(tips.is_empty(), "{tips:?}");
+
+        // A foreign key that points at it brings its rows along, and then a rule is missing.
+        let yaml = "
+samplers:
+  - table: orders
+    limit: all
+  - table: audit_log
+    limit: empty
+";
+        let keys = [key(
+            "orders_audit_fk",
+            ("orders", "audit_id"),
+            ("audit_log", "id"),
+        )];
+        let source = schema(&[
+            ("orders", &["id", "audit_id"], None),
+            ("audit_log", &["id", "ip_token"], None),
+        ]);
+        let tips = schema_warnings(&plan(yaml, &keys)?, &source, &keys);
+        assert_eq!(
+            tips,
+            [
+                "audit_log.ip_token looks like a secret, but no sanitize rule covers it; add a \
+              rule, or `keep` to leave it as it is"
             ]
         );
         Ok(())

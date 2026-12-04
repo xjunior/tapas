@@ -103,7 +103,7 @@ samplers:
 const EMAIL: &str = "warning: users.email looks like an email address, but no sanitize rule \
                      covers it; add a rule, or `keep` to leave it as it is";
 const UNREACHED: &str = "warning: audit_log: no sampler reaches this table, so the sample has \
-                         none of its rows";
+                         none of its rows; add one, or write `limit: empty` to leave it out";
 
 /// Where the config of a run is written, which its warnings name.
 fn config_path() -> PathBuf {
@@ -192,6 +192,16 @@ async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result
         &["--validate", "--disable-foreign-keys", "--source", &source],
     )?;
     assert!(warnings(&unfollowed).iter().all(|tip| *tip != repeated()));
+
+    // `limit: empty` leaves the table out on purpose, and the warning goes.
+    let left_out = format!("{CONFIG}  - table: audit_log\n    limit: empty\n");
+    let output = tapas(&left_out, &["--validate", "--strict", "--source", &source])?;
+    assert_eq!(
+        warnings(&output).len(),
+        3,
+        "only the unreached table's warning goes"
+    );
+    assert!(!warnings(&output).iter().any(|tip| tip == UNREACHED));
 
     // A rule that covers the column, and a `keep` that says it's fine, both quiet it.
     for rule in ["email: { fake: email }", "email: keep"] {

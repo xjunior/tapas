@@ -377,14 +377,18 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Returns whether the sampler takes rows: it has a `limit`, or an `of` that picks the rows
+    /// Returns whether the sampler takes rows: it has a `limit` other than `empty`, or an `of` that picks the rows
     /// belonging to its parents. One that doesn't, or that the plan found [`redundant`], only
     /// declares `deps`.
     ///
     /// [`redundant`]: Sampler::redundant
     #[must_use]
     pub fn takes_rows(&self) -> bool {
-        !self.redundant && (self.limit.is_some() || !self.of.is_empty())
+        let limited = self
+            .limit
+            .as_ref()
+            .is_some_and(|limit| limit.rows != Rows::Empty);
+        !self.redundant && (limited || !self.of.is_empty())
     }
 
     /// Returns whether the sampler has `limit: all` and no `where` or `of`. `--since` can still
@@ -404,6 +408,7 @@ impl Sampler {
     pub fn row_cap(&self) -> Option<u64> {
         match self.limit.as_ref()?.rows {
             Rows::All => None,
+            Rows::Empty => Some(0),
             Rows::Count(count) => Some(count),
         }
     }
@@ -424,6 +429,26 @@ impl Sampler {
 
     /// Fails when the sampler can't take a row and has nothing to say about its `deps` either.
     fn check_reach(&self) -> Result<()> {
+        if self
+            .limit
+            .as_ref()
+            .is_some_and(|limit| limit.rows == Rows::Empty)
+        {
+            if self.filter.is_some() || self.order_by.is_some() {
+                bail!(
+                    "{}: `limit: empty` takes no rows, so `where` and `order_by` have nothing to \
+                     apply to",
+                    self.origin
+                );
+            }
+            if !self.of.is_empty() {
+                bail!(
+                    "{}: `limit: empty` takes no rows, so it can't have `of`",
+                    self.origin
+                );
+            }
+            return Ok(());
+        }
         if self.takes_rows() {
             return Ok(());
         }
@@ -460,6 +485,9 @@ pub enum Rows {
     /// Every row.
     #[default]
     All,
+    /// No row: the table is named so it counts as reached, and its rows come only from what
+    /// references them.
+    Empty,
     /// At most this many rows.
     Count(u64),
 }
@@ -476,7 +504,8 @@ impl TryFrom<Value> for Limit {
     type Error = String;
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
-        const EXPECTED: &str = "a limit is a number, `all`, or a map of `rows` and `since`";
+        const EXPECTED: &str =
+            "a limit is a number, `all`, `empty`, or a map of `rows` and `since`";
         let Value::Mapping(mapping) = value else {
             return Rows::try_from(value)
                 .map(|rows| Self {
@@ -502,6 +531,9 @@ impl TryFrom<Value> for Limit {
                 }
             }
         }
+        if limit.rows == Rows::Empty && !limit.since.is_empty() {
+            return Err("`since` has nothing to narrow in `limit: empty`".to_string());
+        }
         Ok(limit)
     }
 }
@@ -512,16 +544,17 @@ impl TryFrom<Value> for Rows {
     fn try_from(value: Value) -> Result<Self, Self::Error> {
         match value {
             Value::String(word) if word == "all" => Ok(Self::All),
+            Value::String(word) if word == "empty" => Ok(Self::Empty),
             Value::Number(number) => number
                 .as_u64()
                 .map(Self::Count)
-                .ok_or_else(|| "rows is a number or `all`".to_string()),
+                .ok_or_else(|| "rows is a number, `all` or `empty`".to_string()),
             Value::Null
             | Value::Bool(_)
             | Value::String(_)
             | Value::Sequence(_)
             | Value::Mapping(_)
-            | Value::Tagged(_) => Err("rows is a number or `all`".to_string()),
+            | Value::Tagged(_) => Err("rows is a number, `all` or `empty`".to_string()),
         }
     }
 }
@@ -978,18 +1011,18 @@ samplers:
                 "{ since: [created_at, ''] }",
                 "since needs at least one column name",
             ),
-            ("{ rows: lots }", "rows is a number or `all`"),
+            ("{ rows: lots }", "rows is a number, `all` or `empty`"),
             (
                 "lots",
-                "a limit is a number, `all`, or a map of `rows` and `since`",
+                "a limit is a number, `all`, `empty`, or a map of `rows` and `since`",
             ),
             (
                 "-1",
-                "a limit is a number, `all`, or a map of `rows` and `since`",
+                "a limit is a number, `all`, `empty`, or a map of `rows` and `since`",
             ),
             (
                 "[100]",
-                "a limit is a number, `all`, or a map of `rows` and `since`",
+                "a limit is a number, `all`, `empty`, or a map of `rows` and `since`",
             ),
         ];
         for (bad, message) in cases {
@@ -1040,6 +1073,58 @@ samplers:
                 ),
                 "{key}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn limit_empty_names_a_table_that_takes_no_rows() -> Result<()> {
+        for limit in ["empty", "{ rows: empty }"] {
+            let yaml = format!("samplers:\n  - table: audit_log\n    limit: {limit}\n");
+            let config: Config = yaml.parse()?;
+            let sampler = &config.samplers[0];
+            assert!(!sampler.takes_rows(), "{limit}: it never runs a query");
+            assert!(!sampler.is_unfiltered(), "{limit}: it copies nothing");
+            assert_eq!(sampler.row_cap(), Some(0), "{limit}");
+        }
+        // It may still say what the table's rows point at.
+        let config: Config = "
+samplers:
+  - table: audit_log
+    limit: empty
+    deps:
+      user_id: users.id
+"
+        .parse()?;
+        assert_eq!(config.samplers[0].deps.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn limit_empty_refuses_what_has_nothing_to_apply_to() {
+        let cases = [
+            (
+                "where: id > 1\n    limit: empty",
+                "config sampler #1 (audit_log): `limit: empty` takes no rows, so `where` and \
+                 `order_by` have nothing to apply to",
+            ),
+            (
+                "order_by: id\n    limit: empty",
+                "config sampler #1 (audit_log): `limit: empty` takes no rows, so `where` and \
+                 `order_by` have nothing to apply to",
+            ),
+            (
+                "limit: empty\n    of:\n      user_id: users.id",
+                "config sampler #1 (audit_log): `limit: empty` takes no rows, so it can't have `of`",
+            ),
+            (
+                "limit: { rows: empty, since: created_at }",
+                "`since` has nothing to narrow in `limit: empty`",
+            ),
+        ];
+        for (bad, message) in cases {
+            let yaml = format!("samplers:\n  - table: audit_log\n    {bad}\n");
+            let error = yaml.parse::<Config>().expect_err("the sampler is invalid");
+            assert!(error.to_string().contains(message), "{bad}: {error}");
         }
     }
 

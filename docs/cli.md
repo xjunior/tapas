@@ -481,13 +481,13 @@ a row, so it's safe on a large database. `--plan --source` prints the same warni
 ```
 $ tapas tapas.yml --validate --source "$TAPAS_SOURCE_URL"
 warning: users.email looks like an email address, but no sanitize rule covers it; add a rule, or `keep` to leave it as it is
-warning: audit_log: no sampler reaches this table, so the sample has none of its rows
+warning: audit_log: no sampler reaches this table, so the sample has none of its rows; add one, or write `limit: empty` to leave it out
 warning: tapas.yml sampler #1 (orders): deps orders.user_id -> users.id repeats foreign key orders_user_fk, which tapas follows already
 warning: tapas.yml sampler #2 (events): `limit: all` copies every row of events, which the source estimates at 5000000 rows
 valid: 4 tables, 5 samplers
 ```
 
-- **A sensitive column with no rule.** A column of a table the samplers reach has a name that suggests an email, phone
+- **A sensitive column with no rule.** A column of a table the sample copies has a name that suggests an email, phone
   number, secret (password, token, key), person's name, date of birth, government ID or card number, and no
   [sanitize rule](sanitization.md#which-rule-wins) matches it. Any rule counts, `keep` too, so `email: keep` says the
   column is fine as it is. A name that only points at or describes such data, such as `email_id`, `phone_verified`,
@@ -495,7 +495,7 @@ valid: 4 tables, 5 samplers
   name goes unnoticed.
 - **A table no sampler reaches.** The source has a table that no sampler names, no `deps` or `of` leads to, and no
   followed foreign key pulls in, so the sample has none of its rows. Views and, on Postgres, partitions aren't tables.
-  A table can't be marked as left out on purpose, so `--strict` keeps failing until a sampler reaches it.
+  To leave a table out on purpose, give it a sampler with [`limit: empty`](configuration.md#limits).
 - **A `deps` that repeats a foreign key.** The entry says what a foreign key of the source says too, and tapas follows
   the key anyway. With `--disable-foreign-keys` or `foreign_keys: false` the entry is the only thing that says it, so
   tapas doesn't warn.

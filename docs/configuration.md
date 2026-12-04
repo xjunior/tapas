@@ -62,6 +62,7 @@ A table gets every row any of its samplers picks, each row once. Add as many sam
 | --- | --- |
 | `limit: all` | Every row that matches `where`. |
 | `limit: 100` | At most 100, after `where` and `order_by`. |
+| `limit: empty` | None. Names a table to leave out on purpose. |
 | `limit: { since: created_at }` | Rows whose `created_at` is within `--since`. |
 | `limit: { rows: 100, since: created_at }` | At most 100 of those, after `order_by`. |
 
@@ -79,6 +80,11 @@ A sampler with no `limit` takes no rows of its own. With `of` it takes the rows 
 
 - A sampler with only `table`. Write `limit: all` to copy the whole table.
 - A sampler with `where` or `order_by` but no `limit` or `of`.
+
+`limit: empty` is for a table you don't want in the sample, such as `audit_log`. It runs no query, and takes no `where`,
+`order_by`, `of` or `since`. The table still counts as reached, so `--validate --source` doesn't warn that no sampler
+reaches it. It can't stop a reference: if a sampled table's `deps` or foreign key points at it, the rows it needs come
+along, as for any table.
 
 The old `time_column: created_at` is now `limit: { since: created_at }`.
 

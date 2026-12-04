@@ -42,7 +42,7 @@ struct Args {
     /// and warnings, such as a `deps` on a table that keeps every row. Without --source it doesn't
     /// connect and needs no --since, so it suits CI. With --source it also reads the source's
     /// tables and foreign keys, never a row, and warns about a column that looks sensitive (email,
-    /// phone, token, ...) with no sanitize rule, a table no sampler reaches, a `deps` that repeats
+    /// phone, token, ...) with no sanitize rule, a table no sampler reaches (`limit: empty` leaves one out), a `deps` that repeats
     /// a foreign key, and a `limit: all` on a table estimated at a million rows or more. `keep`
     /// counts as a rule. --plan --source gives the same warnings.
     #[arg(long, conflicts_with = "plan")]
