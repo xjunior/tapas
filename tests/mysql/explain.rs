@@ -1,4 +1,4 @@
-//! `--plan --explain` asks the database how it would run each query that needs no values.
+//! `plan --explain` asks the database how it would run each query that needs no values.
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;

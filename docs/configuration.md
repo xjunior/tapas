@@ -14,7 +14,7 @@ A table with no sampler, or a sampler with no `limit` and no `of`, brings no row
 when another table's [`deps`](#of-and-deps) point at it.
 
 A config can also say how to replace sensitive values, under `sanitize:` (see [Sanitization](sanitization.md)), and
-whether to follow foreign keys, under `foreign_keys:` (see [Foreign keys](#foreign-keys)). `--validate --source` checks
+whether to follow foreign keys, under `foreign_keys:` (see [Foreign keys](#foreign-keys)). `tapas validate --source` checks
 the config against the source's schema: see [Checking the schema](cli.md#checking-the-schema).
 
 ## Files
@@ -82,7 +82,7 @@ A sampler with no `limit` takes no rows of its own. With `of` it takes the rows 
 - A sampler with `where` or `order_by` but no `limit` or `of`.
 
 `limit: empty` is for a table you don't want in the sample, such as `audit_log`. It runs no query, and takes no `where`,
-`order_by`, `of` or `since`. The table still counts as reached, so `--validate --source` doesn't warn that no sampler
+`order_by`, `of` or `since`. The table still counts as reached, so `tapas validate --source` doesn't warn that no sampler
 reaches it. It can't stop a reference: if a sampled table's `deps` or foreign key points at it, the rows it needs come
 along, as for any table.
 
@@ -354,14 +354,14 @@ Tables can lead to each other, or to themselves.
 
 tapas extracts a cycle in rounds until a round finds nothing new. A sampler that runs in rounds can't cap its rows.
 `limit: all` and `since` work, but `limit: 100` doesn't.
-`--plan` shows each cycle and marks the samplers that run in rounds.
+`tapas plan` shows each cycle and marks the samplers that run in rounds.
 
 ## Everything in one file
 
 This config shows every option. A real one uses a fraction of them.
 
 ```yaml
-# tapas tapas.yml --since '2 weeks' --plan
+# tapas plan tapas.yml --since '2 weeks'
 
 # Follow the source's foreign keys as well as the `deps` below. This is the default; `false` follows only what
 # you declare. Several files may set it, but they must agree.
@@ -479,7 +479,7 @@ follow the source's keys instead.
 | --- | --- | --- |
 | From a table that nothing points at, to a parent that isn't kept whole | `of` on the child, to its largest such parent | The child exists only to hang off a parent already sampled, so it has no limit of its own. Its other keys become `deps`. |
 | Any other, to a parent that isn't kept whole | An entry in `deps` | The rows a table points at come along. |
-| To a parent kept whole | A comment, no `deps` | The rows are all there. A `deps` would be [a warning](cli.md#--validate). |
+| To a parent kept whole | A comment, no `deps` | The rows are all there. A `deps` would be [a warning](cli.md#tapas-validate). |
 
 A child whose parents are all kept whole gets a limit of its own, since `of` a whole table would copy all of it.
 
@@ -509,5 +509,5 @@ The rules are guesses from a name. Check each one, and add the columns the class
 - Prefer `of` and `deps` to subqueries in `where`. They keep every reference intact, and tapas can run them in
   parallel.
 - Keep `where` for conditions on the table's own columns, such as `state NOT IN ('draft')`.
-- Run `--plan` after every change, and `--validate --source` in CI. It warns about columns that look sensitive and no
+- Run `tapas plan` after every change, and `tapas validate --source` in CI. It warns about columns that look sensitive and no
   `sanitize` rule covers, tables no sampler reaches, and a `limit: all` on a large table.

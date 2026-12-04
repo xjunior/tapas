@@ -1,33 +1,71 @@
 # Command line
 
 ```sh
-tapas [OPTIONS] <CONFIGS>...
+tapas run [OPTIONS] <CONFIGS>...
+tapas plan [OPTIONS] <CONFIGS>...
+tapas validate [OPTIONS] <CONFIGS>...
 tapas init --source <URL> [-o <FILE>] [--force]
 ```
 
-`<CONFIGS>` are YAML files or quoted glob patterns, such as `'apps/**/tapas.yml'`. [`tapas init`](#tapas-init) drafts
-a config from the source's schema.
+| Subcommand | Does |
+| --- | --- |
+| [`tapas run`](#--source) | Extracts the sample into a SQL file or another database. |
+| [`tapas plan`](#tapas-plan) | Prints the tables and queries a run would use, and forecasts the sample's size. |
+| [`tapas validate`](#tapas-validate) | Checks the configs, and with `--source` their schema. For CI. |
+| [`tapas init`](#tapas-init) | Drafts a config from the source's schema. |
+
+`run` is the default: `tapas tapas.yml --since '2 weeks' -o sample.sql` is `tapas run tapas.yml --since '2 weeks' -o
+sample.sql`. A config file named `run`, `plan`, `validate`, `init` or `help` needs a path, as in `tapas run ./plan`.
+`tapas <subcommand> --help` lists the options of one subcommand.
+
+`<CONFIGS>` are YAML files or quoted glob patterns, such as `'apps/**/tapas.yml'`.
+
+### Options of `run`, `plan` and `validate`
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--source <URL>` | | The database to read. Required unless you pass `--plan` or `--validate`, which also use it to check the schema. |
-| `-o`, `--output <FILE>` | | The SQL file to write. tapas gzips it if `<FILE>` ends in `.gz`. Give this or `--target`, unless you pass `--plan`. |
-| `--target <URL>` | | The database to write into. Give this or `--output`, unless you pass `--plan`. |
-| `--transaction <MODE>` | `run` | With `--target`, when to commit: `run` or `table`. |
-| `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table already has: `skip` or `update`. |
+| `--source <URL>` | | The database to read. `run` needs it. `plan` and `validate` also use it to check the schema. |
 | `--since <SPAN>` | | How far back samplers with a `since` limit reach. |
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
-| `--plan` | | Print the plan and stop. Without `--source` it doesn't connect. With one, it also forecasts the sample's size. |
-| `--explain` | | With `--plan` and a MySQL `--source`, list the queries the database would run as whole-table scans. |
-| `--validate` | | Check the configs and stop. With `--source`, also check them against the source's schema. For CI. |
-| `--strict` | | With `--validate`, fail on any warning. |
+| `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. Only a `run` has errors with values to show. |
+
+### Options of `run`
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `-o`, `--output <FILE>` | | The SQL file to write. tapas gzips it if `<FILE>` ends in `.gz`. Give this or `--target`. |
+| `--target <URL>` | | The database to write into. Give this or `--output`. |
+| `--transaction <MODE>` | `run` | With `--target`, when to commit: `run` or `table`. |
+| `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table already has: `skip` or `update`. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. A table's own [`batch_rows`](configuration.md#wide-rows) replaces it. |
 | `--max-rows <N>` | | Fail once the sample holds more than `<N>` rows in all. Without it, there is no cap. |
 | `--sanitize-seed <TEXT>` | | Makes fake values the same from run to run. |
-| `--debug[=full]` | | Shows the values in errors. `=full` also logs every query as it finishes. |
 | `--tui` | | Shows a live progress screen. Needs a terminal. |
+
+The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run. See
+[Progress](development.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
+closes. `--tui` fails when stdout isn't a terminal.
+
+### Options of `plan`
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--connections <N>` | `8` | The most connections open to the source at once, to forecast and explain. |
+| `--explain` | | With a MySQL `--source`, list the queries the database would run as whole-table scans. |
+
+### Options of `validate`
+
+| Option | Meaning |
+| --- | --- |
+| `--strict` | Fail on any warning. |
+
+### Upgrading from the mode flags
+
+`--plan` and `--validate` are now `tapas plan` and `tapas validate`, and `--explain` and `--strict` belong to them. The
+old flags are gone: tapas refuses them as unexpected arguments. Change `tapas tapas.yml --validate --strict` to
+`tapas validate tapas.yml --strict`. A run needs no change.
 
 ## `tapas init`
 
@@ -37,7 +75,7 @@ on a large database. The draft is yours to edit: each choice has a short comment
 
 ```sh
 tapas init --source mysql://user:password@host:3306/shop -o tapas.yml
-tapas tapas.yml --validate --strict --source mysql://user:password@host:3306/shop
+tapas validate tapas.yml --strict --source mysql://user:password@host:3306/shop
 ```
 
 | Option | Meaning |
@@ -46,7 +84,7 @@ tapas tapas.yml --validate --strict --source mysql://user:password@host:3306/sho
 | `-o`, `--output <FILE>` | Where to write the config. Without it the config goes to stdout, and nothing else is printed. |
 | `--force` | Overwrite `<FILE>` when it exists. Without it, `tapas init` stops before it connects, with `<FILE> already exists; pass --force to overwrite it`. |
 
-The draft passes `--validate --strict --source` with no warning, so you start from a config the checks accept. It
+The draft passes `tapas validate --strict --source` with no warning, so you start from a config the checks accept. It
 follows these rules of thumb. [Drafting a config](configuration.md#drafting-a-config-with-tapas-init) explains each one and its
 limits.
 
@@ -221,7 +259,7 @@ Give a span of days, weeks, months or years, counted back from midnight today.
 --since ever          # keep every row
 ```
 
-As soon as any sampler has a `limit` with `since`, you must pass `--since`, so a forgotten flag never copies whole
+As soon as any sampler has a `limit` with `since`, a run needs `--since`, so a forgotten flag never copies whole
 tables. Use `--since ever` when you do want everything.
 
 ## `--disable-foreign-keys`
@@ -272,7 +310,7 @@ Treat the seed like a password, and keep it off the command line the same way. S
 `--debug` shows the values in errors. Without it, tapas keeps the sample's values out of its errors, so they're safe in
 CI logs.
 
-- When the source fails a query, the error shows each list of values as the column it comes from, as `--plan` does.
+- When the source fails a query, the error shows each list of values as the column it comes from, as `tapas plan` does.
   For example, ``running SELECT * FROM `phones` WHERE `user_id` IN (<users.id>)``.
 - When the target refuses a statement, the error shows only its table and columns.
 
@@ -405,17 +443,17 @@ queries that match.
 
 The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run. See
 [Progress](development.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen
-closes. `--tui` fails when stdout isn't a terminal, and you can't combine it with `--plan`.
+closes. `--tui` fails when stdout isn't a terminal, and only `run` takes it.
 
-## `--plan`
+## `tapas plan`
 
-`--plan` prints every table in the order tapas would run it, with the queries its samplers send. Without `--source`, it
+`tapas plan` prints every table in the order tapas would run it, with the queries its samplers send. Without `--source`, it
 doesn't connect. It writes the queries for MySQL, and it can't read the foreign keys, which the first line says. With
 `--source`, it connects only to read the foreign keys and the schema, and writes the queries for that kind of database.
-It then prints the schema warnings of [`--validate`](#--validate) to stderr.
+It then prints the schema warnings of [`tapas validate`](#tapas-validate) to stderr.
 
 ```
-$ tapas tapas.example.yml --since '2 weeks' --plan
+$ tapas plan tapas.example.yml --since '2 weeks'
 foreign keys: not read, since --source wasn't given
 5 tables, 7 samplers, 1 with a since
 --since 2 weeks: limits 1 samplers
@@ -448,12 +486,12 @@ phones  (after users; sanitizes number: fake phone)
 
 ### Size forecast
 
-`--plan --source <URL>` ends the plan with the rows each table would add to the sample, largest first, and the total.
+`tapas plan --source <URL>` ends the plan with the rows each table would add to the sample, largest first, and the total.
 Use it to tune limits before a real run. It reads the source's catalog statistics only, never a row, and works with
 MySQL and Postgres. Without `--source` there is nothing to estimate from, so it prints none.
 
 ```
-$ tapas tapas.yml --since '2 weeks' --plan --source mysql://user:secret@host/shop
+$ tapas plan tapas.yml --since '2 weeks' --source mysql://user:secret@host/shop
 …
 forecast: rows each table adds to the sample, largest first (estimates from the source's statistics, not counts)
   ~33405 rows  events  tapas.yml sampler #3 (events)
@@ -472,7 +510,7 @@ rows to its table. The rules:
 |---|---|
 | `limit: N` | the smaller of `N` and the table's estimate |
 | `limit: all` | the table's estimate |
-| `limit: { since: … }` | on MySQL, the optimizer's estimate for the query (the same `EXPLAIN` that `--explain` runs); otherwise the table's estimate, as an upper bound |
+| `limit: { since: … }` | on MySQL, the optimizer's estimate for the query (the same `EXPLAIN` that `tapas plan --explain` runs); otherwise the table's estimate, as an upper bound |
 | `of` | the parent sample's rows times the table's average rows per parent row (its estimate over the parent table's), never more than the table's estimate |
 | `deps`, foreign keys | the rows of the child that point at it, never more than the table's estimate |
 
@@ -487,12 +525,12 @@ rows to its table. The rules:
 
 ### `--explain`
 
-`--plan --source <URL> --explain` asks the source's optimizer how it would run each query that needs no values from a
+`tapas plan --source <URL> --explain` asks the source's optimizer how it would run each query that needs no values from a
 parent, and lists the ones that scan a whole table, largest estimate first. Use it before a run on a large database, to
 find a filter on a column with no index.
 
 ```
-$ tapas tapas.yml --since '2 weeks' --plan --source mysql://user:secret@host/shop --explain
+$ tapas plan tapas.yml --since '2 weeks' --source mysql://user:secret@host/shop --explain
 …
 explain: whole-table scans: 1 of 3 queries, largest first (the optimizer's row estimates)
   ~29000000 rows  tapas.yml sampler #4 (phone_numbers)
@@ -507,19 +545,19 @@ explain: 2 queries need values from a parent, so they weren't explained
 - The row count is the optimizer's estimate, which can be far off on a table whose statistics are stale.
 - A query with an `IN (<parent.column>)` list can't be explained before the parent's rows are known, so tapas only
   counts those.
-- It needs `--plan` and a `--source`, and works with MySQL only. Otherwise tapas refuses before it reads the config:
-  `--explain needs --plan`, `--explain needs --source`, or `--explain works with a MySQL source only, not Postgres`.
+- It needs a `--source`, and works with MySQL only. Otherwise tapas refuses before it reads the config:
+  `--explain needs --source`, or `--explain works with a MySQL source only, not Postgres`.
 
 A scan it flags is a fact about your schema, not something tapas can fix. An index on the filtered columns turns it
 into a range read.
 
-## `--validate`
+## `tapas validate`
 
-`--validate` checks that every config parses and plans without errors, then exits. Without `--source` it never
-connects, and it needs no `--output` or `--since`, so it suits CI.
+`tapas validate` checks that every config parses and plans without errors, then exits. Without `--source` it never
+connects, and it needs no `--since`, so it suits CI.
 
 ```
-$ tapas 'apps/**/tapas.yml' --validate
+$ tapas validate 'apps/**/tapas.yml'
 valid: 5 tables, 7 samplers
 ```
 
@@ -537,21 +575,21 @@ warning: config sampler #4 (users) adds nothing, since config sampler #3 (users)
   `limit` with `since` doesn't count, since `--since` can narrow it.
 
 Add `--strict` to fail on any tip. tapas still prints each one, then exits with status `1` and
-`Error: --strict: 2 warnings found`. `--strict` works only with `--validate`.
+`Error: --strict: 2 warnings found`.
 
 A bad config fails with the usual error, such as `unknown field` or a `dep` on a table no sampler reads, and exit
 status `1`. Rules that need the source's foreign keys, such as a `dep` that disagrees with one, are checked by a real
-run, and by `--plan` or `--validate` with a `--source`.
+run, and by `tapas plan` or `tapas validate` with a `--source`.
 
 ### Checking the schema
 
-With `--source`, `--validate` also reads the source's tables, columns and foreign keys, and warns about what the config
+With `--source`, `tapas validate` also reads the source's tables, columns and foreign keys, and warns about what the config
 misses. It reads the catalogs only (`information_schema` on MySQL, `pg_class` and `pg_attribute` on Postgres) and never
-a row, so it's safe on a large database. `--plan --source` prints the same warnings. `--source` also reads
-`TAPAS_SOURCE_URL`, so with that set, `--validate` connects.
+a row, so it's safe on a large database. `tapas plan --source` prints the same warnings. `--source` also reads
+`TAPAS_SOURCE_URL`, so with that set, `tapas validate` connects.
 
 ```
-$ tapas tapas.yml --validate --source "$TAPAS_SOURCE_URL"
+$ tapas validate tapas.yml --source "$TAPAS_SOURCE_URL"
 warning: users.email looks like an email address, but no sanitize rule covers it; add a rule, or `keep` to leave it as it is
 warning: audit_log: no sampler reaches this table, so the sample has none of its rows; add one, or write `limit: empty` to leave it out
 warning: tapas.yml sampler #1 (orders): deps orders.user_id -> users.id repeats foreign key orders_user_fk, which tapas follows already

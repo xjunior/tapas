@@ -479,7 +479,7 @@ impl Plan {
         explainable
     }
 
-    /// Returns what `--plan` prints: each table in run order, with the queries its samplers will
+    /// Returns what `tapas plan` prints: each table in run order, with the queries its samplers will
     /// run.
     #[must_use]
     pub fn describe(&self, dialect: Dialect) -> String {

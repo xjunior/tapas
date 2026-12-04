@@ -212,8 +212,8 @@ fn plan_of(name: &str, config: &str, args: &[&str]) -> Result<String> {
     let binary =
         env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
     let output = Command::new(binary)
+        .arg("plan")
         .arg(&path)
-        .arg("--plan")
         .args(args)
         .output()?;
     fs::remove_file(&path)?;

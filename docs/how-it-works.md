@@ -44,7 +44,7 @@ the table that follows it.
 ```
 
 1. Plan. tapas reads your YAML and the source's foreign keys, turns every `deps` and `of` into an arrow, and works out
-   an order. `--plan` stops here and prints the queries.
+   an order. `tapas plan` stops here and prints the queries.
 2. Extract. tapas runs each table's query once the tables it follows are done. Orders go first, then `users` and
    `line_items` run side by side.
 3. Remember. tapas keeps only what children need, which means the `id`s and not the rows. `users` asks for
@@ -55,7 +55,7 @@ tapas never holds a whole table in memory.
 
 ## What to expect
 
-- `--plan` costs nothing. It reads your config and the source's foreign keys and prints the queries. It touches no
+- `tapas plan` costs nothing. It reads your config and the source's foreign keys and prints the queries. It touches no
   data, so run it on every new config.
 - Independent work runs at once. Tables that don't follow each other run in parallel, and so do the chunks of a long
   list.

@@ -43,10 +43,10 @@ and a few queries.
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
-| `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `--validate --source` and `--plan --source` print, with `--strict`. |
+| `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
-| `mysql/init.rs` | `tapas init`: the draft passes `--validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
-| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
+| `mysql/init.rs` | `tapas init`: the draft passes `validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
+| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
 
 Each one creates its own databases and drops them when it passes.
@@ -92,9 +92,9 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so the lint and `init` both use it. |
 | `schema` | The source's base tables, with their columns and types, primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
 | `init` | Turns a `schema` into the commented starter config `tapas init` writes. Pure: it does no I/O. |
-| `lint` | Turns a plan, a `schema` and the foreign keys into the `--validate --source` warnings. Pure: it does no I/O. |
+| `lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. Pure: it does no I/O. |
 | `fake` | Makes fake values from a seed. |
-| `explain` | Formats what `--plan --explain` reports: the queries the source says scan a whole table. |
+| `explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
 | `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover, the foreign keys and the schema. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
@@ -103,7 +103,8 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
-| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
+| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
+| `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
 ### From config to plan
 

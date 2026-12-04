@@ -39,12 +39,12 @@ fn tui_is_refused_without_a_terminal_before_anything_else_happens() {
     );
 }
 
-/// Runs `tapas --validate` on a config with the given text and returns the finished process.
+/// Runs `tapas validate` on a config with the given text and returns the finished process.
 fn validate(name: &str, yaml: &str) -> std::process::Output {
     validate_with(name, yaml, &[])
 }
 
-/// Like [`validate`], with `extra` options after `--validate`.
+/// Like [`validate`], with `extra` options after the config.
 fn validate_with(name: &str, yaml: &str, extra: &[&str]) -> std::process::Output {
     // Made at run time: CI runs an unpacked archive, where a build-time path may not exist.
     let dir = env::temp_dir().join("tapas-cli-tests");
@@ -52,8 +52,8 @@ fn validate_with(name: &str, yaml: &str, extra: &[&str]) -> std::process::Output
     let path = dir.join(name);
     fs::write(&path, yaml).expect("the scratch config is written");
     Command::new(tapas_bin())
+        .arg("validate")
         .arg(&path)
-        .arg("--validate")
         .args(extra)
         .output()
         .expect("the tapas binary runs")
@@ -162,29 +162,18 @@ fn refused(args: &[&str]) -> (bool, String) {
 }
 
 #[test]
-fn explain_is_refused_before_anything_is_read_without_a_plan_a_source_or_mysql() {
+fn explain_is_refused_before_anything_is_read_without_a_source_or_mysql() {
     // The config doesn't exist and nothing listens on the source, so any other error would mean
     // tapas got past the check.
-    let cases: [(&[&str], &str); 3] = [
+    let cases: [(&[&str], &str); 2] = [
         (
-            &[
-                "no-such-config.yml",
-                "--explain",
-                "--source",
-                "mysql://127.0.0.1:1/shop",
-                "-o",
-                "x.sql",
-            ],
-            "Error: --explain needs --plan; it adds to the plan's output, and a run doesn't use it",
-        ),
-        (
-            &["no-such-config.yml", "--plan", "--explain"],
+            &["plan", "no-such-config.yml", "--explain"],
             "Error: --explain needs --source, since the source's optimizer does the explaining",
         ),
         (
             &[
+                "plan",
                 "no-such-config.yml",
-                "--plan",
                 "--explain",
                 "--source",
                 "postgres://127.0.0.1:1/shop",
@@ -205,8 +194,8 @@ fn plan_without_a_source_prints_no_forecast() {
     fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
 
     let output = Command::new(tapas_bin())
+        .arg("plan")
         .arg(&config)
-        .arg("--plan")
         .env_remove("TAPAS_SOURCE_URL")
         .output()
         .expect("the tapas binary runs");
@@ -270,4 +259,129 @@ fn init_refuses_a_source_that_is_neither_mysql_nor_postgres() {
         stderr,
         "Error: the source URL must start with mysql:// or postgres://"
     );
+}
+
+/// Runs `tapas` with `args` and returns the finished process, with no source URL in the
+/// environment.
+fn tapas(args: &[&str]) -> std::process::Output {
+    Command::new(tapas_bin())
+        .args(args)
+        .env_remove("TAPAS_SOURCE_URL")
+        .env_remove("TAPAS_TARGET_URL")
+        .output()
+        .expect("the tapas binary runs")
+}
+
+#[test]
+fn a_config_without_a_subcommand_is_a_run() {
+    // No source anywhere: `run` is the only command that refuses for it, and it names itself.
+    for args in [&["tapas.yml"][..], &["run", "tapas.yml"][..]] {
+        let output = tapas(args);
+        assert!(!output.status.success(), "{args:?} needs a source");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("the following required arguments were not provided")
+                && stderr.contains("--source <SOURCE>")
+                && stderr.contains("Usage: tapas run "),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn options_may_come_before_the_config_of_a_default_run() {
+    let output = tapas(&["--since", "2 weeks", "tapas.yml"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Usage: tapas run "), "{stderr}");
+}
+
+#[test]
+fn help_lists_the_subcommands_and_each_one_only_its_own_options() {
+    let top = String::from_utf8_lossy(&tapas(&["--help"]).stdout).to_string();
+    for name in ["run", "plan", "validate", "init"] {
+        assert!(
+            top.contains(&format!("\n  {name} ")),
+            "{name} is listed: {top}"
+        );
+    }
+    assert!(
+        !top.contains("--target"),
+        "run's options stay under run: {top}"
+    );
+    assert!(
+        top.contains("tapas tapas.yml"),
+        "the default is explained: {top}"
+    );
+
+    let help = |name: &str| String::from_utf8_lossy(&tapas(&[name, "--help"]).stdout).to_string();
+    let (run, plan, validate) = (help("run"), help("plan"), help("validate"));
+    for flag in [
+        "--target",
+        "--output",
+        "--transaction",
+        "--on-conflict",
+        "--tui",
+        "--max-rows",
+    ] {
+        assert!(run.contains(flag), "run takes {flag}: {run}");
+        assert!(!plan.contains(flag), "plan doesn't take {flag}: {plan}");
+        assert!(
+            !validate.contains(flag),
+            "validate doesn't take {flag}: {validate}"
+        );
+    }
+    assert!(
+        plan.contains("--explain") && !validate.contains("--explain") && !run.contains("--explain")
+    );
+    assert!(
+        validate.contains("--strict") && !plan.contains("--strict") && !run.contains("--strict")
+    );
+    for text in [&run, &plan, &validate] {
+        for flag in ["--source", "--since", "--disable-foreign-keys", "--debug"] {
+            assert!(text.contains(flag), "{flag} is shared: {text}");
+        }
+        assert!(
+            !text.contains("--plan") && !text.contains("--validate"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_option_of_another_subcommand_is_refused() {
+    for args in [
+        &["plan", "tapas.yml", "--strict"][..],
+        &["plan", "tapas.yml", "--tui"][..],
+        &["plan", "tapas.yml", "-o", "x.sql"][..],
+        &["validate", "tapas.yml", "--explain"][..],
+        &["validate", "tapas.yml", "--target", "mysql://x/y"][..],
+        &["run", "tapas.yml", "--strict"][..],
+        &["run", "tapas.yml", "--explain"][..],
+    ] {
+        let output = tapas(args);
+        assert!(!output.status.success(), "{args:?} is refused");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("unexpected argument"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn the_old_mode_flags_are_gone() {
+    // `--plan` and `--validate` became subcommands, and `--explain` and `--strict` went with them.
+    for flag in ["--plan", "--validate", "--explain", "--strict"] {
+        let output = tapas(&[
+            "tapas.yml",
+            flag,
+            "--source",
+            "mysql://127.0.0.1:1/shop",
+            "-o",
+            "x.sql",
+        ]);
+        assert!(!output.status.success(), "{flag} is refused");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("unexpected argument '{flag}'")),
+            "{flag}: {stderr}"
+        );
+    }
 }

@@ -1,4 +1,4 @@
-//! What `--plan --source` prints about how many rows the sample will have, worked out from the
+//! What `tapas plan --source` prints about how many rows the sample will have, worked out from the
 //! source's catalog statistics alone.
 
 use std::cmp::Reverse;
@@ -102,7 +102,7 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
     Forecast { tables }
 }
 
-/// Returns what `--plan --source` prints: the forecast, one table per line, and the total.
+/// Returns what `tapas plan --source` prints: the forecast, one table per line, and the total.
 #[must_use]
 pub fn report(forecast: &Forecast) -> String {
     let mut out = String::from(

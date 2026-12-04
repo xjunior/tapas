@@ -1,5 +1,5 @@
 //! Tells whether a column's name suggests it holds sensitive data. It reads names only, so
-//! it's pure, and anything that needs the answer, such as the `--validate` lint, can ask.
+//! it's pure, and anything that needs the answer, such as the `tapas validate` lint, can ask.
 
 use std::mem;
 
