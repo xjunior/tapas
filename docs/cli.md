@@ -61,18 +61,11 @@ closes. `--tui` fails when stdout isn't a terminal.
 | --- | --- |
 | `--strict` | Fail on any warning. |
 
-### Replaced flags
+### Upgrading from the mode flags
 
-`--plan` and `--validate` became `tapas plan` and `tapas validate`. The old flags still work for one more release,
-hidden from `--help`. Each prints one line to stderr and runs the new subcommand:
-
-```
-warning: --plan is deprecated and will be removed in the next release; use `tapas plan` instead
-warning: --validate is deprecated and will be removed in the next release; use `tapas validate` instead
-```
-
-Change `tapas tapas.yml --validate --strict` to `tapas validate tapas.yml --strict`. Used without `--plan` or
-`--validate`, `--explain` and `--strict` fail with `--explain needs --plan` and `--strict needs --validate`.
+`--plan` and `--validate` are now `tapas plan` and `tapas validate`, and `--explain` and `--strict` belong to them. The
+old flags are gone: tapas refuses them as unexpected arguments. Change `tapas tapas.yml --validate --strict` to
+`tapas validate tapas.yml --strict`. A run needs no change.
 
 ## `tapas init`
 

@@ -46,7 +46,7 @@ and a few queries.
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `mysql/init.rs` | `tapas init`: the draft passes `validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
-| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, the default `run`, and the deprecated `--plan` and `--validate`. |
+| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
 
 Each one creates its own databases and drops them when it passes.
@@ -104,7 +104,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
-| `main`, `cli`, `legacy` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. `legacy` turns the deprecated `--plan` and `--validate` into their subcommands, with a warning; delete it, and the `legacy` field of `RunArgs`, in the release after. |
+| `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
 ### From config to plan
 

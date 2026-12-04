@@ -272,17 +272,6 @@ fn tapas(args: &[&str]) -> std::process::Output {
         .expect("the tapas binary runs")
 }
 
-/// Writes a scratch config named `name` with `yaml` in it and returns its path.
-fn scratch_config(name: &str, yaml: &str) -> String {
-    let dir = env::temp_dir().join("tapas-cli-tests");
-    fs::create_dir_all(&dir).expect("the scratch directory is made");
-    let path = dir.join(name);
-    fs::write(&path, yaml).expect("the scratch config is written");
-    path.to_str().expect("the path is UTF-8").to_string()
-}
-
-const TIDY: &str = "samplers:\n  - table: orders\n    limit: all\n";
-
 #[test]
 fn a_config_without_a_subcommand_is_a_run() {
     // No source anywhere: `run` is the only command that refuses for it, and it names itself.
@@ -366,6 +355,8 @@ fn an_option_of_another_subcommand_is_refused() {
         &["plan", "tapas.yml", "-o", "x.sql"][..],
         &["validate", "tapas.yml", "--explain"][..],
         &["validate", "tapas.yml", "--target", "mysql://x/y"][..],
+        &["run", "tapas.yml", "--strict"][..],
+        &["run", "tapas.yml", "--explain"][..],
     ] {
         let output = tapas(args);
         assert!(!output.status.success(), "{args:?} is refused");
@@ -374,119 +365,23 @@ fn an_option_of_another_subcommand_is_refused() {
     }
 }
 
-const PLAN_WARNING: &str = "warning: --plan is deprecated and will be removed in the next release; use `tapas plan` instead";
-const VALIDATE_WARNING: &str = "warning: --validate is deprecated and will be removed in the next release; use `tapas validate` instead";
-
 #[test]
-fn the_subcommands_print_no_deprecation_warning() {
-    let config = scratch_config("subcommand-quiet.yml", TIDY);
-    for name in ["plan", "validate"] {
-        let output = tapas(&[name, &config]);
-        assert!(output.status.success(), "{output:?}");
-        assert!(output.stderr.is_empty(), "{name}: {output:?}");
-    }
-}
-
-#[test]
-fn plan_as_a_flag_still_works_and_names_its_replacement() {
-    let config = scratch_config("legacy-plan.yml", TIDY);
-    let output = tapas(&[&config, "--plan"]);
-
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), PLAN_WARNING);
-    let new = tapas(&["plan", &config]);
-    assert_eq!(output.stdout, new.stdout, "the same plan");
-}
-
-#[test]
-fn validate_as_a_flag_still_works_with_strict_and_names_its_replacement() {
-    let config = scratch_config("legacy-validate.yml", TIDY);
-    let output = tapas(&[&config, "--validate", "--strict"]);
-
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim(),
-        VALIDATE_WARNING
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "valid: 1 tables, 1 samplers"
-    );
-
-    let tipped = scratch_config("legacy-validate-tip.yml", WITH_TIP);
-    let output = tapas(&[&tipped, "--validate", "--strict"]);
-    assert!(!output.status.success(), "--strict still fails on a tip");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.starts_with(VALIDATE_WARNING), "{stderr}");
-    assert!(
-        stderr
-            .trim_end()
-            .ends_with("Error: --strict: 1 warning found"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn the_old_flags_still_take_the_options_a_run_has() {
-    // The old modes accepted every option and ignored the ones they didn't use.
-    let config = scratch_config("legacy-ignored.yml", TIDY);
-    let output = tapas(&[
-        "--plan",
-        &config,
-        "-o",
-        "never-written.sql",
-        "--max-rows",
-        "5",
-    ]);
-    assert!(output.status.success(), "{output:?}");
-    let output = tapas(&[
-        &config,
-        "--validate",
-        "--connections",
-        "2",
-        "--chunk-size",
-        "9",
-    ]);
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-fn the_old_flags_are_hidden_from_help() {
-    let run = tapas(&["run", "--help"]);
-    let top = tapas(&["--help"]);
-    for text in [run.stdout, top.stdout] {
-        let text = String::from_utf8_lossy(&text);
-        assert!(
-            !text.contains("deprecated") && !text.contains("--plan"),
-            "{text}"
-        );
-    }
-}
-
-#[test]
-fn explain_and_strict_still_need_their_old_mode_with_the_old_message() {
-    let run = [
-        "--source",
-        "mysql://127.0.0.1:1/shop",
-        "-o",
-        "never-written.sql",
-    ];
-    let cases = [
-        (
-            "--explain",
-            "Error: --explain needs --plan; it adds to the plan's output, and a run doesn't use it",
-        ),
-        (
-            "--strict",
-            "Error: --strict needs --validate; it has nothing to fail otherwise",
-        ),
-    ];
-    for (flag, message) in cases {
-        // The config doesn't exist, so any other error would mean it got past the check.
-        let args = [&["no-such-config.yml", flag][..], &run].concat();
-        let output = tapas(&args);
-        assert!(!output.status.success(), "{flag} alone is refused");
+fn the_old_mode_flags_are_gone() {
+    // `--plan` and `--validate` became subcommands, and `--explain` and `--strict` went with them.
+    for flag in ["--plan", "--validate", "--explain", "--strict"] {
+        let output = tapas(&[
+            "tapas.yml",
+            flag,
+            "--source",
+            "mysql://127.0.0.1:1/shop",
+            "-o",
+            "x.sql",
+        ]);
+        assert!(!output.status.success(), "{flag} is refused");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(stderr.lines().last(), Some(message), "{flag}: {stderr}");
+        assert!(
+            stderr.contains(&format!("unexpected argument '{flag}'")),
+            "{flag}: {stderr}"
+        );
     }
 }

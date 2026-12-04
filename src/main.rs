@@ -12,7 +12,6 @@ use crate::cli::{
 };
 
 mod cli;
-mod legacy;
 
 /// Writes the starter config `tapas init` drafts, and says what to do with it.
 async fn init(args: InitArgs) -> Result<()> {
@@ -108,17 +107,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let started = Instant::now();
-    let command = match Cli::from_args().command {
-        Command::Run(run) => {
-            let redirected = legacy::redirect(run)?;
-            if let Some(warning) = redirected.warning {
-                eprintln!("{warning}");
-            }
-            redirected.command
-        }
-        other => other,
-    };
-    match command {
+    match Cli::from_args().command {
         Command::Run(args) => run(args, started).await,
         Command::Plan(args) => plan(args).await,
         Command::Validate(args) => validate(args).await,

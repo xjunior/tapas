@@ -11,8 +11,6 @@ use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
 
-use crate::legacy::Modes;
-
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 #[derive(Debug, Parser)]
 #[command(
@@ -108,7 +106,7 @@ pub struct Pool {
 
 /// The options of `tapas run`.
 #[derive(Debug, ClapArgs)]
-#[command(mut_arg("source", |arg| arg.required_unless_present_any(["plan", "validate"])))]
+#[command(mut_arg("source", |arg| arg.required(true)))]
 pub struct RunArgs {
     #[command(flatten)]
     pub shared: Shared,
@@ -117,7 +115,12 @@ pub struct RunArgs {
     pub pool: Pool,
 
     /// SQL file to write the sample to. A path ending in .gz is gzipped as it's written.
-    #[arg(long, short, required_unless_present_any = ["plan", "validate", "target"], conflicts_with = "target")]
+    #[arg(
+        long,
+        short,
+        required_unless_present = "target",
+        conflicts_with = "target"
+    )]
     pub output: Option<PathBuf>,
 
     /// Database to write the sample straight into, of the same kind as the source, as
@@ -163,12 +166,8 @@ pub struct RunArgs {
     /// that pull rows into it. Type to filter tables, Enter opens one. Needs a terminal. It
     /// reads only what the run already counts, so it asks the source for nothing and doesn't
     /// slow the run. The log lines wait until the screen closes.
-    #[arg(long, conflicts_with_all = ["plan", "validate"])]
+    #[arg(long)]
     pub tui: bool,
-
-    /// The deprecated `--plan` and `--validate`, kept for one release.
-    #[command(flatten)]
-    pub legacy: Modes,
 }
 
 /// The options of `tapas plan`.
@@ -483,6 +482,8 @@ mod tests {
         for args in [
             &["plan", "t.yml", "--strict"][..],
             &["validate", "t.yml", "--explain"][..],
+            &["run", "t.yml", "--strict", "--source", "x", "-o", "x.sql"][..],
+            &["run", "t.yml", "--plan", "--source", "x", "-o", "x.sql"][..],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
