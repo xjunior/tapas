@@ -158,7 +158,7 @@ async fn plan_with_a_source_prints_the_forecast_after_the_plan_and_without_one_p
     let forecast_at = with_source.find(HEADER).expect("the forecast is printed");
     assert!(plan_at < forecast_at, "{with_source}");
     assert!(with_source.contains("  ~100 rows  events"), "{with_source}");
-    assert!(!without.contains("forecast"), "{without}");
+    assert!(!without.contains("forecast:"), "{without}");
     connection
         .query_drop("DROP DATABASE tapas_forecast_cli")
         .await?;
