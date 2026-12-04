@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
+use super::entry::{self, Entry};
 use super::model::Model;
 use super::status::Status;
 use super::tab::Tab;
@@ -27,8 +28,19 @@ pub enum Outcome {
     Close,
 }
 
+/// How the tables are laid out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum View {
+    /// Each table under the tables it takes rows from.
+    #[default]
+    Tree,
+    /// One line per table, in the plan's order.
+    List,
+}
+
 #[derive(Debug, Default)]
 pub struct App {
+    view: View,
     filter: String,
     tab: Tab,
     open: bool,
@@ -41,6 +53,12 @@ impl App {
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// How the tables are laid out.
+    #[must_use]
+    pub fn view(&self) -> View {
+        self.view
     }
 
     /// The tab the list is on.
@@ -65,19 +83,22 @@ impl App {
         &mut self.table
     }
 
-    /// Returns the indexes into `model.tables` of the tables on the current tab whose name has
-    /// the filter in it, ignoring case.
+    /// Returns the rows to list: the tables on the current tab whose name has the filter in it,
+    /// ignoring case, laid out as the view says.
     #[must_use]
-    pub fn shown(&self, model: &Model, progress: &[SamplerProgress]) -> Vec<usize> {
+    pub fn shown(&self, model: &Model, progress: &[SamplerProgress]) -> Vec<Entry> {
         let needle = self.filter.to_lowercase();
-        let mut shown = Vec::new();
-        for (index, table) in model.tables.iter().enumerate() {
+        let mut matches = Vec::with_capacity(model.tables.len());
+        for table in &model.tables {
             let status = Status::of(table, &Summary::of(progress, &table.samplers));
-            if self.tab.includes(table, status) && table.name.to_lowercase().contains(&needle) {
-                shown.push(index);
-            }
+            matches.push(
+                self.tab.includes(table, status) && table.name.to_lowercase().contains(&needle),
+            );
         }
-        shown
+        match self.view {
+            View::Tree => entry::tree(model, &matches),
+            View::List => entry::flat(&matches),
+        }
     }
 
     /// Handles a key press made at `now`, when `shown` tables are listed.
@@ -91,6 +112,13 @@ impl App {
         let last = shown.saturating_sub(1);
         match key.code {
             KeyCode::Char('c') if control => return Outcome::Interrupt,
+            KeyCode::Char('t') if control => {
+                self.view = match self.view {
+                    View::Tree => View::List,
+                    View::List => View::Tree,
+                };
+                self.table.select(Some(0));
+            }
             KeyCode::Char(letter) if !control => {
                 self.filter.push(letter);
                 self.table.select(Some(0));
@@ -192,6 +220,14 @@ mod tests {
         (model, progress)
     }
 
+    /// The tables the app lists, as indexes into the model.
+    fn tables(app: &App, model: &Model, progress: &[SamplerProgress]) -> Vec<usize> {
+        app.shown(model, progress)
+            .iter()
+            .map(|row| row.table)
+            .collect()
+    }
+
     fn press(app: &mut App, code: KeyCode, shown: usize) -> Outcome {
         app.on_key(
             KeyEvent::new(code, KeyModifiers::NONE),
@@ -211,20 +247,20 @@ mod tests {
         let model = model(&["users", "Orders", "order_items", "invoices"]);
         let mut app = App::default();
         assert_eq!(
-            app.shown(&model, &[]),
+            tables(&app, &model, &[]),
             [0, 1, 2, 3],
             "no filter shows everything"
         );
 
         type_text(&mut app, "ORD", 4);
         assert_eq!(app.filter(), "ORD");
-        assert_eq!(app.shown(&model, &[]), [1, 2]);
+        assert_eq!(tables(&app, &model, &[]), [1, 2]);
 
         press(&mut app, KeyCode::Backspace, 2);
         press(&mut app, KeyCode::Backspace, 2);
         press(&mut app, KeyCode::Backspace, 2);
         assert_eq!(
-            app.shown(&model, &[]),
+            tables(&app, &model, &[]),
             [0, 1, 2, 3],
             "erasing it shows everything again"
         );
@@ -396,7 +432,7 @@ mod tests {
     fn each_tab_lists_the_tables_in_that_state() {
         let (model, progress) = run();
         let mut app = App::default();
-        let listed = |app: &App| app.shown(&model, &progress);
+        let listed = |app: &App| tables(app, &model, &progress);
         assert_eq!(listed(&app), [0, 1, 2, 3]);
 
         press(&mut app, KeyCode::Tab, 4);
@@ -417,7 +453,7 @@ mod tests {
             press(&mut app, KeyCode::Tab, 1);
         }
         assert_eq!(app.tab(), Tab::Done);
-        assert_eq!(app.shown(&model, &[]), [0]);
+        assert_eq!(tables(&app, &model, &[]), [0]);
     }
 
     #[test]
@@ -427,13 +463,13 @@ mod tests {
         press(&mut app, KeyCode::Tab, 4);
         type_text(&mut app, "o", 2);
         assert_eq!(
-            app.shown(&model, &progress),
+            tables(&app, &model, &progress),
             [3],
             "done also has an o, but it is not running"
         );
 
         type_text(&mut app, "x", 0);
-        assert_eq!(app.shown(&model, &progress), Vec::<usize>::new());
+        assert_eq!(tables(&app, &model, &progress), Vec::<usize>::new());
     }
 
     #[test]
@@ -445,5 +481,85 @@ mod tests {
 
         press(&mut app, KeyCode::Tab, 4);
         assert_eq!(app.selected(), 0, "the old position means nothing");
+    }
+
+    fn ctrl_t(app: &mut App, shown: usize) {
+        app.on_key(
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+            shown,
+            Instant::now(),
+        );
+    }
+
+    /// users has orders, which has items, and countries stands alone, in that plan order.
+    fn family() -> Model {
+        let mut model = model(&["users", "orders", "items", "countries"]);
+        model.tables[0].children = vec!["orders".to_string()];
+        model.tables[1].parents = vec!["users".to_string()];
+        model.tables[1].children = vec!["items".to_string()];
+        model.tables[2].parents = vec!["orders".to_string()];
+        model
+    }
+
+    #[test]
+    fn the_tree_is_the_default_and_ctrl_t_switches_to_the_list_and_back() {
+        let mut app = App::default();
+        assert_eq!(app.view(), View::Tree);
+
+        ctrl_t(&mut app, 4);
+        assert_eq!(app.view(), View::List);
+        assert_eq!(app.filter(), "", "Ctrl+T types nothing");
+        ctrl_t(&mut app, 4);
+        assert_eq!(app.view(), View::Tree);
+
+        press(&mut app, KeyCode::Char('t'), 4);
+        assert_eq!(app.view(), View::Tree, "a plain t is for the filter");
+        assert_eq!(app.filter(), "t");
+    }
+
+    #[test]
+    fn the_tree_nests_tables_and_the_list_does_not() {
+        let model = family();
+        let mut app = App::default();
+        let prefixes = |app: &App| -> Vec<String> {
+            app.shown(&model, &[])
+                .into_iter()
+                .map(|row| row.prefix)
+                .collect()
+        };
+        assert_eq!(prefixes(&app), ["", "└─ ", "   └─ ", ""]);
+
+        ctrl_t(&mut app, 4);
+        assert_eq!(prefixes(&app), ["", "", "", ""]);
+    }
+
+    #[test]
+    fn the_tree_keeps_the_parents_of_a_match_in_view() {
+        let model = family();
+        let mut app = App::default();
+        type_text(&mut app, "item", 4);
+        assert_eq!(
+            tables(&app, &model, &[]),
+            [0, 1, 2],
+            "its parents come along"
+        );
+
+        ctrl_t(&mut app, 3);
+        assert_eq!(
+            tables(&app, &model, &[]),
+            [2],
+            "the list shows the match alone"
+        );
+    }
+
+    #[test]
+    fn switching_the_view_goes_back_to_the_first_table() {
+        let mut app = App::default();
+        press(&mut app, KeyCode::Down, 4);
+        press(&mut app, KeyCode::Down, 4);
+        assert_eq!(app.selected(), 2);
+
+        ctrl_t(&mut app, 4);
+        assert_eq!(app.selected(), 0, "the rows are not the same ones");
     }
 }

@@ -243,13 +243,15 @@ the error.
 │ Total  ██████████████████░░░░░░░░░░░░  62%   18/29 samplers   1,284,903 rows │
 │        tables: 9 done · 4 running · 3 waiting · cycles: 1 (1 table)          │
 └──────────────────────────────────────────────────────────────────────────────┘
- [All 16]  Running 4  Waiting 3  Done 9  Cycles 1
- Filter: ord█   2 of 16
- Table                         Progress                 %           Rows  Samplers
- ✓ users                       ██████████████████████  100%        48,210  2/2
- ▶ orders                      ████████████░░░░░░░░░░   58%       612,004  1/3
- ↻ categories (cycle 1)        ███████████░░░░░░░░░░░  round 3      1,802  0/1
- · invoices                    ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
+ [All 16]  Running 4  Waiting 3  Done 9  Cycles 1               view: tree (ctrl+t)
+ Filter: █   16 of 16
+ Table                            Progress                 %           Rows  Samplers
+ ✓ users                          ██████████████████████  100%        48,210  2/2
+ ├─ ▶ orders                      ████████████░░░░░░░░░░   58%       612,004  1/3
+ │  └─ · invoices                 ░░░░░░░░░░░░░░░░░░░░░░    0%             0  0/2
+ └─ ✓ addresses                   ██████████████████████  100%        51,977  1/1
+ ↻ categories (cycle 1)           ███████████░░░░░░░░░░░  round 3      1,802  0/1
+ └─ · products ⤴ listed above
 ```
 
 The tab row counts the tables in each state. `Tab` and `Shift+Tab` switch between `All`, `Running`, `Waiting`, `Done`
@@ -257,8 +259,15 @@ and `Cycles`, and the list shows only that tab's tables. `Running` includes the 
 ones with nothing to extract, and `Cycles` lists every table in a [cycle](configuration.md#cycles), whatever its state.
 A table moves from one tab to the next as the run goes.
 
+The list is a tree by default: each table sits under the tables it takes rows from, so you can see what it waits on and
+what waits on it. A table with several parents is expanded under the first and shows `⤴ listed above` under the others.
+`Ctrl+T` switches to a flat list, one line per table in the order tapas runs them, and back. When a tab or the filter
+leaves out a table's parents, the tree keeps them, dimmed, so you can see where the match sits. The count after the
+filter, such as `16 of 16`, counts only the tables that match.
+
 Type to filter tables by name, within the tab. `↑` and `↓` move. `Enter` opens a sidebar with each sampler of the table,
-showing its progress, the rows it returned and wrote, and the tables it waits on. `Esc` closes the sidebar, then clears the filter.
+showing its progress, the rows it returned and wrote, and the tables it waits on. `Esc` closes the sidebar, then clears
+the filter.
 `Ctrl+C` stops the run as it does without `--tui`, and a target rolls back.
 
 The header counts the [cycles](configuration.md#cycles) and the tables in them. A table in a cycle carries its cycle's
