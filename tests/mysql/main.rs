@@ -9,6 +9,7 @@ mod cycles;
 mod dedupe;
 mod end_to_end;
 mod errors;
+mod explain;
 mod foreign_keys;
 mod full_children;
 mod max_rows;

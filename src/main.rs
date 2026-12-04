@@ -31,6 +31,13 @@ struct Args {
     #[arg(long)]
     plan: bool,
 
+    /// With --plan and a MySQL --source, ask the database how it would run each query that needs
+    /// no values from a parent, and list the ones that scan a whole table with the optimizer's
+    /// row estimate, largest first. It only plans the queries and reads no rows, so it is safe on
+    /// a large database. An estimate is only an estimate.
+    #[arg(long)]
+    explain: bool,
+
     /// Check that the YAML files are valid and plan without errors, then exit. It prints a summary
     /// and warnings, such as a `deps` on a table that keeps every row. It doesn't connect and
     /// needs no --since, so it suits CI. Rules that need the source's foreign keys are checked
@@ -144,6 +151,23 @@ fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     Ok(())
 }
 
+/// Fails if `--explain` was given without what it needs: `--plan`, and a MySQL `--source`.
+fn check_explain(explain: bool, plan: bool, source: Option<&str>) -> Result<()> {
+    if !explain {
+        return Ok(());
+    }
+    if !plan {
+        bail!("--explain needs --plan; it adds to the plan's output, and a run doesn't use it");
+    }
+    let Some(source) = source else {
+        bail!("--explain needs --source, since the source's optimizer does the explaining");
+    };
+    if Dialect::from_url(source) == Some(Dialect::Postgres) {
+        bail!("--explain works with a MySQL source only, not Postgres");
+    }
+    Ok(())
+}
+
 /// Fails if `--strict` was given without `--validate`, which is all it applies to.
 fn check_strict(strict: bool, validate: bool) -> Result<()> {
     if strict && !validate {
@@ -168,6 +192,7 @@ async fn main() -> Result<()> {
     // Before anything is read or connected to, so a refused run costs nothing.
     check_terminal(args.tui, io::stdout().is_terminal())?;
     check_strict(args.strict, args.validate)?;
+    check_explain(args.explain, args.plan, args.source.as_deref())?;
     let started = Instant::now();
 
     let config = Config::load(&args.configs)?;
@@ -209,6 +234,11 @@ async fn main() -> Result<()> {
             println!("foreign keys: not read, since --source wasn't given");
         }
         print!("{}", plan.describe(dialect));
+        if args.explain {
+            let source = args.source.as_deref().expect("--explain needs --source");
+            println!();
+            print!("{}", tapas::explain(&plan, source, args.connections).await?);
+        }
         return Ok(());
     }
 
@@ -280,6 +310,38 @@ mod tests {
             !follows_foreign_keys(true, Some(true)),
             "the command line wins over the config"
         );
+    }
+
+    #[test]
+    fn explain_needs_a_plan_and_a_mysql_source() {
+        let refused = |plan, source| {
+            check_explain(true, plan, source)
+                .expect_err("--explain is refused")
+                .to_string()
+        };
+
+        assert_eq!(
+            refused(false, Some("mysql://db/shop")),
+            "--explain needs --plan; it adds to the plan's output, and a run doesn't use it"
+        );
+        assert_eq!(
+            refused(true, None),
+            "--explain needs --source, since the source's optimizer does the explaining"
+        );
+        assert_eq!(
+            refused(true, Some("postgres://db/shop")),
+            "--explain works with a MySQL source only, not Postgres"
+        );
+    }
+
+    #[test]
+    fn explain_is_accepted_with_a_plan_and_a_mysql_source_and_otherwise_unasked() {
+        assert!(check_explain(true, true, Some("mysql://db/shop")).is_ok());
+        assert!(
+            check_explain(false, false, None).is_ok(),
+            "not asked for, not checked"
+        );
+        assert!(check_explain(false, true, Some("postgres://db/shop")).is_ok());
     }
 
     #[test]

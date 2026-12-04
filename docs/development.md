@@ -88,6 +88,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `sql` | Builds the queries, the `INSERT`s and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
 | `fake` | Makes fake values from a seed. |
+| `explain` | Formats what `--plan --explain` reports: the queries the source says scan a whole table. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
 | `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover and the foreign keys. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use indexmap::IndexSet;
+use hashbrown::{HashTable, hash_table};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
@@ -65,30 +65,58 @@ impl Default for Options {
 
 /// The distinct values of one kept column, in the order they were found, so a cycle can ask for
 /// just the values found since its last round.
+///
+/// There can be tens of millions of values, so they share one buffer instead of owning an
+/// allocation each: a value costs its bytes, the offset of its end and one slot of the index.
 #[derive(Debug, Clone, Default)]
 struct KeySet {
-    // One copy of each value: an `IndexSet` both dedupes and keeps the order.
-    values: IndexSet<Vec<u8>>,
+    /// Every value, one after another, in the order found.
+    bytes: Vec<u8>,
+    /// Where each value ends in `bytes`.
+    ends: Vec<usize>,
+    /// The position in `ends` of each value, found by the value's hash.
+    index: HashTable<usize>,
 }
 
 impl KeySet {
-    fn insert(&mut self, value: &[u8]) {
-        if !self.values.contains(value) {
-            self.values.insert(value.to_vec());
-        }
+    /// Remembers `value` unless it is already there. Returns whether it was new.
+    fn insert(&mut self, value: &[u8]) -> bool {
+        let Self { bytes, ends, index } = self;
+        let entry = index.entry(
+            xxh3::xxh3_64(value),
+            |&found| nth(bytes, ends, found) == value,
+            |&found| xxh3::xxh3_64(nth(bytes, ends, found)),
+        );
+        let hash_table::Entry::Vacant(slot) = entry else {
+            return false;
+        };
+        bytes.extend_from_slice(value);
+        ends.push(bytes.len());
+        slot.insert(ends.len() - 1);
+        true
     }
 
     /// Returns how many distinct values were found so far.
     #[must_use]
     fn found(&self) -> usize {
-        self.values.len()
+        self.ends.len()
     }
 
     /// Returns the values found after the first `from`, in the order they were found.
     #[must_use]
     fn values_from(&self, from: usize) -> Vec<Vec<u8>> {
-        self.values.as_slice()[from..].iter().cloned().collect()
+        let mut values = Vec::with_capacity(self.ends.len() - from);
+        for position in from..self.ends.len() {
+            values.push(nth(&self.bytes, &self.ends, position).to_vec());
+        }
+        values
     }
+}
+
+/// Returns value number `position` of a key set's `bytes`, which end at `ends`.
+fn nth<'bytes>(bytes: &'bytes [u8], ends: &[usize], position: usize) -> &'bytes [u8] {
+    let start = if position == 0 { 0 } else { ends[position - 1] };
+    &bytes[start..ends[position]]
 }
 
 #[derive(Debug, Clone, Default)]
@@ -119,22 +147,25 @@ impl TableState {
 /// It holds one entry per distinct value asked, which is at most the values children keep.
 #[derive(Debug, Default)]
 struct Requested {
-    asked: BTreeMap<(String, Columns), HashSet<Vec<u8>>>,
+    asked: BTreeMap<(String, Columns), KeySet>,
 }
 
 impl Requested {
     /// Returns the `values` no earlier call asked `table` for in `columns`, once each, and
     /// remembers them as asked.
     #[must_use]
-    fn unasked(&mut self, table: &str, columns: &Columns, values: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    fn unasked(
+        &mut self,
+        table: &str,
+        columns: &Columns,
+        mut values: Vec<Vec<u8>>,
+    ) -> Vec<Vec<u8>> {
         let asked = self
             .asked
             .entry((table.to_string(), columns.clone()))
             .or_default();
+        values.retain(|value| asked.insert(value));
         values
-            .into_iter()
-            .filter(|value| asked.insert(value.clone()))
-            .collect()
     }
 }
 
@@ -645,6 +676,8 @@ async fn run_queries(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) ->
         &deps,
         context.options.chunk_size,
     );
+    // The queries hold the values now. Keeping this copy through the run would hold them twice.
+    drop(deps);
     if let Some(board) = &context.board {
         board.start(index, queries.len(), sampler.row_cap());
     }
@@ -1258,6 +1291,39 @@ for a connection: SELECT 1"
         assert_eq!(keys.values_from(0), row(&[b"3", b"1", b"2"]));
         assert_eq!(keys.values_from(1), row(&[b"1", b"2"]));
         assert_eq!(keys.values_from(3), row(&[]));
+    }
+
+    #[test]
+    fn key_sets_survive_growth_and_keep_values_that_share_bytes_apart() {
+        let mut keys = KeySet::default();
+        keys.insert(b"");
+        keys.insert(b"1");
+        keys.insert(b"12");
+        keys.insert(b"1");
+        let distinct = 10_000;
+        for number in 0..distinct {
+            keys.insert(number.to_string().as_bytes());
+            keys.insert(number.to_string().as_bytes());
+        }
+
+        // "", "1" and "12" are among the numbers, except the empty value.
+        assert_eq!(keys.found(), distinct + 1);
+        let found = keys.values_from(0);
+        assert_eq!(found[..3], row(&[b"", b"1", b"12"]), "the order found");
+        assert_eq!(found[3], b"0", "later values follow in order");
+        assert_eq!(found.last(), Some(&b"9999".to_vec()));
+    }
+
+    #[test]
+    fn requested_values_keep_their_order_and_leave_the_input_values_alone() {
+        let mut requested = Requested::default();
+        let id = Columns::from("id");
+        let first = row(&[b"b", b"a", b"b"]);
+        assert_eq!(requested.unasked("t", &id, first), row(&[b"b", b"a"]));
+        assert_eq!(
+            requested.unasked("t", &id, row(&[b"c", b"a", b"d"])),
+            row(&[b"c", b"d"])
+        );
     }
 
     #[test]

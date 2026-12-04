@@ -146,3 +146,55 @@ fn strict_accepts_a_config_without_tips() {
         "valid: 1 tables, 1 samplers"
     );
 }
+
+/// Runs `tapas` with `args`, with no source URL in the environment, and returns what it printed to
+/// stderr and whether it succeeded.
+fn refused(args: &[&str]) -> (bool, String) {
+    let output = Command::new(tapas_bin())
+        .args(args)
+        .env_remove("TAPAS_SOURCE_URL")
+        .output()
+        .expect("the tapas binary runs");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    )
+}
+
+#[test]
+fn explain_is_refused_before_anything_is_read_without_a_plan_a_source_or_mysql() {
+    // The config doesn't exist and nothing listens on the source, so any other error would mean
+    // tapas got past the check.
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &[
+                "no-such-config.yml",
+                "--explain",
+                "--source",
+                "mysql://127.0.0.1:1/shop",
+                "-o",
+                "x.sql",
+            ],
+            "Error: --explain needs --plan; it adds to the plan's output, and a run doesn't use it",
+        ),
+        (
+            &["no-such-config.yml", "--plan", "--explain"],
+            "Error: --explain needs --source, since the source's optimizer does the explaining",
+        ),
+        (
+            &[
+                "no-such-config.yml",
+                "--plan",
+                "--explain",
+                "--source",
+                "postgres://127.0.0.1:1/shop",
+            ],
+            "Error: --explain works with a MySQL source only, not Postgres",
+        ),
+    ];
+    for (args, message) in cases {
+        let (succeeded, stderr) = refused(args);
+        assert!(!succeeded, "{args:?} is refused");
+        assert_eq!(stderr, message, "{args:?}");
+    }
+}

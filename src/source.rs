@@ -102,6 +102,30 @@ impl Source {
         }
     }
 
+    /// Asks the source how it would run `query`, which it only plans and never runs, and returns
+    /// the most rows the optimizer expects to read in a whole-table scan, or nothing when the
+    /// plan has none. The number is an estimate. Only MySQL is supported.
+    pub async fn explain(&self, query: &[u8]) -> Result<Option<u64>> {
+        use mysql_async::prelude::Queryable;
+
+        let Source::MySql(pool) = self else {
+            bail!("explaining queries works with a MySQL source only, not Postgres");
+        };
+        let mut explained = b"EXPLAIN ".to_vec();
+        explained.extend_from_slice(query);
+        let plan: Vec<Row> = pool.get_conn().await?.query(explained).await?;
+        let mut largest: Option<u64> = None;
+        for row in plan {
+            let access: Option<String> = row.get_opt("type").and_then(Result::ok).flatten();
+            if access.as_deref() != Some("ALL") {
+                continue;
+            }
+            let rows: Option<u64> = row.get_opt("rows").and_then(Result::ok).flatten();
+            largest = largest.max(Some(rows.unwrap_or(0)));
+        }
+        Ok(largest)
+    }
+
     /// Returns the columns of `tables` in the current database, per table, in their order.
     pub async fn columns(&self, tables: &[&str]) -> Result<BTreeMap<String, Vec<ColumnInfo>>> {
         use mysql_async::prelude::Queryable;

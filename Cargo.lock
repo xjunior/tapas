@@ -1921,7 +1921,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "glob",
- "indexmap",
+ "hashbrown",
  "mysql_async",
  "ratatui",
  "serde",
