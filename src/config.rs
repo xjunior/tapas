@@ -64,6 +64,15 @@ impl Sanitize {
         self.columns.is_empty() && self.tables.values().all(Vec::is_empty)
     }
 
+    /// Returns whether any rule makes `fake` values, which start from the run's sanitize seed.
+    #[must_use]
+    pub fn uses_fakes(&self) -> bool {
+        let rules = self.columns.iter().chain(self.tables.values().flatten());
+        rules
+            .into_iter()
+            .any(|rule| matches!(rule.replacement, Replacement::Fake(_)))
+    }
+
     /// Adds `other`'s rules. Fails if both have `columns`, or set the same column of a table.
     fn merge(&mut self, other: Self) -> Result<()> {
         if let (Some(mine), Some(theirs)) = (self.columns.first(), other.columns.first()) {
@@ -1516,6 +1525,26 @@ sanitize:
         dir.write("a.yml", "samplers: []\n")?;
         let error = Config::load(&[dir.pattern("*.yml")]).expect_err("a.yml has no samplers");
         assert_eq!(error.to_string(), "no samplers defined");
+        Ok(())
+    }
+
+    #[test]
+    fn only_fake_rules_use_the_seed() -> Result<()> {
+        let uses_fakes = |sanitize: &str| -> Result<bool> {
+            let config: Config =
+                format!("samplers:\n  - table: users\n    limit: all\nsanitize:\n{sanitize}")
+                    .parse()?;
+            Ok(config.sanitize.uses_fakes())
+        };
+        assert!(!uses_fakes("  columns: {}\n")?, "no rules, no fakes");
+        assert!(!uses_fakes(
+            "  columns:\n    a: keep\n    b: null\n    c: { value: x }\n    d: { template: \"{a}\" }\n"
+        )?);
+        assert!(uses_fakes("  columns:\n    email: { fake: email }\n")?);
+        assert!(
+            uses_fakes("  tables:\n    users:\n      email: { fake: email }\n")?,
+            "a rule for one table counts too"
+        );
         Ok(())
     }
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::{env, fs, process};
 
 use anyhow::{Context, Result, bail};
+use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
@@ -741,6 +742,262 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
     )
     .await
     .context("tapas left its connection to the target open")?;
+
+    drop_databases(&admin, databases).await
+}
+
+// Users 291-300, their managers 191-200 and theirs 91-100, the countries, and every order of them.
+const RERUN_SAMPLERS: &str = r#"
+samplers:
+  - table: countries
+    limit: all
+  - table: users
+    limit: all
+    where: id > 290
+    deps:
+      manager_id: users.id
+  - table: orders
+    of:
+      user_id: users.id
+"#;
+
+/// Samples `samplers` of the first database into the second.
+async fn rerun(
+    base: &str,
+    databases: [&str; 2],
+    samplers: &str,
+    options: Options,
+) -> Result<BTreeMap<String, u64>> {
+    let config: Config = samplers.parse()?;
+    tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/{}", databases[0]),
+        2,
+        &Output::Database(format!("{base}/{}", databases[1])),
+        options,
+    )
+    .await
+}
+
+/// The number of rows of `table`.
+async fn count(client: &Client, table: &str) -> Result<String> {
+    scalar(client, &format!("SELECT count(*) FROM {table}")).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rerun_onto_the_same_target_adds_nothing_and_a_table_without_a_key_repeats() -> Result<()>
+{
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_rerun_source", "tapas_pg_rerun_target"];
+    let admin = create_databases(&base, databases).await?;
+    let (source, target) = (
+        connect(&format!("{base}/{}", databases[0])).await?,
+        connect(&format!("{base}/{}", databases[1])).await?,
+    );
+    for client in [&source, &target] {
+        client
+            .batch_execute("CREATE TABLE audits (note text)")
+            .await?;
+    }
+    source
+        .batch_execute("INSERT INTO audits VALUES ('a'), ('b')")
+        .await?;
+    let samplers = format!("{RERUN_SAMPLERS}  - table: audits\n    limit: all\n");
+
+    for (on_conflict, transaction) in [
+        (Conflict::Skip, Transaction::Run),
+        (Conflict::Update, Transaction::Run),
+        (Conflict::Skip, Transaction::Table),
+        (Conflict::Update, Transaction::Table),
+    ] {
+        let options = Options {
+            on_conflict,
+            transaction,
+            ..Options::default()
+        };
+        rerun(&base, databases, &samplers, options).await?;
+    }
+    for (table, expected) in [("countries", "5"), ("users", "30"), ("orders", "90")] {
+        assert_eq!(
+            count(&target, table).await?,
+            expected,
+            "{table} after four runs onto the same target"
+        );
+    }
+    assert_eq!(
+        count(&target, "audits").await?,
+        "8",
+        "a table with no primary key can't clash, so each of the four runs adds its two rows"
+    );
+    assert_copied(&source, &target, "users").await?;
+    assert_references_hold(&target).await?;
+
+    drop_databases(&admin, databases).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skip_keeps_the_targets_row_and_update_overwrites_it() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_conflict_source", "tapas_pg_conflict_target"];
+    let admin = create_databases(&base, databases).await?;
+    let target = connect(&format!("{base}/{}", databases[1])).await?;
+    let name_of_user_300 = r#"SELECT "displayName" FROM users WHERE id = 300"#;
+
+    rerun(&base, databases, RERUN_SAMPLERS, Options::default()).await?;
+    let original = scalar(&target, name_of_user_300).await?;
+    target
+        .batch_execute(r#"UPDATE users SET "displayName" = 'changed' WHERE id = 300"#)
+        .await?;
+
+    rerun(&base, databases, RERUN_SAMPLERS, Options::default()).await?;
+    assert_eq!(
+        scalar(&target, name_of_user_300).await?,
+        "changed",
+        "skip keeps the target's row"
+    );
+
+    let update = Options {
+        on_conflict: Conflict::Update,
+        ..Options::default()
+    };
+    rerun(&base, databases, RERUN_SAMPLERS, update).await?;
+    assert_eq!(
+        scalar(&target, name_of_user_300).await?,
+        original,
+        "update restores the sample's row"
+    );
+    assert_eq!(count(&target, "users").await?, "30");
+
+    // A conflict doesn't hide another error: this row breaks a constraint of its own.
+    target
+        .batch_execute("ALTER TABLE orders ADD CONSTRAINT small CHECK (total < 20) NOT VALID")
+        .await?;
+    let error = rerun(&base, databases, RERUN_SAMPLERS, Options::default())
+        .await
+        .expect_err("orders totalling 28.5 break the check");
+    assert!(format!("{error:#}").contains("small"), "{error:#}");
+
+    drop_databases(&admin, databases).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn debug_runs_a_refused_statement_row_by_row_with_its_conflict_clause() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_rerun_debug_source", "tapas_pg_rerun_debug_target"];
+    let admin = create_databases(&base, databases).await?;
+    connect(&format!("{base}/{}", databases[1]))
+        .await?
+        .batch_execute("ALTER TABLE orders ADD CONSTRAINT small CHECK (total < 28)")
+        .await?;
+
+    for (on_conflict, clause) in [
+        (Conflict::Skip, "\nON CONFLICT DO NOTHING;"),
+        (
+            Conflict::Update,
+            "\nON CONFLICT (\"id\") DO UPDATE SET \"user_id\" = EXCLUDED.\"user_id\", \
+             \"total\" = EXCLUDED.\"total\", \"placed_at\" = EXCLUDED.\"placed_at\";",
+        ),
+    ] {
+        let options = Options {
+            debug: true,
+            on_conflict,
+            ..Options::default()
+        };
+        let samplers = "samplers:\n  - table: orders\n    limit: all\n";
+        let error = rerun(&base, databases, samplers, options)
+            .await
+            .expect_err("the target refuses totals of 28 and over");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'28.5'") && message.contains(clause),
+            "{on_conflict:?} shows the refused row with its clause: {message}"
+        );
+        assert!(
+            !message.contains("),\n("),
+            "{on_conflict:?} leaves out the other rows: {message}"
+        );
+    }
+
+    drop_databases(&admin, databases).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_keeps_the_tables_it_finished_and_a_rerun_completes_the_sample() -> Result<()>
+{
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_tables_source", "tapas_pg_tables_target"];
+    let admin = create_databases(&base, databases).await?;
+    let target = connect(&format!("{base}/{}", databases[1])).await?;
+    // Users follow their managers, so they are a cycle of one table. The target refuses the
+    // managers found in the last round, 91-100, after the rounds before them were sent.
+    target
+        .batch_execute("ALTER TABLE users ADD CONSTRAINT no_top CHECK (id NOT BETWEEN 91 AND 100)")
+        .await?;
+
+    let run = Options {
+        transaction: Transaction::Run,
+        ..Options::default()
+    };
+    rerun(&base, databases, RERUN_SAMPLERS, run)
+        .await
+        .expect_err("the target refuses users 91-100");
+    for table in ["countries", "users", "orders"] {
+        assert_eq!(
+            count(&target, table).await?,
+            "0",
+            "{table} after a failed run"
+        );
+    }
+
+    let per_table = Options {
+        transaction: Transaction::Table,
+        ..Options::default()
+    };
+    rerun(&base, databases, RERUN_SAMPLERS, per_table)
+        .await
+        .expect_err("the target refuses users 91-100");
+    assert_eq!(
+        count(&target, "countries").await?,
+        "5",
+        "countries finished before the failure"
+    );
+    for table in ["users", "orders"] {
+        assert_eq!(
+            count(&target, table).await?,
+            "0",
+            "{table} didn't finish, and the users' cycle commits as a whole"
+        );
+    }
+
+    target
+        .batch_execute("ALTER TABLE users DROP CONSTRAINT no_top")
+        .await?;
+    rerun(&base, databases, RERUN_SAMPLERS, per_table).await?;
+    for (table, expected) in [("countries", "5"), ("users", "30"), ("orders", "90")] {
+        assert_eq!(
+            count(&target, table).await?,
+            expected,
+            "{table} after the rerun"
+        );
+    }
+
+    // The failed run in `Transaction::Table` mode skipped the sequences' footer, which the rerun
+    // ran at its end.
+    let next: i64 = scalar(&target, "SELECT nextval('orders_id_seq')")
+        .await?
+        .parse()?;
+    assert!(
+        next > 900,
+        "orders' sequence moved past the copied rows: {next}"
+    );
 
     drop_databases(&admin, databases).await
 }

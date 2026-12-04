@@ -15,6 +15,7 @@ mod max_rows;
 mod reach;
 mod references;
 mod repeated_requests;
+mod rerun;
 mod sanitize;
 mod support;
 mod target;

@@ -17,13 +17,14 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
+use crate::output::{Conflict, Message, Transaction};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
-use crate::sql::{self, Allowed, Dep, Kind};
+use crate::sql::{self, Allowed, Dep, Kind, OnConflict};
 
-/// How the extraction runs: how it splits its queries and statements, and where fake values
-/// start from.
+/// How a run goes: how it splits its queries and statements, where fake values start from, and
+/// what a target database does with the statements.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     /// Each `IN (...)` list holds at most this many values. It must be at least 1.
@@ -40,6 +41,11 @@ pub struct Options {
     /// The run fails once it has written more rows than this, across all tables. Without one,
     /// there is no cap.
     pub max_rows: Option<u64>,
+    /// What an INSERT into a target database does with a row the table already has. A SQL file
+    /// always gets plain INSERTs, whatever this says.
+    pub on_conflict: Conflict,
+    /// When a target database commits.
+    pub transaction: Transaction,
 }
 
 impl Default for Options {
@@ -51,6 +57,8 @@ impl Default for Options {
             debug: false,
             log_queries: false,
             max_rows: None,
+            on_conflict: Conflict::Skip,
+            transaction: Transaction::Run,
         }
     }
 }
@@ -213,7 +221,7 @@ struct Shared {
     plan: Plan,
     source: Source,
     options: Options,
-    output: mpsc::Sender<Vec<u8>>,
+    output: mpsc::Sender<Message>,
     sanitizer: Sanitizer,
     tables: HashMap<String, Mutex<TableState>>,
     /// Keys of named samplers' own rows; only `keys` is used.
@@ -235,7 +243,7 @@ impl Shared {
         source: Source,
         options: Options,
         sanitizer: Sanitizer,
-        output: mpsc::Sender<Vec<u8>>,
+        output: mpsc::Sender<Message>,
         board: Option<Arc<Board>>,
     ) -> Self {
         let tables = plan
@@ -283,14 +291,15 @@ pub async fn extract(
     source: Source,
     options: Options,
     sanitizer: Sanitizer,
-    output: mpsc::Sender<Vec<u8>>,
+    output: mpsc::Sender<Message>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     let mut context = Shared::new(plan, source, options, sanitizer, output, board);
     if let Some(board) = &context.board {
         board.activity().set_phase(Phase::ReadingKeys);
     }
-    context.primary_keys = primary_keys(&context.plan, &context.source).await?;
+    context.primary_keys =
+        primary_keys(&context.plan, &context.source, context.options.on_conflict).await?;
     if let Some(board) = &context.board {
         board.activity().set_phase(Phase::Extracting);
     }
@@ -348,6 +357,12 @@ pub async fn extract(
             log(&context, &format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
+        // One per finished sampler or cycle, so the tables of a cycle commit together.
+        context
+            .output
+            .send(Message::Checkpoint)
+            .await
+            .map_err(|_| anyhow!("the output stopped taking statements"))?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -358,17 +373,23 @@ pub async fn extract(
     Ok(rows)
 }
 
-/// Reads the primary keys of the tables that drop duplicate rows, which tell rows apart by their
-/// key. Reads nothing when no table drops duplicates.
-async fn primary_keys(plan: &Plan, source: &Source) -> Result<HashMap<String, Vec<String>>> {
-    if !plan.tables.values().any(|table| table.dedupe) {
+/// Reads the primary keys of the tables that need them: the ones that drop duplicate rows, which
+/// tell rows apart by their key, and, when `on_conflict` is `Update`, every table, since a write
+/// that overwrites rows needs to know which row a new one clashes with. Reads nothing otherwise.
+async fn primary_keys(
+    plan: &Plan,
+    source: &Source,
+    on_conflict: Conflict,
+) -> Result<HashMap<String, Vec<String>>> {
+    let updates = on_conflict == Conflict::Update;
+    if !updates && !plan.tables.values().any(|table| table.dedupe) {
         return Ok(HashMap::new());
     }
     let mut keys = source.primary_keys().await?;
     Ok(plan
         .tables
         .iter()
-        .filter(|(_, table)| table.dedupe)
+        .filter(|(_, table)| updates || table.dedupe)
         .filter_map(|(name, _)| keys.remove(name).map(|key| (name.clone(), key)))
         .collect())
 }
@@ -1044,9 +1065,17 @@ async fn write_batch(
     }
 
     if !rows.is_empty() {
+        let on_conflict = match context.options.on_conflict {
+            Conflict::Fail => OnConflict::Fail,
+            Conflict::Skip => OnConflict::Skip,
+            Conflict::Update => OnConflict::Update {
+                key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
+            },
+        };
+        let statement = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
         context
             .output
-            .send(sql::insert(context.source.dialect(), table, names, &rows))
+            .send(Message::Statement(statement))
             .await
             .map_err(|_| anyhow!("the output stopped taking statements"))?;
     }
@@ -1264,7 +1293,10 @@ for a connection: SELECT 1"
         let mut context = Shared::new(
             plan,
             source,
-            Options::default(),
+            Options {
+                on_conflict: Conflict::Fail,
+                ..Options::default()
+            },
             Sanitizer::default(),
             output,
             None,
@@ -1282,8 +1314,10 @@ for a connection: SELECT 1"
         }
         drop(context);
         let mut statements = String::new();
-        while let Some(statement) = written.recv().await {
-            statements.push_str(&String::from_utf8(statement)?);
+        while let Some(message) = written.recv().await {
+            if let Message::Statement(statement) = message {
+                statements.push_str(&String::from_utf8(statement)?);
+            }
         }
         Ok(statements)
     }

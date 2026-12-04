@@ -10,7 +10,7 @@ use crate::activity::Phase;
 use crate::board::Board;
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
-use crate::output::{Outcome, Output, Sink};
+use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
 use crate::sanitize::{Sanitizer, Seed};
@@ -128,6 +128,24 @@ async fn run_on(
         }
     }
 
+    if options.transaction == Transaction::Table
+        && options.sanitize_seed.is_none()
+        && plan.sanitize.uses_fakes()
+    {
+        bail!(
+            "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and \
+             a re-run with another seed would fake the same person differently"
+        );
+    }
+    // A SQL file isn't loaded yet, so there is no row to clash with: it keeps plain INSERTs.
+    let options = match output {
+        Output::File(_) => Options {
+            on_conflict: Conflict::Fail,
+            ..options
+        },
+        Output::Database(_) => options,
+    };
+
     let source = Source::try_new(dialect, source_url, connections)?;
 
     // Checked before the output opens, so a bad rule leaves nothing behind.
@@ -167,6 +185,7 @@ async fn run_on(
         dialect,
         &tables,
         options.debug,
+        options.transaction,
         ctrl_c.interrupt(),
         activity,
     )
@@ -310,6 +329,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::output::Transaction;
 
     #[test]
     fn same_database_compares_host_port_and_database() {
@@ -397,6 +417,56 @@ mod tests {
             !Path::new("never-written.sql.partial").exists(),
             "nothing is written"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn table_transactions_refuse_fakes_without_a_seed() -> anyhow::Result<()> {
+        let plan = |sanitize: &str| -> anyhow::Result<Plan> {
+            let config = format!("samplers:\n  - table: users\n    limit: all\n{sanitize}");
+            Plan::try_new(config.parse()?, None)
+        };
+        let fakes = "sanitize:\n  columns:\n    email: { fake: email }\n";
+        let others = "sanitize:\n  columns:\n    a: keep\n    b: null\n    c: { value: x }\n";
+        let run = |plan: Plan, seed: Option<Seed>| async move {
+            let options = Options {
+                transaction: Transaction::Table,
+                sanitize_seed: seed,
+                ..Options::default()
+            };
+            // Nothing listens on the source: reaching it would be another error.
+            run(
+                plan,
+                "mysql://127.0.0.1:1/shop",
+                1,
+                &Output::Database("mysql://127.0.0.1:1/copy".to_string()),
+                options,
+            )
+            .await
+        };
+
+        let error = run(plan(fakes)?, None)
+            .await
+            .expect_err("fakes without a seed differ from run to run");
+        assert_eq!(
+            error.to_string(),
+            "--transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and \
+             a re-run with another seed would fake the same person differently"
+        );
+
+        // With a seed, or with rules that don't use one, the run goes on to connect.
+        let seed: Seed = "pepper".parse().map_err(anyhow::Error::msg)?;
+        for (why, plan, seed) in [
+            ("a seed", plan(fakes)?, Some(seed)),
+            ("no fakes", plan(others)?, None),
+            ("no rules", plan("")?, None),
+        ] {
+            let error = run(plan, seed).await.expect_err("nothing listens");
+            assert!(
+                !error.to_string().contains("--sanitize-seed"),
+                "{why}: {error}"
+            );
+        }
         Ok(())
     }
 }

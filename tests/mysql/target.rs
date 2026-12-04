@@ -153,7 +153,7 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
         .expect_err("the target has no name column");
     let message = format!("{error:#}");
     assert!(
-        message.contains(", 'ana');"),
+        message.contains(", 'ana')\nON DUPLICATE KEY UPDATE `id` = `id`;"),
         "shows the refused statement's values with debug: {message}"
     );
 
@@ -198,7 +198,10 @@ async fn debug_shows_the_row_the_target_refused() -> Result<()> {
     .expect_err("the target's names are too short");
     let message = format!("{error:#}");
     assert!(
-        message.contains("running INSERT INTO `users` (`id`, `name`) VALUES\n(3, 'Maximiliana');"),
+        message.contains(
+            "running INSERT INTO `users` (`id`, `name`) VALUES\n(3, 'Maximiliana')\n\
+             ON DUPLICATE KEY UPDATE `id` = `id`;"
+        ),
         "shows the refused row: {message}"
     );
     assert!(
