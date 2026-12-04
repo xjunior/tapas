@@ -1,6 +1,7 @@
 //! Pulls a sample out of a MySQL or Postgres database into a SQL file or another database of the
 //! same kind, keeping every reference intact.
 
+pub mod activity;
 pub mod board;
 pub mod config;
 pub mod extract;

@@ -28,6 +28,8 @@ pub struct TableInfo {
 #[derive(Debug, Clone, Default)]
 pub struct SamplerInfo {
     pub origin: String,
+    /// The table it reads.
+    pub table: String,
     /// The tables whose rows it needs before it can start.
     pub waits_on: Vec<String>,
 }
@@ -50,6 +52,7 @@ impl Model {
                 }
                 SamplerInfo {
                     origin: sampler.origin.clone(),
+                    table: sampler.table.clone(),
                     waits_on,
                 }
             })
@@ -122,6 +125,7 @@ samplers:
             "origin: {}",
             sampler.origin
         );
+        assert_eq!(sampler.table, "orders", "the table its queries read");
         assert_eq!(model.extracting().len(), 2);
         Ok(())
     }

@@ -4,6 +4,7 @@ use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, anyhow};
@@ -15,6 +16,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
+use crate::activity::Activity;
 use crate::interrupt::Interrupt;
 use crate::postgres;
 use crate::sql::{self, Dialect};
@@ -54,6 +56,40 @@ impl Display for Output {
     }
 }
 
+/// The most statements waiting for a writer. When it is full, the queries wait for the writer
+/// instead of filling memory.
+const QUEUE: usize = 256;
+
+/// Tells an [`Activity`], when there is one, what a writer is doing. It adds an atomic store or
+/// two per statement, which holds hundreds of rows.
+#[derive(Debug, Clone, Default)]
+struct WriterReport {
+    activity: Option<Arc<Activity>>,
+}
+
+impl WriterReport {
+    /// Says how many statements wait for the writer.
+    fn waiting(&self, statements: usize) {
+        if let Some(activity) = &self.activity {
+            activity.set_writer_queue(statements, QUEUE);
+        }
+    }
+
+    /// Says the writer started a statement.
+    fn began(&self) {
+        if let Some(activity) = &self.activity {
+            activity.writer_began();
+        }
+    }
+
+    /// Says the writer finished its statement.
+    fn ended(&self) {
+        if let Some(activity) = &self.activity {
+            activity.writer_ended();
+        }
+    }
+}
+
 /// What `finish` does with the statements written so far.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
@@ -77,26 +113,30 @@ pub enum Sink {
 impl Sink {
     /// Opens `output` for the INSERTs into `tables`, written in `dialect`. With `debug`, a
     /// statement the target refuses shows in full in the error. A target database stops and rolls
-    /// back when `interrupt` fires. Returns the sink and the sender to send statements through.
+    /// back when `interrupt` fires. The writer tells `activity`, when there is one, how many
+    /// statements wait and which one it runs. Returns the sink and the sender to send statements
+    /// through.
     pub async fn open(
         output: &Output,
         dialect: Dialect,
         tables: &[&str],
         debug: bool,
         interrupt: Interrupt,
+        activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         Ok(match (output, dialect) {
             (Output::File(path), Dialect::MySql | Dialect::Postgres) => {
-                let (file, sender) = SqlFile::create(path, dialect, tables)?;
+                let (file, sender) = SqlFile::create(path, dialect, tables, activity)?;
                 (Sink::File(file), sender)
             }
             (Output::Database(url), Dialect::MySql) => {
-                let (target, sender) = MySqlTarget::connect(url, debug, interrupt).await?;
+                let (target, sender) =
+                    MySqlTarget::connect(url, debug, interrupt, activity).await?;
                 (Sink::MySql(target), sender)
             }
             (Output::Database(url), Dialect::Postgres) => {
                 let (target, sender) =
-                    PostgresTarget::connect(url, tables, debug, interrupt).await?;
+                    PostgresTarget::connect(url, tables, debug, interrupt, activity).await?;
                 (Sink::Postgres(target), sender)
             }
         })
@@ -129,12 +169,14 @@ pub struct SqlFile {
 
 impl SqlFile {
     /// Creates `<path>.partial` and starts the thread that writes to it the INSERTs into
-    /// `tables`, between the settings `dialect` needs to load them. Returns the file and the
-    /// sender to send statements through.
+    /// `tables`, between the settings `dialect` needs to load them. The thread tells `activity`,
+    /// when there is one, what it does. Returns the file and the sender to send statements
+    /// through.
     pub fn create(
         path: &Path,
         dialect: Dialect,
         tables: &[&str],
+        activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         use std::io::Write;
 
@@ -142,17 +184,20 @@ impl SqlFile {
         let partial = PathBuf::from(format!("{}.partial", path.display()));
         let file =
             File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
-        let (sender, receiver) = mpsc::channel::<Vec<u8>>(256);
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>(QUEUE);
         let header = sql::file_header(dialect);
         let footer = sql::file_footer(dialect, tables);
+        let report = WriterReport { activity };
 
         let thread = thread::spawn(move || -> Result<()> {
             let out = BufWriter::with_capacity(1 << 20, file);
             match encoding {
-                Encoding::Plain => write_statements(out, header, &footer, receiver)?.flush()?,
+                Encoding::Plain => {
+                    write_statements(out, header, &footer, receiver, &report)?.flush()?
+                }
                 Encoding::Gzip => {
                     let gzip = GzEncoder::new(out, Compression::fast());
-                    write_statements(gzip, header, &footer, receiver)?
+                    write_statements(gzip, header, &footer, receiver, &report)?
                         .finish()?
                         .flush()?
                 }
@@ -214,16 +259,20 @@ impl Encoding {
 }
 
 /// Writes `header`, every statement `receiver` gets, and `footer` to `out`, and returns `out` for
-/// the caller to flush or finish.
+/// the caller to flush or finish. Tells `report` what it does.
 fn write_statements<W: io::Write>(
     mut out: W,
     header: &[u8],
     footer: &[u8],
     mut receiver: mpsc::Receiver<Vec<u8>>,
+    report: &WriterReport,
 ) -> io::Result<W> {
     out.write_all(header)?;
     while let Some(statement) = receiver.blocking_recv() {
+        report.waiting(receiver.len());
+        report.began();
         out.write_all(&statement)?;
+        report.ended();
     }
     out.write_all(footer)?;
     Ok(out)
@@ -235,17 +284,20 @@ fn write_statements<W: io::Write>(
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct MySqlTarget {
     task: TaskHandle<Result<Conn>>,
+    report: WriterReport,
 }
 
 impl MySqlTarget {
     /// Connects to the database at `url`, starts a transaction, and starts the task that runs
     /// the statements. With `debug`, a refused statement shows in full in the error. When
-    /// `interrupt` fires, it finishes the statement it runs, rolls back and stops. Returns the
-    /// target and the sender to send statements through.
+    /// `interrupt` fires, it finishes the statement it runs, rolls back and stops. The task tells
+    /// `activity`, when there is one, what it does. Returns the target and the sender to send
+    /// statements through.
     pub async fn connect(
         url: &str,
         debug: bool,
         mut interrupt: Interrupt,
+        activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         let connection_options = Opts::from_url(url).context("parsing the target URL")?;
         let mut connection = Conn::new(connection_options)
@@ -264,26 +316,35 @@ impl MySqlTarget {
             .await
             .context("starting a transaction on the target")?;
 
-        let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(256);
-        let task = tokio::spawn(async move {
-            loop {
-                let statement = tokio::select! {
-                    biased;
-                    () = interrupt.first() => {
-                        return Err(abandon_mysql(connection, anyhow!("interrupted")).await);
+        let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(QUEUE);
+        let report = WriterReport { activity };
+        let task = tokio::spawn({
+            let report = report.clone();
+            async move {
+                loop {
+                    let statement = tokio::select! {
+                        biased;
+                        () = interrupt.first() => {
+                            return Err(abandon_mysql(connection, anyhow!("interrupted")).await);
+                        }
+                        statement = receiver.recv() => statement,
+                    };
+                    let Some(statement) = statement else {
+                        return Ok(connection);
+                    };
+                    report.waiting(receiver.len());
+                    report.began();
+                    let ran = connection.query_drop(statement.as_slice()).await;
+                    report.ended();
+                    if let Err(error) = ran {
+                        let refusal =
+                            mysql_refusal(&mut connection, &statement, error, debug).await;
+                        return Err(abandon_mysql(connection, refusal).await);
                     }
-                    statement = receiver.recv() => statement,
-                };
-                let Some(statement) = statement else {
-                    return Ok(connection);
-                };
-                if let Err(error) = connection.query_drop(statement.as_slice()).await {
-                    let refusal = mysql_refusal(&mut connection, &statement, error, debug).await;
-                    return Err(abandon_mysql(connection, refusal).await);
                 }
             }
         });
-        Ok((Self { task }, sender))
+        Ok((Self { task, report }, sender))
     }
 
     /// Waits for every statement to run, then commits, or rolls back unless the `outcome` is
@@ -300,10 +361,12 @@ impl MySqlTarget {
             .context("writing to the target")?;
         match outcome {
             Outcome::Keep => {
+                self.report.began();
                 connection
                     .query_drop("COMMIT")
                     .await
                     .context("committing to the target")?;
+                self.report.ended();
             }
             Outcome::Discard => {
                 connection.query_drop("ROLLBACK").await.ok();
@@ -321,18 +384,21 @@ impl MySqlTarget {
 pub struct PostgresTarget {
     task: TaskHandle<Result<Client>>,
     footer: String,
+    report: WriterReport,
 }
 
 impl PostgresTarget {
     /// Connects to the database at `url`, starts a transaction, and starts the task that runs
     /// the INSERTs into `tables`. With `debug`, a refused statement shows in full in the error.
-    /// When `interrupt` fires, it finishes the statement it runs, rolls back and stops. Returns
-    /// the target and the sender to send statements through.
+    /// When `interrupt` fires, it finishes the statement it runs, rolls back and stops. The task
+    /// tells `activity`, when there is one, what it does. Returns the target and the sender to
+    /// send statements through.
     pub async fn connect(
         url: &str,
         tables: &[&str],
         debug: bool,
         mut interrupt: Interrupt,
+        activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Vec<u8>>)> {
         let config = postgres::config(url).context("parsing the target URL")?;
         let client = postgres::connect(&config)
@@ -351,43 +417,59 @@ impl PostgresTarget {
         let footer = String::from_utf8(sql::file_footer(Dialect::Postgres, tables))
             .expect("the footer holds table names, which are UTF-8");
 
-        let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(256);
-        let task = tokio::spawn(async move {
-            loop {
-                let statement = tokio::select! {
-                    biased;
-                    () = interrupt.first() => {
-                        return Err(abandon_postgres(&client, anyhow!("interrupted")).await);
+        let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(QUEUE);
+        let report = WriterReport { activity };
+        let task = tokio::spawn({
+            let report = report.clone();
+            async move {
+                loop {
+                    let statement = tokio::select! {
+                        biased;
+                        () = interrupt.first() => {
+                            return Err(abandon_postgres(&client, anyhow!("interrupted")).await);
+                        }
+                        statement = receiver.recv() => statement,
+                    };
+                    let Some(statement) = statement else {
+                        return Ok(client);
+                    };
+                    // Postgres sends text, so its values, and the statements made of them, are
+                    // UTF-8.
+                    let statement = match str::from_utf8(&statement) {
+                        Ok(statement) => statement,
+                        Err(error) => {
+                            let error =
+                                anyhow::Error::new(error).context("a statement isn't UTF-8");
+                            return Err(abandon_postgres(&client, error).await);
+                        }
+                    };
+                    report.waiting(receiver.len());
+                    report.began();
+                    // A refused statement aborts the transaction. With debug, a savepoint before
+                    // it lets its rows run again one at a time.
+                    let ran = if debug {
+                        client
+                            .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{statement}"))
+                            .await
+                    } else {
+                        client.batch_execute(statement).await
+                    };
+                    report.ended();
+                    if let Err(error) = ran {
+                        let refusal = postgres_refusal(&client, statement, error, debug).await;
+                        return Err(abandon_postgres(&client, refusal).await);
                     }
-                    statement = receiver.recv() => statement,
-                };
-                let Some(statement) = statement else {
-                    return Ok(client);
-                };
-                // Postgres sends text, so its values, and the statements made of them, are UTF-8.
-                let statement = match str::from_utf8(&statement) {
-                    Ok(statement) => statement,
-                    Err(error) => {
-                        let error = anyhow::Error::new(error).context("a statement isn't UTF-8");
-                        return Err(abandon_postgres(&client, error).await);
-                    }
-                };
-                // A refused statement aborts the transaction. With debug, a savepoint before it
-                // lets its rows run again one at a time.
-                let ran = if debug {
-                    client
-                        .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{statement}"))
-                        .await
-                } else {
-                    client.batch_execute(statement).await
-                };
-                if let Err(error) = ran {
-                    let refusal = postgres_refusal(&client, statement, error, debug).await;
-                    return Err(abandon_postgres(&client, refusal).await);
                 }
             }
         });
-        Ok((Self { task, footer }, sender))
+        Ok((
+            Self {
+                task,
+                footer,
+                report,
+            },
+            sender,
+        ))
     }
 
     /// Waits for every statement to run, then moves the sequences and commits, or rolls back
@@ -404,6 +486,7 @@ impl PostgresTarget {
             .context("writing to the target")?;
         match outcome {
             Outcome::Keep => {
+                self.report.began();
                 client
                     .batch_execute(&self.footer)
                     .await
@@ -412,6 +495,7 @@ impl PostgresTarget {
                     .batch_execute("COMMIT")
                     .await
                     .context("committing to the target")?;
+                self.report.ended();
             }
             Outcome::Discard => {
                 client.batch_execute("ROLLBACK").await.ok();
@@ -510,7 +594,7 @@ mod tests {
 
     /// Writes `statement` through a new `SqlFile` at `path` and finishes it with `outcome`.
     fn write_one(path: &Path, statement: &[u8], outcome: Outcome) -> Result<()> {
-        let (file, sender) = SqlFile::create(path, Dialect::MySql, &[])?;
+        let (file, sender) = SqlFile::create(path, Dialect::MySql, &[], None)?;
         sender.blocking_send(statement.to_vec())?;
         drop(sender);
         file.finish(outcome)
@@ -575,7 +659,7 @@ mod tests {
     #[test]
     fn sql_file_is_framed_for_its_dialect() -> Result<()> {
         let path = temp_path("postgres");
-        let (file, sender) = SqlFile::create(&path, Dialect::Postgres, &["users"])?;
+        let (file, sender) = SqlFile::create(&path, Dialect::Postgres, &["users"], None)?;
         sender.blocking_send(b"INSERT 1;\n".to_vec())?;
         drop(sender);
         file.finish(Outcome::Keep)?;

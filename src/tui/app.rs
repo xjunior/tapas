@@ -414,18 +414,41 @@ mod tests {
         assert_eq!(app.tab(), Tab::All);
 
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             press(&mut app, KeyCode::Tab, 4);
             seen.push(app.tab());
         }
         assert_eq!(
             seen,
-            [Tab::Running, Tab::Waiting, Tab::Done, Tab::Cycles, Tab::All],
+            [
+                Tab::Running,
+                Tab::Waiting,
+                Tab::Done,
+                Tab::Cycles,
+                Tab::Activity,
+                Tab::All
+            ],
             "tab goes forward and wraps"
         );
 
         press(&mut app, KeyCode::BackTab, 4);
-        assert_eq!(app.tab(), Tab::Cycles, "shift+tab goes back and wraps");
+        assert_eq!(app.tab(), Tab::Activity, "shift+tab goes back and wraps");
+    }
+
+    #[test]
+    fn the_activity_tab_lists_no_tables_so_there_is_nothing_to_open_or_move_over() {
+        let (model, progress) = run();
+        let mut app = App::default();
+        press(&mut app, KeyCode::BackTab, 4);
+        assert_eq!(app.tab(), Tab::Activity);
+
+        assert_eq!(
+            tables(&app, &model, &progress),
+            Vec::<usize>::new(),
+            "the tab shows queries, not tables"
+        );
+        press(&mut app, KeyCode::Enter, 0);
+        assert!(!app.is_open(), "no table, no sidebar");
     }
 
     #[test]

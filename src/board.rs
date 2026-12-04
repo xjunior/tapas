@@ -4,8 +4,10 @@
 //! many rows they return. Nothing asks the source for more.
 
 use std::mem;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::activity::Activity;
 
 /// Where a sampler is in its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +49,7 @@ pub struct Board {
     samplers: Vec<Counters>,
     capture: AtomicBool,
     log: Mutex<Vec<String>>,
+    activity: Arc<Activity>,
 }
 
 impl Board {
@@ -57,7 +60,15 @@ impl Board {
             samplers: (0..samplers).map(|_| Counters::default()).collect(),
             capture: AtomicBool::new(false),
             log: Mutex::default(),
+            activity: Arc::default(),
         }
+    }
+
+    /// Returns what the run is doing right now, apart from how far each sampler got. The writer
+    /// holds its own handle, so it can report from its own thread.
+    #[must_use]
+    pub fn activity(&self) -> &Arc<Activity> {
+        &self.activity
     }
 
     /// Keeps the run's log lines here, for [`Board::take_log`], instead of printing them. A

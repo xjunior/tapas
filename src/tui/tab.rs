@@ -1,4 +1,5 @@
-//! The tabs that narrow the table list by how far each table got.
+//! The tabs of the screen: five narrow the table list by how far each table got, and one shows what
+//! the run is doing right now.
 
 use super::model::{Model, TableInfo};
 use super::status::Status;
@@ -16,16 +17,19 @@ pub enum Tab {
     Done,
     /// Tables that depend on themselves or each other, in whatever state.
     Cycles,
+    /// Not a list of tables: the queries in flight, and what the writer is doing.
+    Activity,
 }
 
 impl Tab {
     /// Every tab, in the order they are drawn and switched through.
-    pub const TABS: [Self; 5] = [
+    pub const TABS: [Self; 6] = [
         Self::All,
         Self::Running,
         Self::Waiting,
         Self::Done,
         Self::Cycles,
+        Self::Activity,
     ];
 
     #[must_use]
@@ -36,6 +40,7 @@ impl Tab {
             Self::Waiting => "Waiting",
             Self::Done => "Done",
             Self::Cycles => "Cycles",
+            Self::Activity => "Activity",
         }
     }
 
@@ -62,6 +67,8 @@ impl Tab {
             Self::Waiting => status == Status::Waiting,
             Self::Done => matches!(status, Status::Done | Status::Empty),
             Self::Cycles => table.cycle.is_some(),
+            // It lists queries, not tables.
+            Self::Activity => false,
         }
     }
 
