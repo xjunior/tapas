@@ -435,6 +435,50 @@ impl Plan {
         sql::sampler_queries(dialect, sampler, time_filter.as_deref(), &deps, 1).remove(0)
     }
 
+    /// Returns the queries a database can explain before a run: those of the samplers that need
+    /// no values from a parent, written as a run sends them, in run order. Counts the samplers
+    /// that need values, whose queries stay unknown until the parent's rows are read.
+    #[must_use]
+    pub fn explain_queries(&self, dialect: Dialect) -> ExplainQueries {
+        let mut explainable = ExplainQueries {
+            queries: Vec::new(),
+            needing_values: 0,
+        };
+        for name in &self.order {
+            for &index in &self.tables[name].samplers {
+                let sampler = &self.samplers[index];
+                if !sampler.takes_rows() {
+                    continue;
+                }
+                let any_value = |parent| self.allows_any(index, parent);
+                if !sampler.of.values().all(any_value) {
+                    explainable.needing_values += 1;
+                    continue;
+                }
+                let deps: Vec<Dep> = sampler
+                    .of
+                    .keys()
+                    .map(|columns| Dep {
+                        columns: columns.clone(),
+                        allowed: Allowed::AnyValue,
+                    })
+                    .collect();
+                let time_filter = self.time_filter(index, dialect);
+                let mut sql =
+                    sql::sampler_queries(dialect, sampler, time_filter.as_deref(), &deps, 1)
+                        .remove(0);
+                if let Some(limit) = sampler.row_cap() {
+                    sql.extend_from_slice(format!(" LIMIT {limit}").as_bytes());
+                }
+                explainable.queries.push(ExplainQuery {
+                    origin: sampler.origin.clone(),
+                    sql,
+                });
+            }
+        }
+        explainable
+    }
+
     /// Returns what `--plan` prints: each table in run order, with the queries its samplers will
     /// run.
     #[must_use]
@@ -529,6 +573,24 @@ impl Plan {
         }
         out
     }
+}
+
+/// A query of a sampler that needs no values from a parent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplainQuery {
+    /// The sampler that sends the query.
+    pub origin: String,
+    /// The query as a run sends it.
+    pub sql: Vec<u8>,
+}
+
+/// What a database can explain about a plan before a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplainQueries {
+    /// The queries that need no values, in run order.
+    pub queries: Vec<ExplainQuery>,
+    /// How many samplers send queries that need values, which a database can't explain yet.
+    pub needing_values: usize,
 }
 
 /// A reference that gets a sampler: the rows of `table` point at `parent` through `columns`.
@@ -1099,6 +1161,58 @@ samplers:
 
         let unset = plan(TIMED)?.describe(Dialect::MySql);
         assert!(unset.contains("a run would refuse to start"), "{unset}");
+        Ok(())
+    }
+
+    #[test]
+    fn explain_queries_are_those_that_need_no_values_as_the_run_sends_them() -> Result<()> {
+        let plan = plan_since(TIMED, "2 weeks")?;
+
+        let explainable = plan.explain_queries(Dialect::MySql);
+
+        let queries: Vec<(&str, String)> = explainable
+            .queries
+            .iter()
+            .map(|query| {
+                (
+                    query.origin.as_str(),
+                    String::from_utf8_lossy(&query.sql).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queries,
+            [
+                (
+                    "config sampler #1 (countries)",
+                    "SELECT * FROM `countries`".to_string()
+                ),
+                (
+                    "config sampler #2 (users)",
+                    "SELECT * FROM `users` WHERE (`created_at` >= CURDATE() - INTERVAL 2 WEEK \
+                     OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK) AND `country_id` IS NOT NULL"
+                        .to_string()
+                ),
+            ]
+        );
+        assert_eq!(explainable.needing_values, 1, "orders waits for users.id");
+        Ok(())
+    }
+
+    #[test]
+    fn explain_queries_keep_the_limit_a_run_adds() -> Result<()> {
+        let explainable = plan(SHOP)?.explain_queries(Dialect::MySql);
+
+        let sql: Vec<String> = explainable
+            .queries
+            .iter()
+            .map(|query| String::from_utf8_lossy(&query.sql).into_owned())
+            .collect();
+        assert!(
+            sql.iter()
+                .any(|sql| sql.ends_with("`country_id` IS NOT NULL ORDER BY id DESC LIMIT 100")),
+            "{sql:?}"
+        );
         Ok(())
     }
 

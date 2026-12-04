@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use mysql_async::Opts;
 
 use crate::board::Board;
+use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
 use crate::output::{Outcome, Output, Sink};
@@ -43,6 +45,46 @@ pub async fn run(
         Screen::Off,
     )
     .await
+}
+
+/// Asks the source how it would run each query of `plan` that needs no values from a parent, and
+/// returns a report of the ones that scan a whole table, largest estimate first. It plans the
+/// queries and never runs them, so it reads no rows. Explains up to `connections` queries at once.
+///
+/// # Panics
+///
+/// Never.
+pub async fn explain(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
+    let dialect = dialect_of(source_url, "source")?;
+    let explainable = plan.explain_queries(dialect);
+    let source = Source::try_new(dialect, source_url, connections)?;
+    let explained: Result<Vec<Option<u64>>> = stream::iter(&explainable.queries)
+        .map(|query| async {
+            source
+                .explain(&query.sql)
+                .await
+                .with_context(|| format!("explaining {}", query.origin))
+        })
+        .buffered(connections.max(1))
+        .try_collect()
+        .await;
+    source.disconnect().await;
+
+    let mut scans = Vec::new();
+    for (query, rows) in explainable.queries.iter().zip(explained?) {
+        if let Some(rows) = rows {
+            scans.push(Scan {
+                origin: query.origin.clone(),
+                rows,
+                sql: String::from_utf8_lossy(&query.sql).into_owned(),
+            });
+        }
+    }
+    Ok(report(
+        explainable.queries.len(),
+        scans,
+        explainable.needing_values,
+    ))
 }
 
 /// Like [`run`], and shows a live display of the progress, which takes over the terminal until

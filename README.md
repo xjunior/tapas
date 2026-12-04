@@ -30,7 +30,7 @@ tapas tapas.yml --since '2 weeks' --source mysql://user:password@host/shop -o sa
   same fake everywhere it appears, so data that matched still matches.
 - It runs fast. Independent tables, samplers and chunks run at once over a pool of read-only connections, and rows
   stream through instead of loading into memory.
-- You see the queries first. `--plan` prints every query without touching the database.
+- You see the queries first. `--plan` prints every query without touching the database, and `--plan --explain` flags the ones MySQL would run as whole-table scans.
 
 ## Install
 

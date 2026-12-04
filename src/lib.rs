@@ -3,6 +3,7 @@
 
 pub mod board;
 pub mod config;
+pub mod explain;
 pub mod extract;
 pub mod fake;
 pub mod heartbeat;
@@ -21,5 +22,5 @@ pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::{ForeignKey, Plan};
-pub use run::{foreign_keys, run, run_with_board, run_with_tui};
+pub use run::{explain, foreign_keys, run, run_with_board, run_with_tui};
 pub use since::Since;

@@ -14,6 +14,7 @@ tapas [OPTIONS] <CONFIGS>...
 | `--since <SPAN>` | | How far back samplers with a `since` limit reach. |
 | `--disable-foreign-keys` | | Follow only the config's `deps` and `of`, not the source's foreign keys. |
 | `--plan` | | Print the plan and stop, without connecting. |
+| `--explain` | | With `--plan` and a MySQL `--source`, list the queries the database would run as whole-table scans. |
 | `--validate` | | Check the configs and stop, without connecting. For CI. |
 | `--strict` | | With `--validate`, fail on any warning. |
 | `--connections <N>` | `8` | The most connections open to the source at once. |
@@ -322,6 +323,34 @@ phones  (after users; sanitizes number: fake phone)
   line such as `cycles: 55 (123 tables)` counts them and the tables they hold.
 - With [`sanitize:`](sanitization.md), a line counts the rules for every table, and each table lists its own rules,
   as in `users  (every row; sanitizes ssn: fake ssn, login: template user_{id})`.
+
+### `--explain`
+
+`--plan --source <URL> --explain` asks the source's optimizer how it would run each query that needs no values from a
+parent, and lists the ones that scan a whole table, largest estimate first. Use it before a run on a large database, to
+find a filter on a column with no index.
+
+```
+$ tapas tapas.yml --since '2 weeks' --plan --source mysql://user:secret@host/shop --explain
+…
+explain: whole-table scans: 1 of 3 queries, largest first (the optimizer's row estimates)
+  ~29000000 rows  tapas.yml sampler #4 (phone_numbers)
+    SELECT * FROM `phone_numbers` WHERE (`created_at` >= CURDATE() - INTERVAL 2 WEEK OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK)
+explain: 2 queries need values from a parent, so they weren't explained
+```
+
+- It runs `EXPLAIN`, never `EXPLAIN ANALYZE`, so it reads no rows and changes nothing. It sends one `EXPLAIN` per query,
+  up to `--connections` at a time.
+- It flags a query when `EXPLAIN` shows `type: ALL`. A walk down an index, such as `ORDER BY id DESC LIMIT 100`, isn't a
+  whole-table scan.
+- The row count is the optimizer's estimate, which can be far off on a table whose statistics are stale.
+- A query with an `IN (<parent.column>)` list can't be explained before the parent's rows are known, so tapas only
+  counts those.
+- It needs `--plan` and a `--source`, and works with MySQL only. Otherwise tapas refuses before it reads the config:
+  `--explain needs --plan`, `--explain needs --source`, or `--explain works with a MySQL source only, not Postgres`.
+
+A scan it flags is a fact about your schema, not something tapas can fix. An index on the filtered columns turns it
+into a range read.
 
 ## `--validate`
 
