@@ -2,9 +2,12 @@
 //! that landed in the target.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::activity::{Phase, QueryState};
 use tapas::board::{Board, State, Summary};
 use tapas::{Config, Options, Output, Plan};
 
@@ -170,6 +173,84 @@ samplers:
         .query_drop(
             "DROP DATABASE tapas_progress_cycle_source; DROP DATABASE tapas_progress_cycle_target",
         )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_the_run_is_over()
+-> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let mut connection = connect(&base).await?;
+    connection
+        .query_drop(
+            "DROP DATABASE IF EXISTS tapas_activity_source; \
+             CREATE DATABASE tapas_activity_source; USE tapas_activity_source; \
+             CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users VALUES (1);",
+        )
+        .await?;
+    // SLEEP returns 0, so the row still comes back, after the source held the query for 2 seconds.
+    let samplers = "samplers:\n  - table: users\n    limit: all\n    where: SLEEP(2) = 0\n";
+    let plan = Plan::try_new(samplers.parse::<Config>()?, None)?;
+    let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+    let sample = env::temp_dir().join(format!("tapas-activity-{}.sql", process::id()));
+    let source = format!("{base}/tapas_activity_source");
+
+    let output = Output::File(sample.clone());
+    let run = tapas::run_with_board(
+        plan,
+        &source,
+        2,
+        &output,
+        Options::default(),
+        Some(Arc::clone(&board)),
+    );
+    let watch = async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let seen = board.activity().snapshot(Instant::now());
+            if let Some(query) = seen
+                .in_flight
+                .iter()
+                .find(|query| query.state == QueryState::Running)
+            {
+                return Some((seen.phase, *query));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        None
+    };
+    let (run, seen) = tokio::join!(run, watch);
+    run?;
+
+    let (phase, query) = seen.expect("the query shows as running while the source holds it");
+    assert_eq!(phase, Phase::Extracting);
+    assert_eq!((query.sampler, query.chunk, query.of), (0, 0, 1));
+    assert_eq!(query.rows, 0, "the source hasn't sent a row yet");
+
+    let done = board.activity().snapshot(Instant::now());
+    assert!(
+        done.in_flight.is_empty(),
+        "nothing is in flight once the run is over: {done:?}"
+    );
+    assert_eq!(done.finished, 1);
+    assert_eq!(done.phase, Phase::Finishing, "the run ends finishing");
+    assert_eq!(done.slowest.len(), 1, "{done:?}");
+    assert!(
+        done.slowest[0].took >= Duration::from_secs(2),
+        "it took as long as the source held it: {done:?}"
+    );
+    assert_eq!(done.slowest[0].rows, 1);
+    assert!(
+        done.writer.written >= 1,
+        "the writer counts the statements it ran: {done:?}"
+    );
+
+    fs::remove_file(&sample)?;
+    connection
+        .query_drop("DROP DATABASE tapas_activity_source")
         .await?;
     Ok(())
 }

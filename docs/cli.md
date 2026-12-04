@@ -302,10 +302,11 @@ the error.
  └─ · products ⤴ listed above
 ```
 
-The tab row counts the tables in each state. `Tab` and `Shift+Tab` switch between `All`, `Running`, `Waiting`, `Done`
-and `Cycles`, and the list shows only that tab's tables. `Running` includes the tables in a cycle, `Done` includes the
-ones with nothing to extract, and `Cycles` lists every table in a [cycle](configuration.md#cycles), whatever its state.
-A table moves from one tab to the next as the run goes.
+The tab row counts the tables in each state. `Tab` and `Shift+Tab` switch between `All`, `Running`, `Waiting`, `Done`,
+`Cycles` and `Activity`, and the list shows only that tab's tables. `Running` includes the tables in a cycle, `Done`
+includes the ones with nothing to extract, and `Cycles` lists every table in a [cycle](configuration.md#cycles),
+whatever its state. A table moves from one tab to the next as the run goes. [`Activity`](#the-activity-tab) lists
+queries, not tables.
 
 The list is a tree by default: each table sits under the tables it takes rows from, so you can see what it waits on and
 what waits on it. A table with several parents is expanded under the first and shows `⤴ listed above` under the others.
@@ -328,6 +329,45 @@ one long query still moves. A sampler with neither, such as `limit: all` in a si
 and its row count is the only sign of life. A table is the average of its samplers, and the total is the average of all
 of them. A table in a [cycle](configuration.md#cycles) shows its round, since you can't know how many rounds it takes
 either.
+
+### The activity tab
+
+With hundreds of tables, the other tabs say which tables wait and which run, but not what the run is doing this
+second. `Activity` shows that: the phase, the writer, and every query in flight.
+
+```
+ All 16  Running 4  Waiting 3  Done 9  Cycles 1  [Activity 4]
+ Filter: █   4 of 4
+ Phase   extracting
+ Writer  256/256 queued · running a statement for 7s · 1,204 written · the queries wait for it
+ Queries 3 running · 1 waiting for a connection · 412 finished
+
+ Table                         Query   State      For        Rows
+ orders                         2/9    running    41s     181,000
+ invoices                       1/1    running    12s           —
+ audit_logs                     4/30   running     3s       2,000
+ line_items                     1/1    queued      2s           —
+
+ Slowest finished
+ events                          1/1     3m12s  4,210,553 rows
+ audit_logs                      3/30    1m05s  100,000 rows
+```
+
+- **Phase.** `starting` while tapas opens the output and reads the sanitize columns, `reading primary keys` while it
+  reads the keys of the tables that drop duplicates, from the source's `information_schema`, `extracting`, and
+  `finishing` while the writer empties its queue and a target commits. A long `finishing` means the target is still
+  working through the rows.
+- **Writer.** How many finished `INSERT` statements wait for the writer, out of the queue's size, how long the
+  statement it runs has taken, and how many it has run so far. A full queue holds the queries back until the writer
+  catches up, so then the writer limits the run. An idle writer while queries run means the source is the slow side.
+- **Queries.** Each line is one query, oldest first, with the ones that run before the ones that wait. `Query` is
+  `chunk/chunks` of its sampler's table. `queued` means it waits for one of the `--connections` source connections.
+  `For` is how long it has been in that state, and `Rows` how many it has returned so far. A query that stays at `—`
+  for minutes is the source scanning, often a filter on a column with no index.
+- **Slowest finished.** The five slowest queries that ended, so a table that dominates the run stands out.
+
+The tab's number is the queries in flight. Type to filter queries by table name; the count after the filter counts the
+queries that match.
 
 The screen only reads what the run already counts, so it sends nothing to the source and doesn't slow the run. See
 [Progress](development.md#progress). The log lines that go to stderr, and `--debug=full`'s, wait until the screen

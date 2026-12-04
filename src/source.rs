@@ -76,18 +76,20 @@ impl Source {
     }
 
     /// Runs `query` on the source, which reads rows of `table`, and feeds its rows to a sink.
-    /// `start` makes the sink from the result's column names and the kinds of their values, once
-    /// the source has sent them. Returns the sink, or nothing if the query returned no result
+    /// `connected` runs once the query has one of the source's connections, which it may wait
+    /// for. `start` makes the sink from the result's column names and the kinds of their values,
+    /// once the source has sent them. Returns the sink, or nothing if the query returned no result
     /// set.
     pub async fn query<S: RowSink>(
         &self,
         table: &str,
         query: &[u8],
+        connected: impl FnOnce(),
         start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
     ) -> Result<Queried<S>> {
         match self {
-            Source::MySql(pool) => mysql_rows(pool, table, query, start).await,
-            Source::Postgres(pool) => postgres_rows(pool, query, start).await,
+            Source::MySql(pool) => mysql_rows(pool, table, query, connected, start).await,
+            Source::Postgres(pool) => postgres_rows(pool, query, connected, start).await,
         }
     }
 
@@ -280,6 +282,7 @@ async fn mysql_rows<S: RowSink>(
     pool: &Pool,
     table: &str,
     query: &[u8],
+    connected: impl FnOnce(),
     start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
 ) -> Result<Queried<S>> {
     use futures_util::StreamExt;
@@ -288,6 +291,7 @@ async fn mysql_rows<S: RowSink>(
     let asked = Instant::now();
     let mut connection = pool.get_conn().await?;
     let waited = asked.elapsed();
+    connected();
     let mut result = connection.query_iter(query).await?;
     let Some(mut stream) = result.stream::<Row>().await? else {
         return Ok(Queried { sink: None, waited });
@@ -336,6 +340,7 @@ async fn mysql_rows<S: RowSink>(
 async fn postgres_rows<S: RowSink>(
     pool: &postgres::Pool,
     query: &[u8],
+    connected: impl FnOnce(),
     start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
 ) -> Result<Queried<S>> {
     use futures_util::StreamExt;
@@ -345,6 +350,7 @@ async fn postgres_rows<S: RowSink>(
     let asked = Instant::now();
     let connection = pool.get().await?;
     let waited = asked.elapsed();
+    connected();
     let messages = connection.simple_query_raw(query).await?;
     let mut messages = pin::pin!(messages);
 

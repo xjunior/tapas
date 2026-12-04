@@ -42,7 +42,7 @@ and a few queries.
 | `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
-| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, and a cycle reports its rounds. |
+| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. |
@@ -94,7 +94,8 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction, or one per table. |
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
-| `tui` | The `--tui` screen: draws a snapshot of the progress and handles the keys. |
+| `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
+| `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. |
 
 ### From config to plan
@@ -178,6 +179,13 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 `board` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
 and the rows it returned and wrote. `extract` adds to them once per query and per batch, never per row, with relaxed
 atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per query and batch.
+
+`activity` adds what the counters can't say: which queries run right now. `run_query` takes a ticket when it starts,
+marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
+removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length
+and the statement it is running. A snapshot copies the few queries in flight (at most `--connections` run, and the
+rest wait for a connection), so the screen holds the registry's lock for a moment every 100 ms and the run never
+holds it across an `.await`.
 
 The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
 extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it

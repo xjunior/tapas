@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
+use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
@@ -294,8 +295,14 @@ pub async fn extract(
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     let mut context = Shared::new(plan, source, options, sanitizer, output, board);
+    if let Some(board) = &context.board {
+        board.activity().set_phase(Phase::ReadingKeys);
+    }
     context.primary_keys =
         primary_keys(&context.plan, &context.source, context.options.on_conflict).await?;
+    if let Some(board) = &context.board {
+        board.activity().set_phase(Phase::Extracting);
+    }
     let context = Arc::new(context);
     let started = context.started;
     let progress = Arc::clone(&context.progress);
@@ -700,12 +707,23 @@ async fn run_query(
     push_limit(&mut query, limit);
     let started = Instant::now();
     let _running = context.progress.start_query();
+    let ticket = context
+        .board
+        .as_ref()
+        .map(|board| board.activity().begin_query(index, chunk.number, chunk.of));
     let table = context.plan.samplers[index].table.as_str();
     let batcher = context
         .source
-        .query(table, &query, |names, kinds| {
-            Batcher::try_new(context, index, names, kinds)
-        })
+        .query(
+            table,
+            &query,
+            || {
+                if let Some(ticket) = &ticket {
+                    ticket.connected();
+                }
+            },
+            |names, kinds| Batcher::try_new(context, index, names, kinds, ticket.as_ref()),
+        )
         .await;
     let mut waited = Duration::ZERO;
     let ran = match batcher {
@@ -817,17 +835,20 @@ struct Batcher<'query> {
     /// The most rows in a batch: the table's own `batch_rows`, or else `--batch-rows`.
     batch_rows: usize,
     returned: u64,
+    /// Where to count the rows the query has received, when something shows them.
+    ticket: Option<&'query QueryTicket<'query>>,
 }
 
 impl<'query> Batcher<'query> {
     /// Starts on the rows of a query of sampler `index`, whose columns are `names`, with values
-    /// written as `kinds`. Fails if the query lacks a column that other samplers or a sanitize
-    /// rule need.
+    /// written as `kinds`. Counts the rows it receives on `ticket`, when there is one. Fails if
+    /// the query lacks a column that other samplers or a sanitize rule need.
     fn try_new(
         context: &'query Shared,
         index: usize,
         names: &[String],
         kinds: &[Kind],
+        ticket: Option<&'query QueryTicket<'query>>,
     ) -> Result<Self> {
         let sampler = &context.plan.samplers[index];
         let table = sampler.table.as_str();
@@ -859,6 +880,7 @@ impl<'query> Batcher<'query> {
             batch: Vec::with_capacity(batch_rows),
             batch_rows,
             returned: 0,
+            ticket,
         })
     }
 
@@ -881,6 +903,10 @@ impl<'query> Batcher<'query> {
     }
 
     async fn write(&self, batch: Vec<Vec<Vec<u8>>>) -> Result<()> {
+        // Once per batch, never per row.
+        if let Some(ticket) = self.ticket {
+            ticket.add_rows(batch.len() as u64);
+        }
         write_batch(
             self.context,
             self.index,
@@ -1282,7 +1308,7 @@ for a connection: SELECT 1"
         let names = vec!["id".to_string(), "status".to_string()];
         let kinds = [Kind::Number, Kind::Text];
         for (sampler, status) in [(0, &b"'idle'"[..]), (1, second_status)] {
-            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds)?;
+            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds, None)?;
             batcher.push_row(row(&[b"1", status])).await?;
             batcher.finish().await?;
         }
