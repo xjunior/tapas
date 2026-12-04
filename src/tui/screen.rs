@@ -128,10 +128,12 @@ fn show(
                 ended = Some(started.elapsed());
             }
             let progress = board.snapshot();
+            let activity = board.activity().snapshot(Instant::now());
             let report = Report {
                 title,
                 model,
                 progress: &progress,
+                activity: &activity,
                 elapsed: ended.unwrap_or_else(|| started.elapsed()),
                 finished: is_finished,
             };

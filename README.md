@@ -120,7 +120,8 @@ Know these before you start.
 - tapas follows foreign keys by default. To follow only the `deps` you wrote, add `foreign_keys: false` to the config
   or pass `--disable-foreign-keys`.
 - Add `--tui` to watch the run on a live screen. It shows the total and every table's progress, with tabs, a tree of
-  how tables feed each other, and a filter. See [Command line](docs/cli.md#--tui).
+  how tables feed each other, a filter, and an Activity tab with the queries running right now and the writer's queue.
+  See [Command line](docs/cli.md#--tui).
 - You can keep passwords off the command line. See [Command line](docs/cli.md#connection-urls).
 
 There's a fuller config in [tapas.example.yml](tapas.example.yml).

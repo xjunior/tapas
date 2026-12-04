@@ -13,7 +13,9 @@ use super::entry::{Entry, Kind};
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
+use crate::activity::{InFlight, Phase, QueryState, Snapshot};
 use crate::board::{SamplerProgress, State, Summary};
+use crate::heartbeat::format_duration;
 use crate::plan::summarize_cycles;
 
 /// Below this many columns the sidebar replaces the list instead of sitting beside it.
@@ -33,6 +35,8 @@ pub struct Report<'a> {
     pub model: &'a Model,
     /// By index into `Model::samplers`.
     pub progress: &'a [SamplerProgress],
+    /// What the run is doing, for the Activity tab.
+    pub activity: &'a Snapshot,
     pub elapsed: Duration,
     /// Whether the run is over and the screen waits to be closed.
     pub finished: bool,
@@ -61,15 +65,20 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
 
     draw_header(frame, header, report);
     draw_tabs(frame, tabs, app.tab(), app.view(), report);
-    let matched = shown
-        .iter()
-        .filter(|entry| entry.kind == Kind::Match)
-        .count();
-    let filter_line = format!(
-        " Filter: {}█   {matched} of {}",
-        app.filter(),
-        model.tables.len()
-    );
+    // The Activity tab filters queries, and every other tab filters tables.
+    let (matched, total) = if app.tab() == Tab::Activity {
+        (
+            matching_queries(app, report).len(),
+            report.activity.in_flight.len(),
+        )
+    } else {
+        let matched = shown
+            .iter()
+            .filter(|entry| entry.kind == Kind::Match)
+            .count();
+        (matched, model.tables.len())
+    };
+    let filter_line = format!(" Filter: {}█   {matched} of {total}", app.filter());
     frame.render_widget(Paragraph::new(filter_line), filter);
     frame.render_widget(
         Paragraph::new(if report.finished { HELP_FINISHED } else { HELP })
@@ -77,6 +86,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
         footer,
     );
 
+    if app.tab() == Tab::Activity {
+        draw_activity(frame, body, app, report);
+        return;
+    }
     let chosen = shown.get(selected).map(|row| &model.tables[row.table]);
     match chosen {
         Some(table) if app.is_open() && frame.area().width < WIDE => {
@@ -99,12 +112,171 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     }
 }
 
+/// Returns the queries in flight whose table has the typed filter in its name, ignoring case:
+/// the ones that run first, then the ones that wait for a connection, each oldest first.
+#[must_use]
+fn matching_queries<'report>(app: &App, report: &'report Report) -> Vec<&'report InFlight> {
+    let needle = app.filter().to_lowercase();
+    let mut queries: Vec<&InFlight> = report
+        .activity
+        .in_flight
+        .iter()
+        .filter(|query| {
+            table_of(report, query.sampler)
+                .to_lowercase()
+                .contains(&needle)
+        })
+        .collect();
+    // The snapshot is oldest first, and the sort keeps that within each group.
+    queries.sort_by_key(|query| query.state == QueryState::Queued);
+    queries
+}
+
+/// Returns the name of the table sampler `sampler` reads.
+#[must_use]
+fn table_of<'report>(report: &'report Report, sampler: usize) -> &'report str {
+    report
+        .model
+        .samplers
+        .get(sampler)
+        .map_or("?", |info| info.table.as_str())
+}
+
+/// Describes what the run as a whole is doing.
+#[must_use]
+fn phase_words(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Starting => "starting",
+        Phase::ReadingKeys => "reading primary keys",
+        Phase::Extracting => "extracting",
+        Phase::Finishing => "finishing: the writer empties its queue, and a target commits",
+    }
+}
+
+/// Draws what the run is doing right now: its phase, the writer, the queries in flight, and the
+/// slowest ones that finished.
+fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
+    let activity = report.activity;
+    let writer = &activity.writer;
+    let running = activity
+        .in_flight
+        .iter()
+        .filter(|query| query.state == QueryState::Running)
+        .count();
+    let waiting = activity.in_flight.len() - running;
+    let busy = match writer.busy_for {
+        Some(busy) => format!("running a statement for {}", format_duration(busy)),
+        None => "idle".to_string(),
+    };
+    let mut writer_line = format!(
+        " Writer  {}/{} queued · {busy} · {} written",
+        writer.waiting,
+        writer.capacity,
+        thousands(writer.written)
+    );
+    if writer.capacity > 0 && writer.waiting >= writer.capacity {
+        writer_line.push_str(" · the queries wait for it");
+    }
+    let lines = vec![
+        Line::from(format!(" Phase   {}", phase_words(activity.phase))),
+        Line::from(writer_line),
+        Line::from(format!(
+            " Queries {running} running · {waiting} waiting for a connection · {} finished",
+            thousands(activity.finished)
+        )),
+    ];
+    let slowest_height = if activity.slowest.is_empty() {
+        0
+    } else {
+        activity.slowest.len() as u16 + 1
+    };
+    let [summary, queries, slowest] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Min(2),
+        Constraint::Length(slowest_height),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(lines), summary);
+    draw_queries(frame, queries, app, report);
+    if !activity.slowest.is_empty() {
+        let mut lines = vec![Line::styled(
+            " Slowest finished",
+            Style::new().add_modifier(Modifier::BOLD),
+        )];
+        for done in &activity.slowest {
+            lines.push(Line::from(format!(
+                " {:<36} {:>3}/{:<3} {:>7}  {} rows",
+                table_of(report, done.sampler),
+                done.chunk + 1,
+                done.of,
+                format_duration(done.took),
+                thousands(done.rows)
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), slowest);
+    }
+}
+
+/// Draws the queries in flight that match the filter, one per line.
+fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
+    let queries = matching_queries(app, report);
+    if queries.is_empty() {
+        let words = if report.activity.in_flight.is_empty() {
+            " No queries in flight."
+        } else {
+            " No query matches the filter."
+        };
+        frame.render_widget(
+            Paragraph::new(words).style(Style::new().fg(Color::DarkGray)),
+            area,
+        );
+        return;
+    }
+    let header = Row::new(["Table", "Query", "State", "For", "Rows"])
+        .style(Style::new().add_modifier(Modifier::BOLD));
+    let mut rows: Vec<Row> = Vec::with_capacity(queries.len());
+    for query in queries {
+        let (state, color) = match query.state {
+            QueryState::Running => ("running", Color::Yellow),
+            QueryState::Queued => ("queued", Color::DarkGray),
+        };
+        let received = if query.rows == 0 {
+            "—".to_string()
+        } else {
+            thousands(query.rows)
+        };
+        rows.push(
+            Row::new([
+                table_of(report, query.sampler).to_string(),
+                format!("{}/{}", query.chunk + 1, query.of),
+                state.to_string(),
+                format_duration(query.age),
+                received,
+            ])
+            .style(Style::new().fg(color)),
+        );
+    }
+    let widths = [
+        Constraint::Min(12),
+        Constraint::Length(9),
+        Constraint::Length(9),
+        Constraint::Length(9),
+        Constraint::Length(14),
+    ];
+    frame.render_widget(Table::new(rows, widths).header(header), area);
+}
+
 /// Draws one label per tab with the number of tables under it, the current one in brackets, and
 /// the layout on the right.
 fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, view: View, report: &Report) {
     let mut line = String::from(" ");
     for tab in Tab::TABS {
-        let count = tab.count(report.model, report.progress);
+        let count = match tab {
+            Tab::Activity => report.activity.in_flight.len(),
+            Tab::All | Tab::Running | Tab::Waiting | Tab::Done | Tab::Cycles => {
+                tab.count(report.model, report.progress)
+            }
+        };
         if tab == current {
             line.push_str(&format!("[{} {count}]  ", tab.label()));
         } else {
@@ -402,6 +574,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
+    use crate::activity::{Finished, InFlight, Phase, QueryState, Writer};
     use crate::board::State;
     use crate::tui::model::{SamplerInfo, TableInfo};
 
@@ -427,8 +600,9 @@ mod tests {
         }
     }
 
-    fn info(origin: &str, waits_on: &[&str]) -> SamplerInfo {
+    fn info(table: &str, origin: &str, waits_on: &[&str]) -> SamplerInfo {
         SamplerInfo {
+            table: table.to_string(),
             origin: origin.to_string(),
             waits_on: waits_on.iter().map(|name| (*name).to_string()).collect(),
         }
@@ -443,10 +617,10 @@ mod tests {
                 table("invoices", &[3], &["orders"], &[]),
             ],
             samplers: vec![
-                info("users sampler", &[]),
-                info("orders sampler #1", &["users"]),
-                info("orders sampler #2", &["users"]),
-                info("invoices sampler", &["orders"]),
+                info("users", "users sampler", &[]),
+                info("orders", "orders sampler #1", &["users"]),
+                info("orders", "orders sampler #2", &["users"]),
+                info("invoices", "invoices sampler", &["orders"]),
             ],
             cycles: Vec::new(),
         };
@@ -491,10 +665,31 @@ mod tests {
         model: &Model,
         progress: &[SamplerProgress],
     ) -> String {
+        draw_with(
+            app,
+            width,
+            height,
+            finished,
+            model,
+            progress,
+            &Snapshot::default(),
+        )
+    }
+
+    fn draw_with(
+        app: &mut App,
+        width: u16,
+        height: u16,
+        finished: bool,
+        model: &Model,
+        progress: &[SamplerProgress],
+        activity: &Snapshot,
+    ) -> String {
         let report = Report {
             title: "shop.yml",
             model,
             progress,
+            activity,
             elapsed: Duration::from_secs(161),
             finished,
         };
@@ -769,6 +964,7 @@ mod tests {
             title: "shop.yml",
             model: &model,
             progress: &progress,
+            activity: &Snapshot::default(),
             elapsed: Duration::ZERO,
             finished: false,
         };
@@ -799,6 +995,244 @@ mod tests {
         let text = screen(&mut app, 60, 24);
         assert!(text.contains("orders sampler #1"), "{text}");
         assert!(!text.contains("Progress"), "no table header: {text}");
+    }
+
+    fn flight(
+        sampler: usize,
+        chunk: usize,
+        of: usize,
+        state: QueryState,
+        secs: u64,
+        rows: u64,
+    ) -> InFlight {
+        InFlight {
+            sampler,
+            chunk,
+            of,
+            state,
+            age: Duration::from_secs(secs),
+            rows,
+        }
+    }
+
+    /// Draws the Activity tab of the `run()` fixture, with `activity` going on.
+    fn activity_screen(app: &mut App, activity: &Snapshot) -> String {
+        let (model, progress) = run();
+        press(app, KeyCode::BackTab, 3);
+        draw_with(app, 120, 30, false, &model, &progress, activity)
+    }
+
+    fn line_with<'text>(text: &'text str, needle: &str) -> &'text str {
+        text.lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle}: {text}"))
+    }
+
+    #[test]
+    fn the_tab_row_counts_the_queries_in_flight_under_activity() {
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(0, 0, 1, QueryState::Running, 5, 0),
+                flight(1, 0, 2, QueryState::Queued, 1, 0),
+            ],
+            ..Snapshot::default()
+        };
+        let (model, progress) = run();
+        let other = draw_with(
+            &mut App::default(),
+            120,
+            30,
+            false,
+            &model,
+            &progress,
+            &activity,
+        );
+        assert!(other.contains("Activity 2"), "{other}");
+        assert!(!other.contains("[Activity"), "not the current tab: {other}");
+
+        let current = activity_screen(&mut App::default(), &activity);
+        assert!(current.contains("[Activity 2]"), "{current}");
+    }
+
+    #[test]
+    fn the_activity_tab_lists_each_query_with_its_state_age_and_rows() {
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(1, 2, 5, QueryState::Running, 760, 4_500),
+                flight(0, 0, 1, QueryState::Running, 9, 0),
+            ],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        let orders = line_with(&text, "orders");
+        for expected in ["3/5", "running", "12m40s", "4,500"] {
+            assert!(orders.contains(expected), "{expected} in {orders:?}");
+        }
+        let users = line_with(&text, "users");
+        for expected in ["1/1", "running", "9s", "—"] {
+            assert!(users.contains(expected), "{expected} in {users:?}");
+        }
+        assert!(
+            text.find("orders") < text.find("users"),
+            "the one that has run longest comes first: {text}"
+        );
+    }
+
+    #[test]
+    fn queries_waiting_for_a_connection_are_counted_and_listed_after_the_running_ones() {
+        // The snapshot is oldest first, and the queued query is the oldest.
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(3, 0, 1, QueryState::Queued, 400, 0),
+                flight(0, 0, 1, QueryState::Running, 5, 0),
+            ],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        assert!(
+            text.contains("1 running · 1 waiting for a connection"),
+            "{text}"
+        );
+        assert!(line_with(&text, "invoices").contains("queued"), "{text}");
+        assert!(
+            text.find("users") < text.find("invoices"),
+            "what runs comes before what waits: {text}"
+        );
+    }
+
+    #[test]
+    fn the_activity_tab_says_the_phase_and_how_the_writer_is_doing() {
+        let activity = Snapshot {
+            phase: Phase::Extracting,
+            writer: Writer {
+                waiting: 3,
+                capacity: 256,
+                written: 1_203,
+                busy_for: None,
+            },
+            finished: 12,
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        assert!(line_with(&text, "Phase").contains("extracting"), "{text}");
+        let writer = line_with(&text, "Writer");
+        for expected in ["3/256 queued", "idle", "1,203 written"] {
+            assert!(writer.contains(expected), "{expected} in {writer:?}");
+        }
+        assert!(
+            !writer.contains("the queries wait for it"),
+            "a queue with room slows nothing: {writer:?}"
+        );
+        assert!(
+            line_with(&text, "Queries").contains("12 finished"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_full_writer_queue_says_the_queries_wait_for_the_writer() {
+        let activity = Snapshot {
+            writer: Writer {
+                waiting: 256,
+                capacity: 256,
+                written: 9,
+                busy_for: Some(Duration::from_secs(40)),
+            },
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        let writer = line_with(&text, "Writer");
+        for expected in [
+            "256/256 queued",
+            "the queries wait for it",
+            "running a statement for 40s",
+        ] {
+            assert!(writer.contains(expected), "{expected} in {writer:?}");
+        }
+    }
+
+    #[test]
+    fn every_phase_has_its_own_words() {
+        let phase = |phase| {
+            let activity = Snapshot {
+                phase,
+                ..Snapshot::default()
+            };
+            let text = activity_screen(&mut App::default(), &activity);
+            line_with(&text, "Phase").to_string()
+        };
+        assert!(phase(Phase::Starting).contains("starting"));
+        assert!(phase(Phase::ReadingKeys).contains("reading primary keys"));
+        assert!(phase(Phase::Extracting).contains("extracting"));
+        assert!(
+            phase(Phase::Finishing).contains("finishing"),
+            "it is the writer emptying its queue, and a target committing"
+        );
+    }
+
+    #[test]
+    fn the_activity_tab_lists_the_slowest_finished_queries() {
+        let activity = Snapshot {
+            finished: 3,
+            slowest: vec![
+                Finished {
+                    sampler: 3,
+                    chunk: 0,
+                    of: 2,
+                    took: Duration::from_secs(540),
+                    rows: 12,
+                },
+                Finished {
+                    sampler: 0,
+                    chunk: 1,
+                    of: 2,
+                    took: Duration::from_secs(7),
+                    rows: 4_000,
+                },
+            ],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        assert!(text.contains("Slowest finished"), "{text}");
+        let slowest = line_with(&text, "invoices");
+        for expected in ["1/2", "9m00s", "12"] {
+            assert!(slowest.contains(expected), "{expected} in {slowest:?}");
+        }
+        assert!(
+            text.find("invoices") < text.find("users"),
+            "slowest first: {text}"
+        );
+    }
+
+    #[test]
+    fn typing_narrows_the_activity_to_the_matching_tables() {
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(1, 0, 1, QueryState::Running, 30, 0),
+                flight(0, 0, 1, QueryState::Running, 20, 0),
+            ],
+            ..Snapshot::default()
+        };
+        let mut app = App::default();
+        for letter in "ord".chars() {
+            press(&mut app, KeyCode::Char(letter), 3);
+        }
+        let text = activity_screen(&mut app, &activity);
+
+        assert!(text.contains("orders"), "{text}");
+        assert!(!text.contains("users"), "{text}");
+        assert!(text.contains("1 of 2"), "{text}");
+    }
+
+    #[test]
+    fn an_idle_activity_tab_says_no_query_runs() {
+        let text = activity_screen(&mut App::default(), &Snapshot::default());
+        assert!(text.contains("No queries in flight"), "{text}");
     }
 
     #[test]
