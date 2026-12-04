@@ -878,6 +878,28 @@ mod tests {
             .with_context(|| format!("{table} isn't in the run order"))
     }
 
+    #[test]
+    fn a_limit_empty_table_is_planned_and_runs_no_query() -> Result<()> {
+        let plan = plan(
+            "
+samplers:
+  - table: users
+    limit: all
+  - table: audit_log
+    limit: empty
+",
+        )?;
+        assert!(plan.tables.contains_key("audit_log"), "the plan reaches it");
+        assert!(
+            plan.tables["audit_log"].samplers.is_empty(),
+            "no sampler runs"
+        );
+        assert!(!plan.tables["audit_log"].full, "it keeps no row");
+        assert!(!plan.describe(Dialect::MySql).contains("FROM `audit_log`"));
+        assert!(plan.warnings().is_empty(), "{:?}", plan.warnings());
+        Ok(())
+    }
+
     fn warnings(yaml: &str) -> Result<Vec<String>> {
         Ok(plan(yaml)?.warnings())
     }

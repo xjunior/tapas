@@ -12,6 +12,7 @@ use crate::board::Board;
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::interrupt::CtrlC;
+use crate::lint::schema_warnings;
 use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
@@ -310,6 +311,21 @@ pub async fn foreign_keys(source_url: &str) -> Result<Vec<ForeignKey>> {
     let keys = source.foreign_keys().await;
     source.disconnect().await;
     keys
+}
+
+/// Reads the tables of the database at `source_url` from its catalogs, never a row, and returns
+/// the warnings [`schema_warnings`] finds for `plan`. `foreign_keys` are the ones the plan was made
+/// with: none when it doesn't follow them.
+pub async fn lint_source(
+    plan: &Plan,
+    source_url: &str,
+    foreign_keys: &[ForeignKey],
+) -> Result<Vec<String>> {
+    let dialect = dialect_of(source_url, "source")?;
+    let source = Source::try_new(dialect, source_url, 1)?;
+    let schema = source.schema().await;
+    source.disconnect().await;
+    Ok(schema_warnings(plan, &schema?, foreign_keys))
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads

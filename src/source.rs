@@ -13,6 +13,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::plan::ForeignKey;
 use crate::postgres;
 use crate::sanitize::ColumnInfo;
+use crate::schema::Schema;
 use crate::sql::{self, Dialect, Kind};
 
 /// Session settings for every Postgres source connection: it only reads, and writes values as
@@ -173,6 +174,48 @@ impl Source {
             }
         }
         Ok(columns)
+    }
+
+    /// Returns the base tables of the current database with their columns and the row counts the
+    /// source estimates, from its catalogs alone: no table is read.
+    pub async fn schema(&self) -> Result<Schema> {
+        use mysql_async::prelude::Queryable;
+
+        let query = sql::schema_query(self.dialect());
+        let rows: Vec<(String, Option<String>, Option<u64>)> = match self {
+            Source::MySql(pool) => pool
+                .get_conn()
+                .await?
+                .query(query)
+                .await
+                .context("reading the source's tables")?,
+            Source::Postgres(pool) => {
+                let messages = pool
+                    .get()
+                    .await?
+                    .simple_query(query)
+                    .await
+                    .context("reading the source's tables")?;
+                let mut rows = Vec::new();
+                for message in messages {
+                    // Every value comes as text.
+                    let SimpleQueryMessage::Row(row) = message else {
+                        continue;
+                    };
+                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
+                    // Negative: Postgres has no statistics for the table yet.
+                    let estimate: Option<i64> = row
+                        .get(2)
+                        .map(str::parse)
+                        .transpose()
+                        .context("reading a table's estimated rows")?;
+                    let estimate = estimate.and_then(|rows| u64::try_from(rows).ok());
+                    rows.push((text(0), row.get(1).map(str::to_string), estimate));
+                }
+                rows
+            }
+        };
+        Ok(Schema::from_rows(rows))
     }
 
     /// Returns the foreign keys between tables of the current database, which a sample follows

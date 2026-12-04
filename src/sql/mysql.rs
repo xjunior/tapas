@@ -28,6 +28,12 @@ impl Syntax for MySql {
          FROM information_schema.KEY_COLUMN_USAGE \
          WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'PRIMARY' \
          ORDER BY TABLE_NAME, ORDINAL_POSITION";
+    const SCHEMA_QUERY: &'static str = "SELECT t.TABLE_NAME, c.COLUMN_NAME, t.TABLE_ROWS \
+         FROM information_schema.TABLES t \
+         LEFT JOIN information_schema.COLUMNS c \
+         ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
+         WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' \
+         ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH \
           FROM information_schema.COLUMNS \

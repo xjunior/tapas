@@ -12,6 +12,8 @@ use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
+mod lint;
+
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');
 CREATE TABLE countries (id integer PRIMARY KEY, code char(2) NOT NULL);

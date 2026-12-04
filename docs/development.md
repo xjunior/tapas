@@ -43,9 +43,10 @@ and a few queries.
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
+| `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `--validate --source` and `--plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
-| `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. |
+| `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
 
 Each one creates its own databases and drops them when it passes.
 
@@ -87,10 +88,13 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
 | `sql` | Builds the queries, the `INSERT`s and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
+| `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so a later `init` can reuse it. |
+| `schema` | The source's base tables, with their columns and estimated rows. Plain data. |
+| `lint` | Turns a plan, a `schema` and the foreign keys into the `--validate --source` warnings. Pure: it does no I/O. |
 | `fake` | Makes fake values from a seed. |
 | `explain` | Formats what `--plan --explain` reports: the queries the source says scan a whole table. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
-| `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover and the foreign keys. Each driver's way of reading lives here. |
+| `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover, the foreign keys and the schema. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction, or one per table. |
