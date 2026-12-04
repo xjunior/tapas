@@ -89,6 +89,57 @@ pub async fn explain(plan: &Plan, source_url: &str, connections: usize) -> Resul
     ))
 }
 
+/// Estimates how many rows each table adds to the sample `plan` describes, from the source's
+/// catalog statistics and, for a `since` limit on MySQL, the optimizer's estimate. Reads no rows.
+/// Returns what `--plan --source` prints. Explains up to `connections` queries at once.
+pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
+    let dialect = dialect_of(source_url, "source")?;
+    let source = Source::try_new(dialect, source_url, connections)?;
+    let schema = source.schema().await;
+    let optimizer = match (&schema, dialect) {
+        (Ok(_), Dialect::MySql) => since_estimates(plan, &source, connections).await,
+        // Postgres has nothing to say about a `since` query, so its forecast is an upper bound.
+        (Ok(_), Dialect::Postgres) | (Err(_), _) => Ok(BTreeMap::new()),
+    };
+    source.disconnect().await;
+    let estimated = crate::forecast::estimate(plan, &schema?, &optimizer?);
+    Ok(crate::forecast::report(&estimated))
+}
+
+/// Asks the MySQL `source` how many rows each `since` query of `plan` that needs no values from
+/// a parent would return, by the sampler's origin. A query it has no estimate for is left out.
+async fn since_estimates(
+    plan: &Plan,
+    source: &Source,
+    connections: usize,
+) -> Result<BTreeMap<String, u64>> {
+    let windowed = |origin: &str| {
+        plan.samplers.iter().any(|sampler| {
+            sampler.origin == origin
+                && plan
+                    .since
+                    .is_some_and(|since| since.narrows(sampler.since_columns()))
+        })
+    };
+    let queries = plan.explain_queries(Dialect::MySql).queries;
+    let estimates: Vec<(String, Option<u64>)> = stream::iter(queries.iter())
+        .filter(|query| std::future::ready(windowed(&query.origin)))
+        .map(|query| async {
+            let rows = source
+                .estimated_rows(&query.sql)
+                .await
+                .with_context(|| format!("estimating {}", query.origin))?;
+            Ok::<_, anyhow::Error>((query.origin.clone(), rows))
+        })
+        .buffered(connections.max(1))
+        .try_collect()
+        .await?;
+    Ok(estimates
+        .into_iter()
+        .filter_map(|(origin, rows)| Some((origin, rows?)))
+        .collect())
+}
+
 /// Like [`run`], and shows a live display of the progress, which takes over the terminal until
 /// the user closes it once the run succeeds. The caller makes sure stdout is a terminal.
 ///

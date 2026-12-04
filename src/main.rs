@@ -250,6 +250,11 @@ async fn main() -> Result<()> {
             print!("{}", tapas::explain(&plan, source, args.connections).await?);
         }
         if let Some(source) = args.source.as_deref() {
+            println!();
+            print!(
+                "{}",
+                tapas::forecast(&plan, source, args.connections).await?
+            );
             print_warnings(&tapas::lint_source(&plan, source, &foreign_keys).await?);
         }
         return Ok(());

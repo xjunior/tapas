@@ -198,3 +198,25 @@ fn explain_is_refused_before_anything_is_read_without_a_plan_a_source_or_mysql()
         assert_eq!(stderr, message, "{args:?}");
     }
 }
+
+#[test]
+fn plan_without_a_source_prints_no_forecast() {
+    let config = env::temp_dir().join(format!("tapas-cli-forecast-{}.yml", std::process::id()));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
+
+    let output = Command::new(tapas_bin())
+        .arg(&config)
+        .arg("--plan")
+        .env_remove("TAPAS_SOURCE_URL")
+        .output()
+        .expect("the tapas binary runs");
+    fs::remove_file(&config).expect("removes the config");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("users"), "the plan is printed: {stdout}");
+    assert!(
+        !stdout.contains("forecast:"),
+        "nothing to estimate from: {stdout}"
+    );
+}

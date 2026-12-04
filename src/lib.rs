@@ -27,5 +27,5 @@ pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::{ForeignKey, Plan};
-pub use run::{explain, foreign_keys, lint_source, run, run_with_board, run_with_tui};
+pub use run::{explain, forecast, foreign_keys, lint_source, run, run_with_board, run_with_tui};
 pub use since::Since;

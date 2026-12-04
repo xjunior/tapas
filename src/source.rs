@@ -127,6 +127,28 @@ impl Source {
         Ok(largest)
     }
 
+    /// Asks the source how many rows it expects `query` to return, which it only plans and never
+    /// runs: the optimizer's rows to read, cut to the share it expects to pass the filter. Only
+    /// MySQL is supported. The number is an estimate, and nothing when the plan has no table.
+    pub async fn estimated_rows(&self, query: &[u8]) -> Result<Option<u64>> {
+        use mysql_async::prelude::Queryable;
+
+        let Source::MySql(pool) = self else {
+            bail!("estimating a query's rows works with a MySQL source only, not Postgres");
+        };
+        let mut explained = b"EXPLAIN ".to_vec();
+        explained.extend_from_slice(query);
+        let plan: Vec<Row> = pool.get_conn().await?.query(explained).await?;
+        let Some(row) = plan.first() else {
+            return Ok(None);
+        };
+        let rows: Option<u64> = row.get_opt("rows").and_then(Result::ok).flatten();
+        let filtered: Option<f64> = row.get_opt("filtered").and_then(Result::ok).flatten();
+        // Rounded up, so a query that matches something never reads as none.
+        let share = filtered.unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+        Ok(rows.map(|rows| (rows as f64 * share).ceil() as u64))
+    }
+
     /// Returns the columns of `tables` in the current database, per table, in their order.
     pub async fn columns(&self, tables: &[&str]) -> Result<BTreeMap<String, Vec<ColumnInfo>>> {
         use mysql_async::prelude::Queryable;
