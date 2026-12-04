@@ -70,6 +70,8 @@ verify() {
 main() {
   [ "$#" -le 1 ] || fail "usage: install.sh [version]"
   command -v curl >/dev/null || fail "curl is required"
+  command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
+    fail "sha256sum or shasum is required to check the download"
 
   local tag target name base dest
   tag="$(resolve_tag "${1:-}")"
