@@ -455,8 +455,56 @@ sanitize:
       card_number: { fake: credit_card }
 ```
 
+## Drafting a config with `tapas init`
+
+[`tapas init`](cli.md#tapas-init) turns the source's catalogs into a starter config. It guesses from names, types and
+estimated row counts, never from rows, so treat the result as a draft and read each comment. It lists every base table,
+parents first, and gives each one exactly one sampler.
+
+**How much of a table.** Row counts are the source's estimates, as old as its statistics.
+
+| The table | It gets | Why |
+| --- | --- | --- |
+| Estimated at 10,000 rows or fewer | `limit: all` | Small enough to keep whole. |
+| Larger, with a timestamp or date column | `limit: { since: <column> }` | The window `--since` sizes. The column is `created_at`, then `updated_at`, then the first timestamp or date column in table order. A column that looks sensitive, such as a birth date, and `deleted_at` or `discarded_at` never count. |
+| Larger, with none | `order_by: <primary key> DESC`, `limit: 100` | The newest rows, if keys grow. With no primary key, `limit: 100` alone. |
+| With no estimate yet | The larger rules | Postgres has none until a table is analyzed. Bounded is the safe guess. |
+
+**What it follows.** `foreign_keys: false` comes first in the draft, and every foreign key is written out, so one file
+says everything the sample follows. A `deps` that repeats a foreign key tapas follows already is a
+[warning](cli.md#checking-the-schema), which is why the draft turns following off. Delete the line and the entries to
+follow the source's keys instead.
+
+| The foreign key | It becomes | Why |
+| --- | --- | --- |
+| From a table that nothing points at, to a parent that isn't kept whole | `of` on the child, to its largest such parent | The child exists only to hang off a parent already sampled, so it has no limit of its own. Its other keys become `deps`. |
+| Any other, to a parent that isn't kept whole | An entry in `deps` | The rows a table points at come along. |
+| To a parent kept whole | A comment, no `deps` | The rows are all there. A `deps` would be [a warning](cli.md#--validate). |
+
+A child whose parents are all kept whole gets a limit of its own, since `of` a whole table would copy all of it.
+
+**Order and cycles.** Tables are listed parents first, by name within each step. A foreign-key cycle has no first table,
+so the table with the fewest parents still unlisted goes next, the first by name on a tie, and its comment names the
+parents it came before. A table that points at itself orders nothing. The listing only sets the order of the file: tapas
+runs a cycle in rounds either way, and still follows every key.
+
+**Sensitive columns.** Each column the classifier flags (see [Checking the schema](cli.md#checking-the-schema)) gets an
+active rule under `sanitize.tables`, with a comment on what it looks like, so a first run doesn't copy it. Rules name a
+table and a column, never a pattern, so `email_id` isn't caught by a rule for `email`.
+
+| Looks like | Rule |
+| --- | --- |
+| An email, phone, first name, last name, other name, date of birth | `{ fake: email }`, `phone`, `first_name`, `last_name`, `name`, `date_of_birth` |
+| A government ID, a card or bank account | `{ fake: ssn }`, `{ fake: credit_card }`: digits, so they fit a number column |
+| A secret | `null`. Use `{ value: Redacted }` if the column is `NOT NULL`. |
+| Any of the text fakes above, in a numeric column | `null` |
+| Any column a foreign key follows, on either side | `keep`, since a fake would break the reference |
+
+The rules are guesses from a name. Check each one, and add the columns the classifier can't see.
+
 ## Writing good samplers
 
+- Not sure where to start? [Draft a config](#drafting-a-config-with-tapas-init) and edit it.
 - Start from the tables your sample is about, give them a `limit` with `since`, and follow references from there.
 - Prefer `of` and `deps` to subqueries in `where`. They keep every reference intact, and tapas can run them in
   parallel.

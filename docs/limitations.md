@@ -42,6 +42,10 @@ What tapas doesn't do yet, and what works differently than you might expect.
 
 ## Configuration
 
+- `tapas init` guesses from names, types and the source's row estimates, so its draft can be wrong. It can't see a
+  column with a plain name that holds personal data, a column a table filters on, or what the data means. Review the
+  draft. See [Drafting a config](configuration.md#drafting-a-config-with-tapas-init).
+
 - There are no variables. `where` is plain SQL, and `--since` is the only value that changes per run.
 - A `deps` sampler can't follow a named sampler. Use `of` instead.
 - tapas follows the foreign keys the database enforces. A reference that exists only in your application needs a

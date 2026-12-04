@@ -45,6 +45,7 @@ and a few queries.
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `--validate --source` and `--plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
+| `mysql/init.rs` | `tapas init`: the draft passes `--validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
 | `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
 
@@ -88,8 +89,9 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
 | `sql` | Builds the queries, the `INSERT`s and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
-| `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so a later `init` can reuse it. |
-| `schema` | The source's base tables, with their columns and estimated rows. Plain data. |
+| `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so the lint and `init` both use it. |
+| `schema` | The source's base tables, with their columns and types, primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
+| `init` | Turns a `schema` into the commented starter config `tapas init` writes. Pure: it does no I/O. |
 | `lint` | Turns a plan, a `schema` and the foreign keys into the `--validate --source` warnings. Pure: it does no I/O. |
 | `fake` | Makes fake values from a seed. |
 | `explain` | Formats what `--plan --explain` reports: the queries the source says scan a whole table. |
