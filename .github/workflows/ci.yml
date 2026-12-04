@@ -23,7 +23,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
-  # site/install.sh installs a pinned version and the latest one, and fails on a version that doesn't exist.
+  # site/install.sh installs a pinned version and fails on a version that doesn't exist. The latest
+  # version is checked by release.yml once the release has its binaries.
   install-script:
     strategy:
       matrix:
@@ -36,10 +37,6 @@ jobs:
         run: |
           TAPAS_INSTALL_DIR="$RUNNER_TEMP/pinned" bash site/install.sh 1.2.0
           "$RUNNER_TEMP/pinned/tapas" --version | grep -F 1.2.0
-      - name: Install the latest version
-        run: |
-          TAPAS_INSTALL_DIR="$RUNNER_TEMP/latest" bash site/install.sh
-          "$RUNNER_TEMP/latest/tapas" --version
       - name: Reject a missing version
         run: "! TAPAS_INSTALL_DIR=\"$RUNNER_TEMP/missing\" bash site/install.sh 0.0.1"
 

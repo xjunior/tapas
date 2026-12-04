@@ -65,6 +65,23 @@ jobs:
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
       - run: gh release upload "$TAG" tapas-*.tar.gz tapas-*.tar.gz.sha256 --clobber
 
+  # Installs the release with site/install.sh on each platform. Runs after the binaries are attached,
+  # because the release exists before they do.
+  verify-install:
+    needs: [release-please, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          TAPAS_INSTALL_DIR="$RUNNER_TEMP/release" bash site/install.sh "${TAG#v}"
+          "$RUNNER_TEMP/release/tapas" --version | grep -F "${TAG#v}"
+
   # One multi-arch image for both MySQL and Postgres, built from the release's musl binaries. Needs
   # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets. The image is named <DOCKERHUB_USERNAME>/tapas.
   docker:
