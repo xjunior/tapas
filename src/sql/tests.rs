@@ -142,7 +142,8 @@ fn quotes_names_in_every_statement() -> Result<(), Utf8Error> {
             Dialect::MySql,
             "ta`ble",
             &columns,
-            &[vec![b"1".to_vec()]]
+            &[vec![b"1".to_vec()]],
+            OnConflict::Fail
         ))?,
         "INSERT INTO `ta``ble` (`we``ird`) VALUES\n(1);\n"
     );
@@ -376,7 +377,13 @@ fn builds_inserts() -> Result<(), Utf8Error> {
     ];
     let columns = ["id".to_string(), "name".to_string()];
     assert_eq!(
-        text(&insert(Dialect::MySql, "users", &columns, &rows))?,
+        text(&insert(
+            Dialect::MySql,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Fail
+        ))?,
         "INSERT INTO `users` (`id`, `name`) VALUES\n(1, 'a'),\n(2, NULL);\n"
     );
     Ok(())
@@ -467,7 +474,13 @@ fn builds_postgres_inserts_that_set_identity_columns() -> Result<(), Utf8Error> 
     ];
     let columns = ["id".to_string(), "Name".to_string()];
     assert_eq!(
-        text(&insert(Dialect::Postgres, "users", &columns, &rows))?,
+        text(&insert(
+            Dialect::Postgres,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Fail
+        ))?,
         "INSERT INTO \"users\" (\"id\", \"Name\") OVERRIDING SYSTEM VALUE VALUES\n\
          ('1', 'a'),\n('2', NULL);\n"
     );
@@ -552,11 +565,19 @@ fn splits_an_insert_into_one_per_row() -> Result<(), Utf8Error> {
                 ]
             })
             .collect();
-        let statement = insert(dialect, "notes", &columns, &rows);
+        let statement = insert(dialect, "notes", &columns, &rows, OnConflict::Fail);
         let split = split_insert(dialect, &statement);
         let expected: Vec<Vec<u8>> = rows
             .iter()
-            .map(|row| insert(dialect, "notes", &columns, std::slice::from_ref(row)))
+            .map(|row| {
+                insert(
+                    dialect,
+                    "notes",
+                    &columns,
+                    std::slice::from_ref(row),
+                    OnConflict::Fail,
+                )
+            })
             .collect();
         assert_eq!(
             split.len(),
@@ -565,6 +586,158 @@ fn splits_an_insert_into_one_per_row() -> Result<(), Utf8Error> {
         );
         for (got, want) in split.iter().zip(&expected) {
             assert_eq!(text(got)?, text(want)?, "{dialect}");
+        }
+    }
+    Ok(())
+}
+
+/// Two rows of `users (id, Name)`, written as `dialect` writes them.
+fn users_rows(dialect: Dialect) -> Vec<Vec<Vec<u8>>> {
+    let number = |value: &[u8]| literal(dialect, Kind::Number, Some(value));
+    vec![
+        vec![number(b"1"), literal(dialect, Kind::Text, Some(b"a"))],
+        vec![number(b"2"), literal(dialect, Kind::Text, None)],
+    ]
+}
+
+#[test]
+fn mysql_skips_a_duplicate_key_without_hiding_other_errors() -> Result<(), Utf8Error> {
+    let columns = ["id".to_string(), "name".to_string()];
+    let rows = users_rows(Dialect::MySql);
+    // Not INSERT IGNORE, which would also hide truncated values and NOT NULL violations.
+    assert_eq!(
+        text(&insert(
+            Dialect::MySql,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Skip
+        ))?,
+        "INSERT INTO `users` (`id`, `name`) VALUES\n(1, 'a'),\n(2, NULL)\n\
+         ON DUPLICATE KEY UPDATE `id` = `id`;\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn mysql_updates_a_duplicate_key_through_a_row_alias() -> Result<(), Utf8Error> {
+    let columns = ["id".to_string(), "na`me".to_string()];
+    let rows = users_rows(Dialect::MySql);
+    let key = ["id".to_string()];
+    // The alias form: VALUES(col) is deprecated since MySQL 8.0.20. MySQL needs no key.
+    assert_eq!(
+        text(&insert(
+            Dialect::MySql,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Update { key: &key }
+        ))?,
+        "INSERT INTO `users` (`id`, `na``me`) VALUES\n(1, 'a'),\n(2, NULL)\nAS new\n\
+         ON DUPLICATE KEY UPDATE `id` = new.`id`, `na``me` = new.`na``me`;\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn postgres_skips_a_conflict() -> Result<(), Utf8Error> {
+    let columns = ["id".to_string(), "Name".to_string()];
+    let rows = users_rows(Dialect::Postgres);
+    assert_eq!(
+        text(&insert(
+            Dialect::Postgres,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Skip
+        ))?,
+        "INSERT INTO \"users\" (\"id\", \"Name\") OVERRIDING SYSTEM VALUE VALUES\n\
+         (1, 'a'),\n(2, NULL)\nON CONFLICT DO NOTHING;\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn postgres_updates_the_columns_outside_the_primary_key() -> Result<(), Utf8Error> {
+    let columns = ["id".to_string(), "Name".to_string()];
+    let rows = users_rows(Dialect::Postgres);
+    let key = ["id".to_string()];
+    assert_eq!(
+        text(&insert(
+            Dialect::Postgres,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Update { key: &key }
+        ))?,
+        "INSERT INTO \"users\" (\"id\", \"Name\") OVERRIDING SYSTEM VALUE VALUES\n\
+         (1, 'a'),\n(2, NULL)\n\
+         ON CONFLICT (\"id\") DO UPDATE SET \"Name\" = EXCLUDED.\"Name\";\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn postgres_falls_back_to_skipping_when_it_has_nothing_to_update_by() -> Result<(), Utf8Error> {
+    let columns = ["id".to_string(), "Name".to_string()];
+    let rows = users_rows(Dialect::Postgres);
+    let skipped = insert(
+        Dialect::Postgres,
+        "users",
+        &columns,
+        &rows,
+        OnConflict::Skip,
+    );
+    let whole_key = ["id".to_string(), "Name".to_string()];
+    for (why, key) in [
+        ("a table without a primary key", &[][..]),
+        ("a key that is every column", &whole_key[..]),
+    ] {
+        let updated = insert(
+            Dialect::Postgres,
+            "users",
+            &columns,
+            &rows,
+            OnConflict::Update { key },
+        );
+        assert_eq!(text(&updated)?, text(&skipped)?, "{why}");
+    }
+    Ok(())
+}
+
+#[test]
+fn splits_an_insert_with_a_conflict_clause_into_one_per_row() -> Result<(), Utf8Error> {
+    let columns = vec!["id".to_string(), "note".to_string()];
+    let key = ["id".to_string()];
+    for dialect in [Dialect::MySql, Dialect::Postgres] {
+        let notes: [&[u8]; 3] = [b"a (b), c", b"ON CONFLICT (id)", b"x'),\n('y"];
+        let rows: Vec<Vec<Vec<u8>>> = notes
+            .iter()
+            .enumerate()
+            .map(|(id, note)| {
+                let id = id.to_string().into_bytes();
+                vec![
+                    literal(dialect, Kind::Number, Some(&id)),
+                    literal(dialect, Kind::Text, Some(note)),
+                ]
+            })
+            .collect();
+        for on_conflict in [OnConflict::Skip, OnConflict::Update { key: &key }] {
+            let statement = insert(dialect, "notes", &columns, &rows, on_conflict);
+            let split = split_insert(dialect, &statement);
+            // The clause has parentheses of its own, and stays on every row, so a row that only
+            // clashes with the target runs without error, as it does in the whole statement.
+            assert_eq!(split.len(), rows.len(), "{dialect} {on_conflict:?}");
+            for (got, row) in split.iter().zip(&rows) {
+                let want = insert(
+                    dialect,
+                    "notes",
+                    &columns,
+                    std::slice::from_ref(row),
+                    on_conflict,
+                );
+                assert_eq!(text(got)?, text(&want)?, "{dialect} {on_conflict:?}");
+            }
         }
     }
     Ok(())

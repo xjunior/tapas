@@ -1,6 +1,7 @@
 //! What Postgres's SQL looks like.
 
 use super::dialect::Syntax;
+use super::insert::OnConflict;
 
 /// Postgres's [`Syntax`].
 pub(super) struct Postgres;
@@ -65,6 +66,41 @@ impl Syntax for Postgres {
                 // push_text doubles every quote; skip the second one.
                 bytes.next();
             }
+        }
+    }
+
+    // `ON CONFLICT` ignores only unique violations, so other errors still fail. An update names
+    // the primary key, and sets the columns outside it; a table without one, or with nothing
+    // outside it, falls back to skipping.
+    fn push_on_conflict(out: &mut Vec<u8>, on_conflict: OnConflict<'_>, columns: &[String]) {
+        let key = match on_conflict {
+            OnConflict::Fail => return,
+            OnConflict::Skip => &[][..],
+            OnConflict::Update { key } => key,
+        };
+        let mut updated = columns
+            .iter()
+            .filter(|column| !key.contains(column))
+            .peekable();
+        if key.is_empty() || updated.peek().is_none() {
+            out.extend_from_slice(b"\nON CONFLICT DO NOTHING");
+            return;
+        }
+        out.extend_from_slice(b"\nON CONFLICT (");
+        for (index, column) in key.iter().enumerate() {
+            if index > 0 {
+                out.extend_from_slice(b", ");
+            }
+            Self::push_identifier(out, column);
+        }
+        out.extend_from_slice(b") DO UPDATE SET ");
+        for (index, column) in updated.enumerate() {
+            if index > 0 {
+                out.extend_from_slice(b", ");
+            }
+            Self::push_identifier(out, column);
+            out.extend_from_slice(b" = EXCLUDED.");
+            Self::push_identifier(out, column);
         }
     }
 

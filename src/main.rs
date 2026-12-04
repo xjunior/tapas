@@ -7,6 +7,7 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
+use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
 use tapas::{Config, Options, Output, Plan, Since};
@@ -57,10 +58,23 @@ struct Args {
 
     /// Database to write the sample straight into, of the same kind as the source, as
     /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
-    /// Its tables must exist. Everything goes in one transaction, committed only if the whole
-    /// sample worked; a failure or Ctrl+C rolls it back.
+    /// Its tables must exist. By default everything goes in one transaction, committed only if
+    /// the whole sample worked; a failure or Ctrl+C rolls it back. See --transaction.
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     target: Option<String>,
+
+    /// When --target commits. `run` commits once, when the whole sample worked. `table` commits as
+    /// each table finishes, and the tables of a dependency cycle together, so a failed run keeps
+    /// the tables already finished and a re-run completes the sample. Needs --sanitize-seed when
+    /// the config has `fake` rules.
+    #[arg(long, value_enum, default_value_t = Transaction::Run, conflicts_with = "output")]
+    transaction: Transaction,
+
+    /// What --target does with a row whose key the table already has. `skip` keeps the target's
+    /// row; `update` overwrites it with the sampled one. A table with no unique key has nothing to
+    /// clash with, so a re-run adds its rows again.
+    #[arg(long, value_enum, default_value_t = Conflict::Skip, conflicts_with = "output")]
+    on_conflict: Conflict,
 
     /// Most connections open to the source at once.
     #[arg(long, default_value_t = 8)]
@@ -215,6 +229,8 @@ async fn main() -> Result<()> {
         debug: args.debug.is_some(),
         log_queries: args.debug == Some(DebugLevel::Full),
         max_rows: args.max_rows,
+        on_conflict: args.on_conflict,
+        transaction: args.transaction,
     };
     let rows = if args.tui {
         tapas::run_with_tui(plan, &source, args.connections, &output, options).await?
@@ -373,5 +389,72 @@ mod tests {
             strict_error(3).as_deref(),
             Some("--strict: 3 warnings found")
         );
+    }
+
+    #[test]
+    fn a_target_runs_in_one_transaction_and_skips_conflicts_unless_told_otherwise() -> Result<()> {
+        let args = Args::try_parse_from(["tapas", "tapas.yml", "--plan"])?;
+        assert_eq!(
+            args.transaction,
+            Transaction::Run,
+            "one transaction is the default"
+        );
+        assert_eq!(
+            args.on_conflict,
+            Conflict::Skip,
+            "a re-run skips what is there"
+        );
+
+        let args = Args::try_parse_from([
+            "tapas",
+            "tapas.yml",
+            "--source",
+            "mysql://x/y",
+            "--target",
+            "mysql://x/z",
+            "--transaction",
+            "table",
+            "--on-conflict",
+            "update",
+        ])?;
+        assert_eq!(args.transaction, Transaction::Table);
+        assert_eq!(args.on_conflict, Conflict::Update);
+        Ok(())
+    }
+
+    #[test]
+    fn transaction_and_on_conflict_take_only_their_own_values() {
+        for (flag, value) in [
+            ("--transaction", "cycle"),
+            ("--transaction", "rows"),
+            ("--on-conflict", "fail"),
+            ("--on-conflict", "ignore"),
+        ] {
+            let refused = Args::try_parse_from([
+                "tapas",
+                "tapas.yml",
+                "--target",
+                "mysql://x/y",
+                flag,
+                value,
+            ]);
+            assert!(refused.is_err(), "{flag} {value} is not a choice");
+        }
+    }
+
+    #[test]
+    fn transaction_and_on_conflict_need_a_target() {
+        for flag in ["--transaction=table", "--on-conflict=update"] {
+            let refused = Args::try_parse_from([
+                "tapas",
+                "tapas.yml",
+                "-o",
+                "out.sql",
+                "--source",
+                "x",
+                flag,
+            ]);
+            assert!(refused.is_err(), "{flag} means nothing for a SQL file");
+        }
     }
 }

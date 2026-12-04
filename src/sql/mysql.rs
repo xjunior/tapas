@@ -3,6 +3,7 @@
 use mysql_async::consts::ColumnType;
 
 use super::dialect::Syntax;
+use super::insert::OnConflict;
 use super::kind::Kind;
 
 /// The binary character set id, used by BLOB, BINARY and VARBINARY columns.
@@ -69,6 +70,33 @@ impl Syntax for MySql {
                 b'Z' => 0x1a,
                 other => *other,
             });
+        }
+    }
+
+    // Not INSERT IGNORE, which also hides truncated values and NOT NULL violations. Setting a
+    // column to itself changes nothing, so only a duplicate key is ignored. The row alias form of
+    // an update needs MySQL 8.0.19; `VALUES(column)` is deprecated.
+    fn push_on_conflict(out: &mut Vec<u8>, on_conflict: OnConflict<'_>, columns: &[String]) {
+        // An INSERT has at least one column.
+        match on_conflict {
+            OnConflict::Fail => {}
+            OnConflict::Skip => {
+                out.extend_from_slice(b"\nON DUPLICATE KEY UPDATE ");
+                Self::push_identifier(out, &columns[0]);
+                out.extend_from_slice(b" = ");
+                Self::push_identifier(out, &columns[0]);
+            }
+            OnConflict::Update { .. } => {
+                out.extend_from_slice(b"\nAS new\nON DUPLICATE KEY UPDATE ");
+                for (index, column) in columns.iter().enumerate() {
+                    if index > 0 {
+                        out.extend_from_slice(b", ");
+                    }
+                    Self::push_identifier(out, column);
+                    out.extend_from_slice(b" = new.");
+                    Self::push_identifier(out, column);
+                }
+            }
         }
     }
 

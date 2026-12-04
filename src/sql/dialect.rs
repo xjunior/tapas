@@ -3,6 +3,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use super::insert::OnConflict;
 use super::kind::Kind;
 use super::mysql::MySql;
 use super::postgres::Postgres;
@@ -57,6 +58,10 @@ pub(super) trait Syntax {
 
     /// Appends the value a text `literal` stands for to `out`: the reverse of `push_text`.
     fn push_raw_text(out: &mut Vec<u8>, literal: &[u8]);
+
+    /// Appends what follows the rows of an INSERT into `columns` so a clashing row is handled as
+    /// `on_conflict` says: a newline and the clause, or nothing for `Fail`.
+    fn push_on_conflict(out: &mut Vec<u8>, on_conflict: OnConflict<'_>, columns: &[String]);
 
     /// What a SQL file of the sample ends with, after the INSERTs into `tables`: the settings put
     /// back, and whatever else the copied rows need.
@@ -120,7 +125,9 @@ pub(super) trait Syntax {
 
     fn split_insert(statement: &[u8]) -> Vec<Vec<u8>> {
         // The first line names the table and columns; each row is a `(...)` after it. Only quoted
-        // literals can hold parentheses, so a scan that skips them finds every row.
+        // literals can hold parentheses, so a scan that skips them finds every row. The last row
+        // isn't followed by a comma: what comes after it is the conflict clause, if any, which
+        // every row takes along.
         let Some(newline) = statement.iter().position(|&byte| byte == b'\n') else {
             return Vec::new();
         };
@@ -129,6 +136,7 @@ pub(super) trait Syntax {
         let mut quoted = false;
         let mut escaped = false;
         let mut row_start = 0;
+        let mut tail: &[u8] = b"";
         for (index, &byte) in statement.iter().enumerate().skip(head.len()) {
             if quoted {
                 // A doubled quote ends the literal and starts it again, which leaves it open.
@@ -145,16 +153,26 @@ pub(super) trait Syntax {
                 b'\'' => quoted = true,
                 b'(' => row_start = index,
                 b')' => {
-                    let mut row = Vec::with_capacity(head.len() + index - row_start + 3);
-                    row.extend_from_slice(head);
-                    row.extend_from_slice(&statement[row_start..=index]);
-                    row.extend_from_slice(b";\n");
-                    rows.push(row);
+                    rows.push(&statement[row_start..=index]);
+                    if statement.get(index + 1) != Some(&b',') {
+                        let rest = &statement[index + 1..];
+                        tail = rest.strip_suffix(b";\n").unwrap_or(rest);
+                        break;
+                    }
                 }
                 _ => {}
             }
         }
-        rows
+        rows.into_iter()
+            .map(|row| {
+                let mut one = Vec::with_capacity(head.len() + row.len() + tail.len() + 2);
+                one.extend_from_slice(head);
+                one.extend_from_slice(row);
+                one.extend_from_slice(tail);
+                one.extend_from_slice(b";\n");
+                one
+            })
+            .collect()
     }
 }
 
@@ -293,6 +311,20 @@ pub(super) fn values_clause(dialect: Dialect) -> &'static [u8] {
     match dialect {
         Dialect::MySql => MySql::VALUES_CLAUSE,
         Dialect::Postgres => Postgres::VALUES_CLAUSE,
+    }
+}
+
+/// Appends to `out` what follows the rows of an INSERT into `columns` so a clashing row is handled
+/// as `on_conflict` says.
+pub(super) fn push_on_conflict(
+    out: &mut Vec<u8>,
+    dialect: Dialect,
+    on_conflict: OnConflict<'_>,
+    columns: &[String],
+) {
+    match dialect {
+        Dialect::MySql => MySql::push_on_conflict(out, on_conflict, columns),
+        Dialect::Postgres => Postgres::push_on_conflict(out, on_conflict, columns),
     }
 }
 
