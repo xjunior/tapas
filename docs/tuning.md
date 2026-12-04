@@ -754,7 +754,7 @@ A sampler names a table the source lacks. `tapas validate` doesn't catch it. Fix
 ### Needs --sanitize-seed
 
 ```text
-Error: --transaction table needs --sanitize-seed: the sanitize rules have `fake` values, and a re-run with another seed would fake the same person differently. Pass --sanitize-seed, or --transaction run to commit once
+Error: --transaction table, the default, needs --sanitize-seed: the sanitize rules have `fake` values, and a re-run with another seed would fake the same person differently. Pass --sanitize-seed, or --transaction run to commit once
 ```
 
 A target run commits per table by default, and a re-run must fake each value the same way. Set a seed, as in

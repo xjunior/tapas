@@ -348,6 +348,19 @@ fn help_lists_the_subcommands_and_each_one_only_its_own_options() {
 }
 
 #[test]
+fn transaction_help_says_why_table_is_the_default() {
+    let help = String::from_utf8_lossy(&tapas(&["run", "--help"]).stdout).to_string();
+    // clap may wrap long help, so compare words, not lines.
+    let words: Vec<&str> = help.split_whitespace().collect();
+    assert!(
+        words.join(" ").contains(
+            "The default, since a run-long transaction holds its locks for the whole run"
+        ),
+        "{help}"
+    );
+}
+
+#[test]
 fn an_option_of_another_subcommand_is_refused() {
     for args in [
         &["plan", "tapas.yml", "--strict"][..],
