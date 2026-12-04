@@ -6,6 +6,7 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::output::Transaction;
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, scalar, url};
@@ -101,7 +102,7 @@ async fn stops_a_file_run_over_the_cap_and_keeps_no_file() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rolls_back_a_target_run_over_the_cap() -> Result<()> {
+async fn rolls_back_a_one_transaction_target_run_over_the_cap() -> Result<()> {
     let Some(base) = url() else {
         return Ok(());
     };
@@ -114,7 +115,10 @@ async fn rolls_back_a_target_run_over_the_cap() -> Result<()> {
         &format!("{base}/tapas_{name}_source"),
         2,
         &Output::Database(format!("{base}/tapas_{name}_target")),
-        options(Some(5)),
+        Options {
+            transaction: Transaction::Run,
+            ..options(Some(5))
+        },
     )
     .await
     .expect_err("seven rows are over a cap of five");
