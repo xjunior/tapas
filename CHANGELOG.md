@@ -2,6 +2,19 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0](https://github.com/xjunior/tapas/compare/v1.6.0...v1.7.0) (2026-12-04)
+
+
+### Features
+
+* add an Activity tab to the TUI ([#47](https://github.com/xjunior/tapas/issues/47)) ([a4461b0](https://github.com/xjunior/tapas/commit/a4461b032299481599ae9c7ebb34812802380567))
+* re-runnable target writes with --on-conflict and --transaction ([#48](https://github.com/xjunior/tapas/issues/48)) ([daf8311](https://github.com/xjunior/tapas/commit/daf831132bb3a997d42840a3af79e77586547e66))
+
+
+### Performance Improvements
+
+* leaner key sets, and feat: --plan --explain ([#50](https://github.com/xjunior/tapas/issues/50)) ([69a1eb0](https://github.com/xjunior/tapas/commit/69a1eb04810fe468b365f9e9ce47a14a5ba1e345))
+
 ## [1.6.0](https://github.com/xjunior/tapas/compare/v1.5.0...v1.6.0) (2026-12-04)
 
 
