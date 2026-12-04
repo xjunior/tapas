@@ -35,6 +35,14 @@ impl Syntax for Postgres {
          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.child \
          WHERE c.contype = 'p' AND t.relnamespace = current_schema()::regnamespace \
          ORDER BY t.relname, k.position";
+    // A partition is part of a table, not a table. A negative estimate means no statistics yet.
+    const SCHEMA_QUERY: &'static str = "SELECT c.relname, a.attname, c.reltuples::bigint \
+         FROM pg_class c \
+         LEFT JOIN pg_attribute a \
+         ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+         WHERE c.relnamespace = current_schema()::regnamespace \
+         AND c.relkind IN ('r', 'p') AND NOT c.relispartition \
+         ORDER BY c.relname, a.attnum";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT table_name, column_name, data_type, character_maximum_length \
           FROM information_schema.columns \

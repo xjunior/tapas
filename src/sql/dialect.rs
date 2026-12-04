@@ -46,6 +46,11 @@ pub(super) trait Syntax {
     /// row per column: table, column. Rows come ordered by table, and by the column's position in
     /// the key.
     const PRIMARY_KEYS_QUERY: &'static str;
+    /// The query that lists the base tables of the current database or schema with their
+    /// columns, one row per column: table, column, and the table's estimated rows. Reads
+    /// the catalogs only, never a table. A table with no columns has one row, without a column.
+    /// Rows come ordered by table, and by the column's position.
+    const SCHEMA_QUERY: &'static str;
     /// The query that lists the columns of tables in the current database, split around the
     /// list of table names: name, type, and the most characters a value holds.
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]);
@@ -303,6 +308,18 @@ pub fn primary_keys_query(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::MySql => MySql::PRIMARY_KEYS_QUERY,
         Dialect::Postgres => Postgres::PRIMARY_KEYS_QUERY,
+    }
+}
+
+/// Returns the query that lists the base tables of the current database or schema with their
+/// columns, one row per column: table, column, and the table's estimated rows. It reads the
+/// catalogs only, never a table. A table with no columns has one row, without a column. Rows come
+/// ordered by table, and by the column's position.
+#[must_use]
+pub fn schema_query(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::MySql => MySql::SCHEMA_QUERY,
+        Dialect::Postgres => Postgres::SCHEMA_QUERY,
     }
 }
 

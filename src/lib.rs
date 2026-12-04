@@ -14,6 +14,7 @@ pub mod plan;
 pub mod postgres;
 mod run;
 pub mod sanitize;
+pub mod schema;
 pub mod sensitive;
 pub mod since;
 pub mod source;

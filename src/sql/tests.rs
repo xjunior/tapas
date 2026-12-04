@@ -742,3 +742,28 @@ fn splits_an_insert_with_a_conflict_clause_into_one_per_row() -> Result<(), Utf8
     }
     Ok(())
 }
+
+#[test]
+fn lists_the_tables_and_columns_of_the_current_database() {
+    assert_eq!(
+        schema_query(Dialect::MySql),
+        "SELECT t.TABLE_NAME, c.COLUMN_NAME, t.TABLE_ROWS \
+         FROM information_schema.TABLES t \
+         LEFT JOIN information_schema.COLUMNS c \
+         ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
+         WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' \
+         ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION"
+    );
+    // Partitions are parts of a table, not tables, and a partitioned table's estimate is
+    // negative, which reads as unknown.
+    assert_eq!(
+        schema_query(Dialect::Postgres),
+        "SELECT c.relname, a.attname, c.reltuples::bigint \
+         FROM pg_class c \
+         LEFT JOIN pg_attribute a \
+         ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+         WHERE c.relnamespace = current_schema()::regnamespace \
+         AND c.relkind IN ('r', 'p') AND NOT c.relispartition \
+         ORDER BY c.relname, a.attnum"
+    );
+}

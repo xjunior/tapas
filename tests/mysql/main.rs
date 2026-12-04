@@ -12,6 +12,7 @@ mod errors;
 mod explain;
 mod foreign_keys;
 mod full_children;
+mod lint;
 mod max_rows;
 mod reach;
 mod references;
