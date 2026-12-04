@@ -368,3 +368,21 @@ async fn a_cycle_commits_all_its_tables_at_once() -> Result<()> {
     }
     drop_databases(connection, name).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_keeps_its_finished_tables_without_being_told_to() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let name = "rerun_default";
+    let mut connection = broken_cycle(&base, name).await?;
+    run(&base, name, CYCLE_SAMPLERS, Options::default())
+        .await
+        .expect_err("the target's members need a note");
+    assert_eq!(
+        count(&mut connection, name, "accounts").await?,
+        2,
+        "accounts finished before the failure, and the default commits per table"
+    );
+    drop_databases(connection, name).await
+}
