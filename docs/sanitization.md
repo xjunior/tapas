@@ -93,8 +93,8 @@ Within a run, fakes always agree. Across runs, they agree only with the same [`-
 Without one, each run picks its own seed, so nobody can link samples taken on different days.
 
 A re-run onto a target that has part of the sample needs the same seed. With another one, the same person gets a
-different fake, and the target ends up with two. That is why [`--transaction table`](cli.md#--transaction), which exists
-for re-runs, refuses to start without `--sanitize-seed` when any rule is `fake`. Rules that are `value`, `template`,
+different fake, and the target ends up with two. That is why a `--target` run, which commits [per table](cli.md#--transaction) so it can be re-run,
+refuses to start without `--sanitize-seed` when any rule is `fake`. Rules that are `value`, `template`,
 `keep` or `null` don't use the seed.
 
 Keep a fixed seed secret. With it, anyone can fake every candidate value, every possible SSN for example, and match

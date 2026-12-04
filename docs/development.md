@@ -39,7 +39,7 @@ and a few queries.
 | `mysql/reach.rs` | `limit` with `rows` and `since` together, and tables that only `deps` pull in. |
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
-| `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
+| `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and the default `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
@@ -99,7 +99,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover, the foreign keys and the schema. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
-| `output` | Writes the sample: a SQL file on its own thread, or a target database in one transaction, or one per table. |
+| `output` | Writes the sample: a SQL file on its own thread, or a target database, in one transaction or one per table (the default). |
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
@@ -208,7 +208,7 @@ a lock; see [`--max-rows`](cli.md#--max-rows). It keeps the sample only if the w
 [The output](cli.md#the-output).
 
 `extract` sends a `Message::Checkpoint` each time a table, or a cycle of tables, finishes, after every statement of it.
-A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table` commits, then begins again.
+A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits, then begins again.
 Statements of other tables sit between checkpoints and may commit early, which is safe because every statement is
 idempotent: `sql::insert` ends a target's statements with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
 `ON CONFLICT`). `--on-conflict update` makes `extract` read the source's primary keys, since Postgres names them. A SQL

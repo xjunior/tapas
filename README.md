@@ -124,8 +124,8 @@ psql shop_dev -f sample.sql
 Know these before you start.
 
 - tapas writes `INSERT` statements only, so the target needs its schema already.
-- A target takes a re-run: rows it already has are skipped, or overwritten with `--on-conflict update`. With
-  `--transaction table`, each table commits as it finishes, so a failed run keeps its progress. See
+- A target takes a re-run: rows it already has are skipped, or overwritten with `--on-conflict update`. Each
+  table commits as it finishes, so a failed run keeps its progress. `--transaction run` commits once instead. See
   [Command line](docs/cli.md#--transaction).
 - Source and target must be the same kind of database.
 - tapas follows foreign keys by default. To follow only the `deps` you wrote, add `foreign_keys: false` to the config
