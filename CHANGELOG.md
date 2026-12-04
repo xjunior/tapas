@@ -2,6 +2,13 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0](https://github.com/xjunior/tapas/compare/v1.5.0...v1.6.0) (2026-12-04)
+
+
+### Features
+
+* add tabs and a tree view to the TUI ([#45](https://github.com/xjunior/tapas/issues/45)) ([6ac7a33](https://github.com/xjunior/tapas/commit/6ac7a339b4d94a99faeadbbf15b60e7bad094bbb))
+
 ## [1.5.0](https://github.com/xjunior/tapas/compare/v1.4.0...v1.5.0) (2026-12-02)
 
 
