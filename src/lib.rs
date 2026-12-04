@@ -7,6 +7,7 @@ pub mod config;
 pub mod explain;
 pub mod extract;
 pub mod fake;
+pub mod forecast;
 pub mod heartbeat;
 pub mod interrupt;
 pub mod lint;
