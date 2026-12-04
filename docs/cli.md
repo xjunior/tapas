@@ -475,8 +475,8 @@ run, and by `--plan` or `--validate` with a `--source`.
 
 With `--source`, `--validate` also reads the source's tables, columns and foreign keys, and warns about what the config
 misses. It reads the catalogs only (`information_schema` on MySQL, `pg_class` and `pg_attribute` on Postgres) and never
-a row, so it's safe on a large database. `--plan --source` prints the same warnings. `--validate` connects only for a `--source` on the command line, never for
-`TAPAS_SOURCE_URL`, so a CI job that sets the variable for other steps still validates offline.
+a row, so it's safe on a large database. `--plan --source` prints the same warnings. `--source` also reads
+`TAPAS_SOURCE_URL`, so with that set, `--validate` connects.
 
 ```
 $ tapas tapas.yml --validate --source "$TAPAS_SOURCE_URL"
