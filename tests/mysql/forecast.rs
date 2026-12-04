@@ -1,4 +1,4 @@
-//! `--plan --source` forecasts the sample's size from the source's statistics.
+//! `plan --source` forecasts the sample's size from the source's statistics.
 
 use std::process::Command;
 use std::{env, fs, process};
@@ -139,6 +139,7 @@ async fn plan_with_a_source_prints_the_forecast_after_the_plan_and_without_one_p
         env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
     let run = |args: &[&str]| {
         let output = Command::new(&binary)
+            .arg("plan")
             .arg(&path)
             .args(args)
             .env_remove("TAPAS_SOURCE_URL")
@@ -148,8 +149,8 @@ async fn plan_with_a_source_prints_the_forecast_after_the_plan_and_without_one_p
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
 
-    let with_source = run(&["--plan", "--source", &source]);
-    let without = run(&["--plan"]);
+    let with_source = run(&["--source", &source]);
+    let without = run(&[]);
     fs::remove_file(&path)?;
 
     let plan_at = with_source

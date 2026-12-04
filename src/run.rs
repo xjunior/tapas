@@ -98,7 +98,7 @@ pub async fn explain(plan: &Plan, source_url: &str, connections: usize) -> Resul
 
 /// Estimates how many rows each table adds to the sample `plan` describes, from the source's
 /// catalog statistics and, for a `since` limit on MySQL, the optimizer's estimate. Reads no rows.
-/// Returns what `--plan --source` prints. Explains up to `connections` queries at once.
+/// Returns what `tapas plan --source` prints. Explains up to `connections` queries at once.
 pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
     let dialect = dialect_of(source_url, "source")?;
     let source = Source::try_new(dialect, source_url, connections)?;

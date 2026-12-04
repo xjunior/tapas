@@ -1,4 +1,4 @@
-//! `tapas init` on MySQL: the draft it writes from the catalogs must pass `--validate --strict`
+//! `tapas init` on MySQL: the draft it writes from the catalogs must pass `validate --strict`
 //! and run.
 
 use std::process::{Command, Output};
@@ -122,7 +122,7 @@ async fn drafts_a_config_that_passes_strict_validation_and_runs() -> Result<()> 
     );
 
     // The draft passes the strictest check, with no warning at all.
-    let checked = tapas(&[config_arg, "--validate", "--strict", "--source", &source])?;
+    let checked = tapas(&["validate", config_arg, "--strict", "--source", &source])?;
     let stderr = text(&checked.stderr);
     assert!(checked.status.success(), "{stderr}");
     assert!(!stderr.contains("warning"), "{stderr}");

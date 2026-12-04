@@ -70,7 +70,7 @@ samplers:
         message.contains(
             "running SELECT * FROM `phones` WHERE (nope = 1) AND `user_id` IN (<users.id>)"
         ),
-        "outlines the query as --plan does: {message}"
+        "outlines the query as `tapas plan` does: {message}"
     );
     assert!(
         message.contains("Unknown column 'nope'"),

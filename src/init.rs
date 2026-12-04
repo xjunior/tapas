@@ -116,7 +116,7 @@ impl<'a> Drafter<'a> {
              its catalogs.\n\
              # It is a draft. Every choice has a comment saying why; review each one, then check\n\
              # the file with:\n\
-             #   tapas tapas.yml --validate --strict --source URL\n",
+             #   tapas validate tapas.yml --strict --source URL\n",
         );
         if self
             .reach
@@ -691,7 +691,7 @@ mod tests {
         }
     }
 
-    /// Drafts `schema` for MySQL and checks the draft the way `--validate --strict` would,
+    /// Drafts `schema` for MySQL and checks the draft the way `tapas validate --strict` would,
     /// without a database: it must parse, plan, and have nothing to warn about.
     fn drafted(schema: &Schema) -> String {
         let yaml = draft(schema, Dialect::MySql).expect("the schema has tables");
@@ -1219,7 +1219,10 @@ mod tests {
             "{yaml}"
         );
         assert!(yaml.contains("No row was read"), "{yaml}");
-        assert!(yaml.contains("--validate --strict --source"), "{yaml}");
+        assert!(
+            yaml.contains("tapas validate tapas.yml --strict --source"),
+            "{yaml}"
+        );
         assert!(yaml.contains("Views are left out"), "{yaml}");
         assert!(
             !yaml.contains("--since"),

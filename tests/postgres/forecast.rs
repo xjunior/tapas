@@ -1,4 +1,4 @@
-//! `--plan --source` forecasts the sample's size from a Postgres source's statistics.
+//! `plan --source` forecasts the sample's size from a Postgres source's statistics.
 
 use anyhow::Result;
 use tapas::{Config, Plan};

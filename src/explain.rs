@@ -1,4 +1,4 @@
-//! What `--plan --explain` prints about the queries a database says scan a whole table.
+//! What `tapas plan --explain` prints about the queries a database says scan a whole table.
 
 use std::cmp::Reverse;
 
@@ -13,7 +13,7 @@ pub struct Scan {
     pub sql: String,
 }
 
-/// Returns what `--explain` prints: which of the `explained` queries scan a whole table, largest
+/// Returns what `plan --explain` prints: which of the `explained` queries scan a whole table, largest
 /// estimate first, and how many `skipped` queries it couldn't explain because they need values
 /// from a parent. Scans with the same estimate keep their order.
 #[must_use]

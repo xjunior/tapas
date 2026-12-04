@@ -1,0 +1,668 @@
+//! The command line: the subcommands, and the options each one takes.
+
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
+use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum};
+use tapas::Since;
+use tapas::output::{Conflict, Transaction};
+use tapas::sanitize::Seed;
+use tapas::sql::Dialect;
+
+use crate::legacy::Modes;
+
+/// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
+#[derive(Debug, Parser)]
+#[command(
+    version,
+    arg_required_else_help = true,
+    after_help = "Without a subcommand, tapas runs `tapas run`, so `tapas tapas.yml -o sample.sql \
+                  --source URL` works as it always has. A config file named like a subcommand \
+                  needs `tapas run ./plan`."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// What tapas does.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Extract the sample into a SQL file or another database. The default subcommand.
+    Run(RunArgs),
+
+    /// Print the tables and queries a run would use, and forecast the sample's size.
+    ///
+    /// Without --source it doesn't connect, and the queries are written for MySQL. With one, they
+    /// are written for that database, and the plan ends with a forecast of the rows each table
+    /// adds to the sample, from the source's statistics alone (MySQL and Postgres). Every number
+    /// is an estimate. The schema warnings of `tapas validate --source` go to stderr.
+    Plan(PlanArgs),
+
+    /// Check that the YAML files are valid and plan without errors.
+    ///
+    /// It prints a summary and warnings, such as a `deps` on a table that keeps every row. Without
+    /// --source it doesn't connect and needs no --since, so it suits CI. With --source it also
+    /// reads the source's tables and foreign keys, never a row, and warns about a column that
+    /// looks sensitive (email, phone, token, ...) with no sanitize rule, a table no sampler
+    /// reaches (`limit: empty` leaves one out), a `deps` that repeats a foreign key, and a
+    /// `limit: all` on a table estimated at a million rows or more. `keep` counts as a rule.
+    Validate(ValidateArgs),
+
+    /// Write a commented starter tapas.yml from the source's schema.
+    ///
+    /// It reads the source's catalogs, never a row, and every choice in the draft has a comment
+    /// saying why. Edit the draft, then check it with `tapas validate tapas.yml --strict
+    /// --source URL`.
+    Init(InitArgs),
+}
+
+/// What `--debug` shows.
+#[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
+pub enum DebugLevel {
+    /// The values in errors.
+    Values,
+    /// The values in errors, and every query as it finishes.
+    Full,
+}
+
+/// The options that `run`, `plan` and `validate` share: what to read.
+#[derive(Debug, ClapArgs)]
+pub struct Shared {
+    /// YAML files listing the samplers. Glob patterns work too: quote them, as in
+    /// 'apps/**/tapas.yml', and tapas expands them itself.
+    #[arg(required = true)]
+    pub configs: Vec<String>,
+
+    /// How far back samplers whose limit has a `since` reach, such as '2 weeks' or '3 months'.
+    /// A run needs it when any limit has a `since`; `ever` keeps every row.
+    #[arg(long)]
+    pub since: Option<Since>,
+
+    /// Source database, as mysql://user:password@host:port/database or
+    /// postgres://user:password@host:port/database.
+    #[arg(long, env = "TAPAS_SOURCE_URL", hide_env_values = true)]
+    pub source: Option<String>,
+
+    /// Follow only the `deps` and `of` the config declares, not the source's foreign keys.
+    /// Overrides `foreign_keys: true` in the config.
+    #[arg(long)]
+    pub disable_foreign_keys: bool,
+
+    /// Show the values in errors, such as every row of an INSERT the target refused. Those rows
+    /// are as tapas writes them, so sanitized columns hold their replacements. `--debug=full` also
+    /// logs every query as it finishes, with its rows and time.
+    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "values")]
+    pub debug: Option<DebugLevel>,
+}
+
+/// The option that `run` and `plan` share: how much to ask of the source.
+#[derive(Debug, ClapArgs)]
+pub struct Pool {
+    /// Most connections open to the source at once.
+    #[arg(long, default_value_t = 8)]
+    pub connections: usize,
+}
+
+/// The options of `tapas run`.
+#[derive(Debug, ClapArgs)]
+#[command(mut_arg("source", |arg| arg.required_unless_present_any(["plan", "validate"])))]
+pub struct RunArgs {
+    #[command(flatten)]
+    pub shared: Shared,
+
+    #[command(flatten)]
+    pub pool: Pool,
+
+    /// SQL file to write the sample to. A path ending in .gz is gzipped as it's written.
+    #[arg(long, short, required_unless_present_any = ["plan", "validate", "target"], conflicts_with = "target")]
+    pub output: Option<PathBuf>,
+
+    /// Database to write the sample straight into, of the same kind as the source, as
+    /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
+    /// Its tables must exist. By default everything goes in one transaction, committed only if
+    /// the whole sample worked; a failure or Ctrl+C rolls it back. See --transaction.
+    #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
+    pub target: Option<String>,
+
+    /// When --target commits. `run` commits once, when the whole sample worked. `table` commits as
+    /// each table finishes, and the tables of a dependency cycle together, so a failed run keeps
+    /// the tables already finished and a re-run completes the sample. Needs --sanitize-seed when
+    /// the config has `fake` rules.
+    #[arg(long, value_enum, default_value_t = Transaction::Run, conflicts_with = "output")]
+    pub transaction: Transaction,
+
+    /// What --target does with a row whose key the table already has. `skip` keeps the target's
+    /// row; `update` overwrites it with the sampled one. A table with no unique key has nothing to
+    /// clash with, so a re-run adds its rows again.
+    #[arg(long, value_enum, default_value_t = Conflict::Skip, conflicts_with = "output")]
+    pub on_conflict: Conflict,
+
+    /// Values per IN (...) list.
+    #[arg(long, default_value_t = 5_000)]
+    pub chunk_size: usize,
+
+    /// Rows per INSERT statement.
+    #[arg(long, default_value_t = 500)]
+    pub batch_rows: usize,
+
+    /// Stop with an error once the sample holds more rows than this, across all tables, so a
+    /// runaway cycle fails fast. The error names the table with the most rows and the sampler
+    /// that was running. Without it there is no cap.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pub max_rows: Option<u64>,
+
+    /// Any text that fake values start from. With the same seed, the same original value gets
+    /// the same fake one in every run; keep it secret. Without it, each run picks its own.
+    #[arg(long, env = "TAPAS_SANITIZE_SEED", hide_env_values = true)]
+    pub sanitize_seed: Option<Seed>,
+
+    /// Show a live progress screen: the total, and each table with the progress of the samplers
+    /// that pull rows into it. Type to filter tables, Enter opens one. Needs a terminal. It
+    /// reads only what the run already counts, so it asks the source for nothing and doesn't
+    /// slow the run. The log lines wait until the screen closes.
+    #[arg(long, conflicts_with_all = ["plan", "validate"])]
+    pub tui: bool,
+
+    /// The deprecated `--plan` and `--validate`, kept for one release.
+    #[command(flatten)]
+    pub legacy: Modes,
+}
+
+/// The options of `tapas plan`.
+#[derive(Debug, ClapArgs)]
+pub struct PlanArgs {
+    #[command(flatten)]
+    pub shared: Shared,
+
+    #[command(flatten)]
+    pub pool: Pool,
+
+    /// With a MySQL --source, ask the database how it would run each query that needs no values
+    /// from a parent, and list the ones that scan a whole table with the optimizer's row
+    /// estimate, largest first. It only plans the queries and reads no rows, so it is safe on a
+    /// large database. An estimate is only an estimate.
+    #[arg(long)]
+    pub explain: bool,
+}
+
+/// The options of `tapas validate`.
+#[derive(Debug, ClapArgs)]
+pub struct ValidateArgs {
+    #[command(flatten)]
+    pub shared: Shared,
+
+    /// Fail when there is any warning, so CI can hold configs to its tips.
+    #[arg(long)]
+    pub strict: bool,
+}
+
+/// The options of `tapas init`.
+#[derive(Debug, ClapArgs)]
+pub struct InitArgs {
+    /// Source database, as mysql://user:password@host:port/database or
+    /// postgres://user:password@host:port/database.
+    #[arg(long, env = "TAPAS_SOURCE_URL", hide_env_values = true)]
+    pub source: String,
+
+    /// File to write the config to. Without it the config goes to stdout. An existing file is
+    /// never overwritten unless --force is given.
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+
+    /// Overwrite --output when it already exists.
+    #[arg(long, requires = "output")]
+    pub force: bool,
+}
+
+impl Cli {
+    /// Parses the process's arguments, or prints the usage or the error and exits.
+    pub fn from_args() -> Self {
+        match Self::try_from_args(env::args_os()) {
+            Ok(cli) => cli,
+            Err(error) => error.exit(),
+        }
+    }
+
+    /// Parses `args`, the program name first, with `run` as the subcommand when none is given.
+    ///
+    /// # Errors
+    ///
+    /// Fails with what clap says when the arguments don't parse, or asks for help or the version.
+    pub fn try_from_args<I, T>(args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString>,
+    {
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        Self::try_parse_from(with_default_subcommand(args))
+    }
+}
+
+/// Returns `args` with `run` after the program name unless they start with a subcommand, `help`
+/// or a flag of the program itself.
+///
+/// clap has no default subcommand, and flattening a run's options into the top level would list
+/// them all in `tapas --help`.
+fn with_default_subcommand(mut args: Vec<OsString>) -> Vec<OsString> {
+    let Some(first) = args.get(1) else {
+        return args;
+    };
+    let own = ["help", "-h", "--help", "-V", "--version"];
+    let command = Cli::command();
+    let keeps = first.to_str().is_some_and(|first| {
+        own.contains(&first)
+            || command
+                .get_subcommands()
+                .any(|subcommand| subcommand.get_name() == first)
+    });
+    if !keeps {
+        args.insert(1, OsString::from("run"));
+    }
+    args
+}
+
+/// Fails if `--tui` was given and stdout is not a terminal to draw on.
+pub fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
+    if tui && !is_terminal {
+        bail!(
+            "--tui needs a terminal, but stdout isn't one; leave --tui out to run without the screen"
+        );
+    }
+    Ok(())
+}
+
+/// Fails if `--explain` was given without what it needs: a MySQL `--source`.
+pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
+    if !explain {
+        return Ok(());
+    }
+    let Some(source) = source else {
+        bail!("--explain needs --source, since the source's optimizer does the explaining");
+    };
+    if Dialect::from_url(source) == Some(Dialect::Postgres) {
+        bail!("--explain works with a MySQL source only, not Postgres");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_from_args(["tapas"].into_iter().chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn a_config_file_alone_is_a_run_and_options_may_come_first() -> Result<()> {
+        for args in [
+            &["tapas.yml", "-o", "x.sql", "--source", "mysql://h/d"][..],
+            &["run", "tapas.yml", "-o", "x.sql", "--source", "mysql://h/d"][..],
+            &[
+                "--since",
+                "2 weeks",
+                "tapas.yml",
+                "-o",
+                "x.sql",
+                "--source",
+                "mysql://h/d",
+            ][..],
+        ] {
+            let Command::Run(run) = parse(args)?.command else {
+                panic!("{args:?} is a run");
+            };
+            assert_eq!(run.shared.configs, ["tapas.yml"]);
+            assert_eq!(run.output, Some(PathBuf::from("x.sql")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_subcommand_help_and_the_version_are_left_alone() {
+        let kept = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            with_default_subcommand(args.clone()) == args
+        };
+        for args in [
+            &["tapas"][..],
+            &["tapas", "plan", "tapas.yml"][..],
+            &["tapas", "validate", "tapas.yml"][..],
+            &["tapas", "init", "--source", "x"][..],
+            &["tapas", "run", "tapas.yml"][..],
+            &["tapas", "help", "plan"][..],
+            &["tapas", "--help"][..],
+            &["tapas", "-h"][..],
+            &["tapas", "--version"][..],
+            &["tapas", "-V"][..],
+        ] {
+            assert!(kept(args), "{args:?} is not a default run");
+        }
+        assert!(!kept(&["tapas", "plans.yml"]), "a config file is a run");
+    }
+
+    #[test]
+    fn a_subcommand_is_required_after_the_default_is_filled_in() {
+        let error = parse(&[]).expect_err("no arguments show the help");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
+    }
+
+    #[test]
+    fn every_subcommand_shares_what_it_reads() -> Result<()> {
+        let source = ["--source", "mysql://db/shop"];
+        for command in ["run", "plan", "validate"] {
+            let mut args = vec![command, "a.yml", "b.yml", "--since", "ever"];
+            args.extend(source);
+            args.extend(["--disable-foreign-keys", "--debug=full"]);
+            if command == "run" {
+                args.extend(["-o", "x.sql"]);
+            }
+            let shared = match parse(&args)?.command {
+                Command::Run(run) => run.shared,
+                Command::Plan(plan) => plan.shared,
+                Command::Validate(validate) => validate.shared,
+                Command::Init(_) => panic!("{command} is not init"),
+            };
+            assert_eq!(shared.configs, ["a.yml", "b.yml"], "{command}");
+            assert_eq!(shared.since, Some(Since::Ever), "{command}");
+            assert_eq!(
+                shared.source.as_deref(),
+                Some("mysql://db/shop"),
+                "{command}"
+            );
+            assert!(shared.disable_foreign_keys, "{command}");
+            assert_eq!(shared.debug, Some(DebugLevel::Full), "{command}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_keys_are_followed_and_errors_hide_values_unless_asked() -> Result<()> {
+        let Command::Plan(plan) = parse(&["plan", "tapas.yml"])?.command else {
+            panic!("plan");
+        };
+        assert!(
+            !plan.shared.disable_foreign_keys,
+            "foreign keys are on by default"
+        );
+        assert_eq!(plan.shared.debug, None, "errors keep values out by default");
+        let Command::Plan(plan) = parse(&["plan", "tapas.yml", "--debug"])?.command else {
+            panic!("plan");
+        };
+        assert_eq!(
+            plan.shared.debug,
+            Some(DebugLevel::Values),
+            "--debug turns it on"
+        );
+        let refused = parse(&["plan", "tapas.yml", "--debug=loud"]);
+        assert!(refused.is_err(), "only values and full are levels");
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_needs_a_source_and_an_output_or_a_target() {
+        // The environment may hold TAPAS_SOURCE_URL or TAPAS_TARGET_URL, which satisfy these.
+        if env::var_os("TAPAS_SOURCE_URL").is_some() || env::var_os("TAPAS_TARGET_URL").is_some() {
+            return;
+        }
+        assert!(
+            parse(&["run", "t.yml", "-o", "x.sql"]).is_err(),
+            "no source"
+        );
+        assert!(
+            parse(&["run", "t.yml", "--source", "x"]).is_err(),
+            "nowhere to write"
+        );
+        assert!(parse(&["run", "t.yml", "--source", "x", "-o", "x.sql"]).is_ok());
+        assert!(parse(&["run", "t.yml", "--source", "x", "--target", "y"]).is_ok());
+        assert!(
+            parse(&[
+                "run", "t.yml", "--source", "x", "-o", "x.sql", "--target", "y"
+            ])
+            .is_err(),
+            "one place to write"
+        );
+    }
+
+    #[test]
+    fn plan_and_validate_need_no_source_or_output() -> Result<()> {
+        assert!(matches!(
+            parse(&["plan", "t.yml"])?.command,
+            Command::Plan(_)
+        ));
+        assert!(matches!(
+            parse(&["validate", "t.yml"])?.command,
+            Command::Validate(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_run_takes_the_options_of_a_run() {
+        for args in [
+            &["plan", "t.yml", "--tui"][..],
+            &["plan", "t.yml", "-o", "x.sql"][..],
+            &["plan", "t.yml", "--target", "mysql://x/y"][..],
+            &["plan", "t.yml", "--max-rows", "1000"][..],
+            &["validate", "t.yml", "--tui"][..],
+            &["validate", "t.yml", "--transaction", "table"][..],
+            &["validate", "t.yml", "--connections", "2"][..],
+        ] {
+            let error = parse(args).expect_err("an option of another subcommand");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explain_and_strict_belong_to_plan_and_validate() -> Result<()> {
+        let Command::Plan(plan) = parse(&["plan", "t.yml", "--explain"])?.command else {
+            panic!("plan");
+        };
+        assert!(plan.explain);
+        let Command::Plan(plan) = parse(&["plan", "t.yml"])?.command else {
+            panic!("plan");
+        };
+        assert!(!plan.explain, "off unless asked for");
+        let Command::Validate(validate) = parse(&["validate", "t.yml", "--strict"])?.command else {
+            panic!("validate");
+        };
+        assert!(validate.strict);
+        let Command::Validate(validate) = parse(&["validate", "t.yml"])?.command else {
+            panic!("validate");
+        };
+        assert!(!validate.strict, "tips are only warnings by default");
+        for args in [
+            &["plan", "t.yml", "--strict"][..],
+            &["validate", "t.yml", "--explain"][..],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explain_needs_a_mysql_source() {
+        let refused = |source| {
+            check_explain(true, source)
+                .expect_err("--explain is refused")
+                .to_string()
+        };
+
+        assert_eq!(
+            refused(None),
+            "--explain needs --source, since the source's optimizer does the explaining"
+        );
+        assert_eq!(
+            refused(Some("postgres://db/shop")),
+            "--explain works with a MySQL source only, not Postgres"
+        );
+    }
+
+    #[test]
+    fn explain_is_accepted_with_a_mysql_source_and_otherwise_unasked() {
+        assert!(check_explain(true, Some("mysql://db/shop")).is_ok());
+        assert!(
+            check_explain(false, None).is_ok(),
+            "not asked for, not checked"
+        );
+        assert!(check_explain(false, Some("postgres://db/shop")).is_ok());
+    }
+
+    #[test]
+    fn tui_is_off_unless_asked_for() -> Result<()> {
+        let Command::Run(run) = parse(&["t.yml", "-o", "x.sql", "--source", "x"])?.command else {
+            panic!("run");
+        };
+        assert!(!run.tui, "a quiet run is the default");
+        let Command::Run(run) = parse(&["t.yml", "-o", "x.sql", "--source", "x", "--tui"])?.command
+        else {
+            panic!("run");
+        };
+        assert!(run.tui);
+        Ok(())
+    }
+
+    #[test]
+    fn tui_needs_a_terminal_to_draw_on() {
+        assert!(
+            check_terminal(false, false).is_ok(),
+            "without --tui nothing is drawn"
+        );
+        assert!(check_terminal(true, true).is_ok());
+        let error = check_terminal(true, false).expect_err("a pipe can't show a screen");
+        assert_eq!(
+            error.to_string(),
+            "--tui needs a terminal, but stdout isn't one; leave --tui out to run without the screen"
+        );
+    }
+
+    #[test]
+    fn max_rows_is_a_positive_number_when_given() -> Result<()> {
+        let run = ["run", "t.yml", "--source", "x", "-o", "x.sql"];
+        let Command::Run(parsed) = parse(&run)?.command else {
+            panic!("run");
+        };
+        assert_eq!(parsed.max_rows, None, "there is no cap by default");
+        let Command::Run(parsed) = parse(&[&run[..], &["--max-rows", "1000"]].concat())?.command
+        else {
+            panic!("run");
+        };
+        assert_eq!(parsed.max_rows, Some(1_000));
+        let error = parse(&[&run[..], &["--max-rows", "0"]].concat())
+            .expect_err("a cap of 0 would stop the first row");
+        assert!(error.to_string().contains("0 is not in 1.."), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_target_runs_in_one_transaction_and_skips_conflicts_unless_told_otherwise() -> Result<()> {
+        let run = [
+            "t.yml",
+            "--source",
+            "mysql://x/y",
+            "--target",
+            "mysql://x/z",
+        ];
+        let Command::Run(parsed) = parse(&run)?.command else {
+            panic!("run");
+        };
+        assert_eq!(
+            parsed.transaction,
+            Transaction::Run,
+            "one transaction is the default"
+        );
+        assert_eq!(
+            parsed.on_conflict,
+            Conflict::Skip,
+            "a re-run skips what is there"
+        );
+
+        let Command::Run(parsed) = parse(
+            &[
+                &run[..],
+                &["--transaction", "table", "--on-conflict", "update"],
+            ]
+            .concat(),
+        )?
+        .command
+        else {
+            panic!("run");
+        };
+        assert_eq!(parsed.transaction, Transaction::Table);
+        assert_eq!(parsed.on_conflict, Conflict::Update);
+        Ok(())
+    }
+
+    #[test]
+    fn transaction_and_on_conflict_take_only_their_own_values() {
+        for (flag, value) in [
+            ("--transaction", "cycle"),
+            ("--transaction", "rows"),
+            ("--on-conflict", "fail"),
+            ("--on-conflict", "ignore"),
+        ] {
+            let refused = parse(&[
+                "t.yml",
+                "--source",
+                "x",
+                "--target",
+                "mysql://x/y",
+                flag,
+                value,
+            ]);
+            assert!(refused.is_err(), "{flag} {value} is not a choice");
+        }
+    }
+
+    #[test]
+    fn transaction_and_on_conflict_need_a_target() {
+        for flag in ["--transaction=table", "--on-conflict=update"] {
+            let refused = parse(&["t.yml", "-o", "out.sql", "--source", "x", flag]);
+            assert!(refused.is_err(), "{flag} means nothing for a SQL file");
+        }
+    }
+
+    #[test]
+    fn init_takes_a_source_an_output_and_force() -> Result<()> {
+        let Command::Init(init) = parse(&["init", "--source", "mysql://h/d"])?.command else {
+            panic!("`init` is a subcommand, not a config file");
+        };
+        assert_eq!(init.source, "mysql://h/d");
+        assert_eq!(init.output, None, "no -o writes to stdout");
+        assert!(!init.force);
+
+        let Command::Init(init) = parse(&[
+            "init",
+            "--source",
+            "mysql://h/d",
+            "-o",
+            "tapas.yml",
+            "--force",
+        ])?
+        .command
+        else {
+            panic!("`init` is a subcommand");
+        };
+        assert_eq!(init.output, Some(PathBuf::from("tapas.yml")));
+        assert!(init.force);
+        Ok(())
+    }
+
+    #[test]
+    fn a_config_named_like_init_is_still_a_config_file_with_a_suffix() -> Result<()> {
+        let Command::Plan(plan) = parse(&["plan", "init.yml"])?.command else {
+            panic!("plan");
+        };
+        assert_eq!(plan.shared.configs, ["init.yml"]);
+        Ok(())
+    }
+}

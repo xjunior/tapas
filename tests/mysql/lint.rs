@@ -1,4 +1,4 @@
-//! The `--validate` lint: what it reads from the source, and the warnings it gives.
+//! The `validate` lint: what it reads from the source, and the warnings it gives.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -150,7 +150,8 @@ fn large_copy() -> String {
     )
 }
 
-/// Runs the tapas binary on `config` with `args`, with no source URL but the ones in `args`.
+/// Runs the tapas binary on `config`, with no source URL but the ones in `args`, which start with
+/// the subcommand.
 fn tapas(config: &str, args: &[&str]) -> Result<Output> {
     let path = config_path();
     fs::write(&path, config)?;
@@ -158,8 +159,9 @@ fn tapas(config: &str, args: &[&str]) -> Result<Output> {
     let binary =
         env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
     let output = Command::new(binary)
+        .arg(args[0])
         .arg(&path)
-        .args(args)
+        .args(&args[1..])
         .env_remove("TAPAS_SOURCE_URL")
         .output();
     fs::remove_file(&path)?;
@@ -186,7 +188,7 @@ async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result
         .await?;
     let source = format!("{base}/{database}");
 
-    let output = tapas(CONFIG, &["--validate", "--source", &source])?;
+    let output = tapas(CONFIG, &["validate", "--source", &source])?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let tips = warnings(&output);
     assert!(output.status.success(), "warnings don't fail it: {stderr}");
@@ -195,18 +197,18 @@ async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result
     assert_eq!(&tips[..3], [EMAIL, UNREACHED, repeated().as_str()]);
     assert!(tips[3].contains(&large_copy()), "{}", tips[3]);
 
-    let strict = tapas(CONFIG, &["--validate", "--strict", "--source", &source])?;
+    let strict = tapas(CONFIG, &["validate", "--strict", "--source", &source])?;
     assert!(!strict.status.success(), "--strict fails on them");
     assert!(String::from_utf8_lossy(&strict.stderr).contains("Error: --strict: 4 warnings found"));
 
-    // `--plan` runs the same lint, and still prints the plan.
-    let plan = tapas(CONFIG, &["--plan", "--source", &source])?;
+    // `plan` runs the same lint, and still prints the plan.
+    let plan = tapas(CONFIG, &["plan", "--source", &source])?;
     assert!(plan.status.success());
     assert_eq!(warnings(&plan), tips);
     assert!(String::from_utf8_lossy(&plan.stdout).contains("orders"));
 
     // Without `--source`, it connects to nothing and finds nothing in a schema.
-    let offline = tapas(CONFIG, &["--validate"])?;
+    let offline = tapas(CONFIG, &["validate"])?;
     assert!(offline.status.success());
     assert!(warnings(&offline).is_empty());
 
@@ -214,13 +216,13 @@ async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result
     // except through it.
     let unfollowed = tapas(
         CONFIG,
-        &["--validate", "--disable-foreign-keys", "--source", &source],
+        &["validate", "--disable-foreign-keys", "--source", &source],
     )?;
     assert!(warnings(&unfollowed).iter().all(|tip| *tip != repeated()));
 
     // `limit: empty` leaves the table out on purpose, and the warning goes.
     let left_out = format!("{CONFIG}  - table: audit_log\n    limit: empty\n");
-    let output = tapas(&left_out, &["--validate", "--strict", "--source", &source])?;
+    let output = tapas(&left_out, &["validate", "--strict", "--source", &source])?;
     assert_eq!(
         warnings(&output).len(),
         3,
@@ -231,7 +233,7 @@ async fn validate_with_a_source_warns_about_gaps_found_in_its_schema() -> Result
     // A rule that covers the column, and a `keep` that says it's fine, both quiet it.
     for rule in ["email: { fake: email }", "email: keep"] {
         let config = format!("{CONFIG}sanitize:\n  tables:\n    users:\n      {rule}\n");
-        let covered = tapas(&config, &["--validate", "--source", &source])?;
+        let covered = tapas(&config, &["validate", "--source", &source])?;
         assert!(warnings(&covered).iter().all(|tip| tip != EMAIL), "{rule}");
     }
 
