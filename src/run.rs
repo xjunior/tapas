@@ -5,6 +5,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -12,6 +13,7 @@ use mysql_async::Opts;
 
 use crate::activity::Phase;
 use crate::board::Board;
+use crate::config::Config;
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::init;
@@ -21,6 +23,7 @@ use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
 use crate::sanitize::{Sanitizer, Seed};
+use crate::since::Since;
 use crate::source::Source;
 use crate::sql::Dialect;
 use crate::tui::Tui;
@@ -435,6 +438,173 @@ pub async fn init_config(
     Ok(schema.tables.len())
 }
 
+/// What every subcommand but `init` starts from: the plan, and the foreign keys it was made with.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The plan the configs and the source's foreign keys make.
+    pub plan: Plan,
+    /// The source's foreign keys, empty when the plan doesn't follow them or can't read them.
+    pub foreign_keys: Vec<ForeignKey>,
+    /// Whether the plan follows foreign keys but there was no source to read them from.
+    pub foreign_keys_unread: bool,
+}
+
+/// Reads the configs, and the foreign keys of `source` unless they are turned off, and plans.
+///
+/// # Errors
+///
+/// Fails when a config is invalid, the source's foreign keys can't be read, or the plan has an
+/// error.
+pub async fn prepare(
+    configs: &[String],
+    since: Option<Since>,
+    disable_foreign_keys: bool,
+    source: Option<&str>,
+) -> Result<Prepared> {
+    let config = Config::load(configs)?;
+    let mut foreign_keys = Vec::new();
+    let mut foreign_keys_unread = false;
+    if follows_foreign_keys(disable_foreign_keys, config.foreign_keys) {
+        match source {
+            Some(source) => foreign_keys = self::foreign_keys(source).await?,
+            // Only `plan` and `validate` run without a source.
+            None => foreign_keys_unread = true,
+        }
+    }
+    let plan = Plan::try_new_with_foreign_keys(config, since, &foreign_keys)?;
+    Ok(Prepared {
+        plan,
+        foreign_keys,
+        foreign_keys_unread,
+    })
+}
+
+/// Returns whether to follow the source's foreign keys: always, unless the command line or the
+/// config turns it off.
+#[must_use]
+fn follows_foreign_keys(disabled: bool, config: Option<bool>) -> bool {
+    !disabled && config.unwrap_or(true)
+}
+
+/// Prints each of `tips` to stderr as a warning.
+fn print_warnings(tips: &[String]) {
+    for tip in tips {
+        eprintln!("warning: {tip}");
+    }
+}
+
+/// Returns the error that `strict` raises for `warnings` warnings, or `None` when there are none.
+#[must_use]
+fn strict_error(warnings: usize) -> Option<String> {
+    match warnings {
+        0 => None,
+        1 => Some("--strict: 1 warning found".to_string()),
+        count => Some(format!("--strict: {count} warnings found")),
+    }
+}
+
+/// Prints the plan's warnings, and the source's schema warnings when there is a `source`, to
+/// stderr, then a summary to stdout. With `strict`, any warning is an error.
+///
+/// # Errors
+///
+/// Fails when the schema can't be read, or on a warning with `strict`.
+pub async fn validate_command(
+    prepared: &Prepared,
+    source: Option<&str>,
+    strict: bool,
+) -> Result<()> {
+    let plan = &prepared.plan;
+    let mut tips = plan.warnings();
+    if let Some(source) = source {
+        tips.extend(lint_source(plan, source, &prepared.foreign_keys).await?);
+    }
+    print_warnings(&tips);
+    if strict && let Some(error) = strict_error(tips.len()) {
+        bail!(error);
+    }
+    println!(
+        "valid: {} tables, {} samplers",
+        plan.tables.len(),
+        plan.samplers.len()
+    );
+    Ok(())
+}
+
+/// Prints the plan, written for the dialect of `source`, or MySQL without one. With a source it
+/// also prints the forecast, with `explain_queries` the ones that scan a whole table, and the schema
+/// warnings to stderr.
+///
+/// # Errors
+///
+/// Fails when the source's URL has no known scheme or the source can't be asked.
+///
+/// # Panics
+///
+/// Panics if `explain_queries` is set without a `source`.
+pub async fn plan_command(
+    prepared: &Prepared,
+    source: Option<&str>,
+    explain_queries: bool,
+    connections: usize,
+) -> Result<()> {
+    let plan = &prepared.plan;
+    let dialect = match source {
+        Some(url) => {
+            Dialect::from_url(url).context("--source must start with mysql:// or postgres://")?
+        }
+        None => Dialect::MySql,
+    };
+    if prepared.foreign_keys_unread {
+        println!("foreign keys: not read, since --source wasn't given");
+    }
+    print!("{}", plan.describe(dialect));
+    if explain_queries {
+        let source = source.expect("--explain needs --source");
+        println!();
+        print!("{}", explain(plan, source, connections).await?);
+    }
+    if let Some(source) = source {
+        println!();
+        print!("{}", forecast(plan, source, connections).await?);
+        print_warnings(&lint_source(plan, source, &prepared.foreign_keys).await?);
+    }
+    Ok(())
+}
+
+/// Extracts the sample into `output`, with the progress screen when `tui` is set, then prints how
+/// many rows each table got and how long the whole command took since `started`.
+///
+/// # Errors
+///
+/// Fails when the run does.
+pub async fn run_command(
+    plan: Plan,
+    source: &str,
+    connections: usize,
+    output: &Output,
+    options: Options,
+    tui: bool,
+    started: Instant,
+) -> Result<()> {
+    let rows = if tui {
+        run_with_tui(plan, source, connections, output, options).await?
+    } else {
+        run(plan, source, connections, output, options).await?
+    };
+
+    let total: u64 = rows.values().sum();
+    eprintln!();
+    for (table, count) in &rows {
+        eprintln!("{count:>12}  {table}");
+    }
+    eprintln!(
+        "{total:>12}  rows in {:.2}s -> {output}",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads
 /// them in one query, and only when there are rules.
 async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<Sanitizer> {
@@ -495,6 +665,37 @@ mod tests {
 
     use super::*;
     use crate::output::Transaction;
+
+    #[test]
+    fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {
+        assert!(follows_foreign_keys(false, None), "on by default");
+        assert!(follows_foreign_keys(false, Some(true)));
+        assert!(
+            !follows_foreign_keys(false, Some(false)),
+            "the config turns it off"
+        );
+        assert!(
+            !follows_foreign_keys(true, None),
+            "the command line turns it off"
+        );
+        assert!(
+            !follows_foreign_keys(true, Some(true)),
+            "the command line wins over the config"
+        );
+    }
+
+    #[test]
+    fn strict_counts_the_warnings() {
+        assert_eq!(strict_error(0), None);
+        assert_eq!(
+            strict_error(1).as_deref(),
+            Some("--strict: 1 warning found")
+        );
+        assert_eq!(
+            strict_error(3).as_deref(),
+            Some("--strict: 3 warnings found")
+        );
+    }
 
     #[test]
     fn same_database_compares_host_port_and_database() {

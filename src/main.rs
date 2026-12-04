@@ -4,13 +4,12 @@ use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::Context;
 use anyhow::{Result, bail};
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
 use tapas::sql::Dialect;
-use tapas::{Config, Options, Output, Plan, Since};
+use tapas::{Options, Output, Since};
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 ///
@@ -175,13 +174,6 @@ enum DebugLevel {
     Full,
 }
 
-/// Returns whether to follow the source's foreign keys: always, unless the command line or the
-/// config turns it off.
-#[must_use]
-fn follows_foreign_keys(disabled: bool, config: Option<bool>) -> bool {
-    !disabled && config.unwrap_or(true)
-}
-
 /// Fails if `--tui` was given and stdout is not a terminal to draw on.
 fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     if tui && !is_terminal {
@@ -217,23 +209,6 @@ fn check_strict(strict: bool, validate: bool) -> Result<()> {
     Ok(())
 }
 
-/// Prints each of `tips` to stderr as a warning.
-fn print_warnings(tips: &[String]) {
-    for tip in tips {
-        eprintln!("warning: {tip}");
-    }
-}
-
-/// Returns the error that `--strict` raises for `warnings` warnings, or `None` when there are none.
-#[must_use]
-fn strict_error(warnings: usize) -> Option<String> {
-    match warnings {
-        0 => None,
-        1 => Some("--strict: 1 warning found".to_string()),
-        count => Some(format!("--strict: {count} warnings found")),
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -255,59 +230,24 @@ async fn main() -> Result<()> {
     check_explain(args.explain, args.plan, args.source.as_deref())?;
     let started = Instant::now();
 
-    let config = Config::load(&args.configs)?;
-    let mut foreign_keys = Vec::new();
-    let mut unread = false;
-    if follows_foreign_keys(args.disable_foreign_keys, config.foreign_keys) {
-        match args.source.as_deref() {
-            Some(source) => foreign_keys = tapas::foreign_keys(source).await?,
-            // Only --plan and --validate run without a source.
-            None => unread = true,
-        }
-    }
-    let plan = Plan::try_new_with_foreign_keys(config, args.since, &foreign_keys)?;
+    let prepared = tapas::prepare(
+        &args.configs,
+        args.since,
+        args.disable_foreign_keys,
+        args.source.as_deref(),
+    )
+    .await?;
     if args.validate {
-        let mut tips = plan.warnings();
-        if let Some(source) = args.source.as_deref() {
-            tips.extend(tapas::lint_source(&plan, source, &foreign_keys).await?);
-        }
-        print_warnings(&tips);
-        if args.strict
-            && let Some(error) = strict_error(tips.len())
-        {
-            bail!(error);
-        }
-        println!(
-            "valid: {} tables, {} samplers",
-            plan.tables.len(),
-            plan.samplers.len()
-        );
-        return Ok(());
+        return tapas::validate_command(&prepared, args.source.as_deref(), args.strict).await;
     }
     if args.plan {
-        let dialect = match args.source.as_deref() {
-            Some(url) => Dialect::from_url(url)
-                .context("--source must start with mysql:// or postgres://")?,
-            None => Dialect::MySql,
-        };
-        if unread {
-            println!("foreign keys: not read, since --source wasn't given");
-        }
-        print!("{}", plan.describe(dialect));
-        if args.explain {
-            let source = args.source.as_deref().expect("--explain needs --source");
-            println!();
-            print!("{}", tapas::explain(&plan, source, args.connections).await?);
-        }
-        if let Some(source) = args.source.as_deref() {
-            println!();
-            print!(
-                "{}",
-                tapas::forecast(&plan, source, args.connections).await?
-            );
-            print_warnings(&tapas::lint_source(&plan, source, &foreign_keys).await?);
-        }
-        return Ok(());
+        return tapas::plan_command(
+            &prepared,
+            args.source.as_deref(),
+            args.explain,
+            args.connections,
+        )
+        .await;
     }
 
     let Some(source) = args.source else {
@@ -330,22 +270,16 @@ async fn main() -> Result<()> {
         on_conflict: args.on_conflict,
         transaction: args.transaction,
     };
-    let rows = if args.tui {
-        tapas::run_with_tui(plan, &source, args.connections, &output, options).await?
-    } else {
-        tapas::run(plan, &source, args.connections, &output, options).await?
-    };
-
-    let total: u64 = rows.values().sum();
-    eprintln!();
-    for (table, count) in &rows {
-        eprintln!("{count:>12}  {table}");
-    }
-    eprintln!(
-        "{total:>12}  rows in {:.2}s -> {output}",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(())
+    tapas::run_command(
+        prepared.plan,
+        &source,
+        args.connections,
+        &output,
+        options,
+        args.tui,
+        started,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -360,24 +294,6 @@ mod tests {
             Args::try_parse_from(["tapas", "tapas.yml", "--plan", "--disable-foreign-keys"])?;
         assert!(args.disable_foreign_keys);
         Ok(())
-    }
-
-    #[test]
-    fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {
-        assert!(follows_foreign_keys(false, None), "on by default");
-        assert!(follows_foreign_keys(false, Some(true)));
-        assert!(
-            !follows_foreign_keys(false, Some(false)),
-            "the config turns it off"
-        );
-        assert!(
-            !follows_foreign_keys(true, None),
-            "the command line turns it off"
-        );
-        assert!(
-            !follows_foreign_keys(true, Some(true)),
-            "the command line wins over the config"
-        );
     }
 
     #[test]
@@ -519,19 +435,6 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "--strict needs --validate; it has nothing to fail otherwise"
-        );
-    }
-
-    #[test]
-    fn strict_counts_the_warnings() {
-        assert_eq!(strict_error(0), None);
-        assert_eq!(
-            strict_error(1).as_deref(),
-            Some("--strict: 1 warning found")
-        );
-        assert_eq!(
-            strict_error(3).as_deref(),
-            Some("--strict: 3 warnings found")
         );
     }
 
