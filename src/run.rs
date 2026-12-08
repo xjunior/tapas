@@ -30,7 +30,7 @@ use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::source::Source;
 use crate::sql::{self, Dialect};
-use crate::target_tables::{self, Destination};
+use crate::target_tables;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -301,17 +301,13 @@ async fn run_on(
             return Err(error);
         }
     };
-    let destination = match output {
-        Output::File(_) => Destination::File,
-        Output::Database(_) => Destination::Database,
-    };
     // A writer that fails closes its queue. Watching for that stops the run at once, even while
     // every query is still busy on the source and has nothing to send yet.
     let watch = sender.clone();
     // Before the first row, so every table is ready for it.
     let ready = tokio::select! {
         ready = target_tables::make_ready(
-            &source, &tables, options.create, options.truncate, destination, &sender,
+            &source, &tables, options.create, options.truncate, output, &sender,
         ) => ready,
         () = interrupt.first() => Err(Interrupted.into()),
         () = watch.closed() => Err(OutputStopped.into()),
