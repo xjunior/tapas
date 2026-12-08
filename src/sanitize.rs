@@ -52,6 +52,8 @@ pub struct ColumnInfo {
     pub numeric: bool,
     /// The most characters a value holds, for text and binary columns.
     pub max_chars: Option<usize>,
+    /// The column's `DATA_TYPE`, in lowercase.
+    pub data_type: String,
 }
 
 impl ColumnInfo {
@@ -81,8 +83,18 @@ impl ColumnInfo {
             name,
             numeric,
             max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            data_type: data_type.to_ascii_lowercase(),
         }
     }
+}
+
+/// A column an in-place sanitize rewrites, and the SQL expression that makes its new value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    /// The column's name.
+    pub column: String,
+    /// The new value, which can read the row's current values.
+    pub expression: String,
 }
 
 /// What a sanitized column's values become.
@@ -109,6 +121,8 @@ struct Sanitized {
     column: String,
     action: Action,
     max_chars: Option<usize>,
+    numeric: bool,
+    data_type: String,
 }
 
 /// Every table's sanitized columns, and the seed fakes start from.
@@ -193,6 +207,67 @@ impl Sanitizer {
             dialect,
             tables: sanitized_tables,
         })
+    }
+
+    /// Returns the tables that have a sanitized column, in name order.
+    pub fn tables(&self) -> impl Iterator<Item = &str> {
+        self.tables.keys().map(String::as_str)
+    }
+
+    /// Returns what each sanitized column of `table` becomes, as SQL expressions over the row's
+    /// current values, for an `UPDATE` that sanitizes in place. NULL and empty values stay as
+    /// they are.
+    #[must_use]
+    pub fn assignments(&self, table: &str) -> Vec<Assignment> {
+        let sanitized = self.tables.get(table).map_or(&[][..], Vec::as_slice);
+        sanitized
+            .iter()
+            .map(|column| Assignment {
+                column: column.column.clone(),
+                expression: self.expression(column),
+            })
+            .collect()
+    }
+
+    /// Writes what `column`'s values become as an expression.
+    fn expression(&self, column: &Sanitized) -> String {
+        let dialect = self.dialect;
+        let name = sql::identifier(dialect, &column.column);
+        let body = match &column.action {
+            Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
+            Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
+            Action::Fake(fake) => sql::fake_expression(dialect, *fake, &name),
+            Action::Template(pieces) => {
+                let (open, separator, close) = dialect.concat();
+                let mut text = String::from_utf8_lossy(open).into_owned();
+                for (index, piece) in pieces.iter().enumerate() {
+                    if index > 0 {
+                        text.push_str(&String::from_utf8_lossy(separator));
+                    }
+                    match piece {
+                        Piece::Literal(literal) => text.push_str(&String::from_utf8_lossy(literal)),
+                        Piece::Column(other) => text.push_str(&sql::identifier(dialect, other)),
+                    }
+                }
+                text.push_str(&String::from_utf8_lossy(close));
+                match column.max_chars {
+                    Some(max) => format!("LEFT({text}, {max})"),
+                    None => text,
+                }
+            }
+        };
+        // MySQL converts text to the column's type when it assigns. Postgres doesn't.
+        let body = match (dialect, cast_type(column)) {
+            (Dialect::Postgres, Some(target)) => format!("CAST({body} AS {target})"),
+            (Dialect::Postgres, None) | (Dialect::MySql, _) => body,
+        };
+        // Comparing a number, date or UUID with '' fails or means something else.
+        let blank = if is_textual(&column.data_type) {
+            format!("{name} IS NULL OR {name} = ''")
+        } else {
+            format!("{name} IS NULL")
+        };
+        format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
     }
 
     /// Finds `table`'s sanitized columns among a query's column `names`, whose values are
@@ -354,6 +429,8 @@ fn resolve(
             column: name.clone(),
             action,
             max_chars: column.max_chars,
+            numeric: column.numeric,
+            data_type: column.data_type.clone(),
         });
     }
     Ok(sanitized)
@@ -458,6 +535,44 @@ impl Placed<'_> {
             row[column.position] = value;
         }
     }
+}
+
+/// Returns the type Postgres needs a text expression cast to before a column of `column`'s type
+/// takes it, or nothing for a column that takes text.
+#[must_use]
+fn cast_type(column: &Sanitized) -> Option<&str> {
+    if column.numeric {
+        Some("numeric")
+    } else if column.data_type == "date" || column.data_type.starts_with("timestamp") {
+        Some(&column.data_type)
+    } else {
+        None
+    }
+}
+
+/// Returns whether a column of this `DATA_TYPE` holds text or bytes, so it can be compared with an
+/// empty string.
+#[must_use]
+fn is_textual(data_type: &str) -> bool {
+    matches!(
+        data_type,
+        "char"
+            | "varchar"
+            | "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "binary"
+            | "varbinary"
+            | "tinyblob"
+            | "blob"
+            | "mediumblob"
+            | "longblob"
+            // Postgres's names that MySQL doesn't share.
+            | "character"
+            | "character varying"
+            | "bytea"
+    )
 }
 
 /// Returns whether a literal is NULL or empty.
@@ -621,6 +736,127 @@ sanitize:
             ),
         ]);
         Sanitizer::try_new(&plan(PEOPLE)?, &columns, Dialect::MySql, seed)
+    }
+
+    fn typed(name: &str, data_type: &str, max_chars: Option<u64>) -> ColumnInfo {
+        ColumnInfo::new(name.to_string(), data_type, max_chars)
+    }
+
+    fn assignments(
+        yaml: &str,
+        dialect: Dialect,
+        columns: Vec<ColumnInfo>,
+    ) -> Result<Vec<Assignment>> {
+        let columns = BTreeMap::from([("users".to_string(), columns)]);
+        let sanitizer = Sanitizer::try_new(&plan(yaml)?, &columns, dialect, seed())?;
+        Ok(sanitizer.assignments("users"))
+    }
+
+    const UPDATE_USERS: &str =
+        "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n";
+
+    #[test]
+    fn assigns_a_fake_unless_the_value_is_blank() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      email: {{ fake: email }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::MySql,
+            vec![number("id"), text("email", 255)],
+        )?;
+        let fake = crate::sql::fake_expression(Dialect::MySql, Fake::Email, "`email`");
+        assert_eq!(
+            found,
+            [Assignment {
+                column: "email".to_string(),
+                expression: format!(
+                    "CASE WHEN `email` IS NULL OR `email` = '' THEN `email` ELSE {fake} END"
+                ),
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assigns_null_without_a_guard() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      birthday: null\n");
+        let found = assignments(&yaml, Dialect::MySql, vec![typed("birthday", "date", None)])?;
+        assert_eq!(found[0].expression, "NULL");
+        Ok(())
+    }
+
+    #[test]
+    fn only_text_columns_are_compared_with_an_empty_string() -> Result<()> {
+        let yaml =
+            format!("{UPDATE_USERS}      score: {{ value: 7 }}\n      born: {{ value: x }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::MySql,
+            vec![number("score"), typed("born", "date", None)],
+        )?;
+        assert_eq!(
+            found[0].expression,
+            "CASE WHEN `score` IS NULL THEN `score` ELSE '7' END"
+        );
+        assert!(
+            !found[1].expression.contains("= ''"),
+            "{}",
+            found[1].expression
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assigns_a_template_cut_to_the_column() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      login: {{ template: \"user_{{id}}\" }}\n");
+        let found = assignments(&yaml, Dialect::MySql, vec![number("id"), text("login", 20)])?;
+        assert_eq!(
+            found[0].expression,
+            "CASE WHEN `login` IS NULL OR `login` = '' THEN `login` ELSE LEFT(CONCAT('user_', `id`), 20) END"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_casts_what_a_text_expression_makes_to_the_column_type() -> Result<()> {
+        let yaml = format!(
+            "{UPDATE_USERS}      ssn: {{ fake: ssn }}\n      born: {{ fake: date_of_birth }}\n"
+        );
+        let found = assignments(
+            &yaml,
+            Dialect::Postgres,
+            vec![typed("ssn", "integer", None), typed("born", "date", None)],
+        )?;
+        assert!(
+            found[0].expression.contains("ELSE CAST(CAST("),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.ends_with(" AS numeric) END"),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[1].expression.ends_with(" AS date) END"),
+            "{}",
+            found[1].expression
+        );
+        assert!(
+            !found[1].expression.contains("= ''"),
+            "{}",
+            found[1].expression
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_tables_that_have_something_to_sanitize() -> Result<()> {
+        let sanitizer = people()?;
+        assert_eq!(
+            sanitizer.tables().collect::<Vec<_>>(),
+            ["contacts", "users"]
+        );
+        Ok(())
     }
 
     #[test]
