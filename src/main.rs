@@ -74,6 +74,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
     )
     .await?;
 
+    let conflict = args.conflict();
     let Some(source) = args.shared.source else {
         unreachable!("clap requires --source for a run");
     };
@@ -89,7 +90,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         debug: args.shared.debug.is_some(),
         log_queries: args.shared.debug == Some(DebugLevel::Full),
         max_rows: args.max_rows,
-        on_conflict: args.on_conflict,
+        on_conflict: conflict,
         transaction: args.transaction,
     };
     tapas::run_command(

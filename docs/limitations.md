@@ -23,8 +23,8 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 - A table with no unique key, such as a log table with no primary key, can't clash, so each re-run onto a target adds
   its rows again. [`--on-conflict`](cli.md#--on-conflict) can only skip or overwrite a row that clashes on a key. Empty
   those tables first.
-- A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
-  first duplicate.
+- A SQL file has plain `INSERT`s unless you give [`--on-conflict`](cli.md#--on-conflict), so loading it onto rows that
+  exist fails on the first duplicate.
 - A failed `--target` run isn't all or nothing: the tables it finished stay. Run it again, with the same
   [seed](cli.md#--sanitize-seed), to finish. For all or nothing, use [`--transaction run`](cli.md#--transaction), which
   holds its locks for the whole run.

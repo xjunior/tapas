@@ -386,3 +386,67 @@ async fn a_failed_run_keeps_its_finished_tables_without_being_told_to() -> Resul
     );
     drop_databases(connection, name).await
 }
+
+/// Samples `SAMPLERS` of `tapas_{name}_source` into a SQL file, and returns what the file holds.
+async fn sql_file(base: &str, name: &str, on_conflict: Conflict) -> Result<String> {
+    let path = std::env::temp_dir().join(format!("tapas-{name}-{}.sql", std::process::id()));
+    let config: Config = SAMPLERS.parse()?;
+    tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/tapas_{name}_source"),
+        2,
+        &Output::File(path.clone()),
+        Options {
+            on_conflict,
+            ..Options::default()
+        },
+    )
+    .await?;
+    let sql = std::fs::read_to_string(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(sql)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sql_file_with_skip_or_update_loads_onto_rows_that_exist() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let name = "rerun_file";
+    let mut connection = databases(&base, name, SCHEMA).await?;
+    let load = |sql: &str| format!("USE tapas_{name}_target; {sql}");
+    let name_of_user_2 = format!("SELECT name FROM tapas_{name}_target.users WHERE id = 2");
+    let changed = format!("UPDATE tapas_{name}_target.users SET name = 'changed' WHERE id = 2");
+
+    // Plain INSERTs, as before: a second load clashes on the first row.
+    let plain = sql_file(&base, name, Conflict::Fail).await?;
+    assert!(!plain.contains("ON DUPLICATE KEY"), "{plain}");
+    connection.query_drop(load(&plain)).await?;
+    let error = connection
+        .query_drop(load(&plain))
+        .await
+        .expect_err("the rows are there already");
+    assert!(error.to_string().contains("Duplicate entry"), "{error}");
+
+    connection.query_drop(changed).await?;
+    let skip = sql_file(&base, name, Conflict::Skip).await?;
+    assert!(
+        skip.contains("ON DUPLICATE KEY UPDATE `id` = `id`"),
+        "{skip}"
+    );
+    connection.query_drop(load(&skip)).await?;
+    let kept: Option<String> = connection.query_first(&name_of_user_2).await?;
+    assert_eq!(
+        kept.as_deref(),
+        Some("changed"),
+        "skip keeps the target's row"
+    );
+
+    let update = sql_file(&base, name, Conflict::Update).await?;
+    connection.query_drop(load(&update)).await?;
+    let overwritten: Option<String> = connection.query_first(&name_of_user_2).await?;
+    assert_eq!(overwritten.as_deref(), Some("bo"), "update overwrites it");
+    assert_eq!(count(&mut connection, name, "users").await?, 3);
+    assert_eq!(count(&mut connection, name, "orders").await?, 3);
+    drop_databases(connection, name).await
+}
