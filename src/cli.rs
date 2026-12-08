@@ -146,20 +146,23 @@ pub struct RunArgs {
     pub on_conflict: Conflict,
 
     /// Empty the tables of --target before the rows go in, so it ends up with only the sample.
-    /// Only the tables the config samples, or pulls in, are emptied.
-    #[arg(long, conflicts_with = "output")]
+    /// Only the tables the config samples, or pulls in, are emptied. With --output, the SQL file
+    /// gets the TRUNCATE statements, and loading the file empties those tables.
+    #[arg(long)]
     pub truncate: bool,
 
     /// Create the tables of --target that don't exist, as the source has them, before the rows go
     /// in. Tables that exist are kept as they are. On Postgres a table gets its columns and primary
-    /// key, but no other index or constraint.
-    #[arg(long, conflicts_with = "output")]
+    /// key, but no other index or constraint. With --output, the SQL file gets the CREATE TABLE IF
+    /// NOT EXISTS statements.
+    #[arg(long)]
     pub create: bool,
 
     /// Drop the tables of --target if they exist and create them again, as the source has them,
     /// before the rows go in. Everything in those tables is lost. It needs neither --create nor
-    /// --truncate, and refuses both.
-    #[arg(long, conflicts_with_all = ["output", "create", "truncate"])]
+    /// --truncate, and refuses both. With --output, the SQL file gets the DROP and CREATE
+    /// statements, and loading the file drops those tables.
+    #[arg(long, conflicts_with_all = ["create", "truncate"])]
     pub force_create: bool,
 
     /// Values per IN (...) list.

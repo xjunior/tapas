@@ -46,9 +46,9 @@ pub struct Options {
     pub on_conflict: Conflict,
     /// When a target database commits.
     pub transaction: Transaction,
-    /// Whether a target database gets its tables created, or replaced, before the rows.
+    /// Whether the output gets its tables created, or replaced, before the rows.
     pub create: Create,
-    /// Empties each table of a target database before the rows. Tables just created are empty
+    /// Empties each table of the output before the rows. Tables just created are empty
     /// already.
     pub truncate: bool,
 }

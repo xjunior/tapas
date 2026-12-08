@@ -432,14 +432,26 @@ fn force_create_refuses_create_and_truncate_since_it_already_does_both() {
 }
 
 #[test]
-fn the_table_options_refuse_a_sql_file_since_they_need_a_target() {
+fn the_table_options_accept_a_sql_file() {
+    // Nothing listens on the source, so any error but clap's refusal means the options got through.
     for option in ["--truncate", "--create", "--force-create"] {
         let stderr = run_refused(&["-o", "sample.sql", option]);
         assert!(
-            stderr.contains("cannot be used with")
-                && stderr.contains(option)
-                && stderr.contains("--output"),
+            !stderr.contains("cannot be used with"),
             "{option} with --output: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn force_create_still_refuses_create_and_truncate_with_a_sql_file() {
+    for other in ["--create", "--truncate"] {
+        let stderr = run_refused(&["-o", "sample.sql", "--force-create", other]);
+        assert!(
+            stderr.contains("cannot be used with")
+                && stderr.contains("--force-create")
+                && stderr.contains(other),
+            "--force-create with {other}: {stderr}"
         );
     }
 }
