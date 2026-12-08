@@ -585,7 +585,7 @@ impl MySqlTarget {
             .await
             .at(|| place.at(Step::SettingUp))?;
         connection
-            .query_drop("START TRANSACTION")
+            .query_drop(sql::begin(Dialect::MySql))
             .await
             .at(|| place.at(Step::StartingTransaction))?;
 
@@ -688,14 +688,14 @@ impl MySqlTarget {
             Outcome::Keep => {
                 self.report.committing();
                 let idle = Note::Idle(active.elapsed());
-                if let Err(error) = connection.query_drop("COMMIT").await {
+                if let Err(error) = connection.query_drop(sql::COMMIT).await {
                     let error = self.place.at(Step::CommittingRun).wrap(error);
                     return Err(report::note(error, idle));
                 }
                 self.report.committed();
             }
             Outcome::Discard => {
-                connection.query_drop("ROLLBACK").await.ok();
+                connection.query_drop(sql::ROLLBACK).await.ok();
             }
         }
         connection.disconnect().await.ok();
@@ -740,11 +740,13 @@ impl PostgresTarget {
             .await
             .at(|| place.at(Step::SettingUp))?;
         client
-            .batch_execute("BEGIN")
+            .batch_execute(sql::begin(Dialect::Postgres))
             .await
             .at(|| place.at(Step::StartingTransaction))?;
         let footer = String::from_utf8(sql::file_footer(Dialect::Postgres, tables))
             .expect("the footer holds table names, which are UTF-8");
+        // One round trip for both.
+        let commit_and_begin = format!("{}; {}", sql::COMMIT, sql::begin(Dialect::Postgres));
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
         let report = WriterReport { activity };
@@ -777,7 +779,8 @@ impl PostgresTarget {
                             Message::Checkpoint(checkpoint) => {
                                 if transaction == Transaction::Table {
                                     report.committing();
-                                    if let Err(error) = client.batch_execute("COMMIT; BEGIN").await
+                                    if let Err(error) =
+                                        client.batch_execute(&commit_and_begin).await
                                     {
                                         let error = client.why_closed(error).await;
                                         let error = place.committing(&checkpoint).wrap(error);
@@ -809,7 +812,7 @@ impl PostgresTarget {
                         // it lets its rows run again one at a time.
                         let ran = if debug {
                             client
-                                .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{sql}"))
+                                .batch_execute(&format!("{};\n{sql}", sql::SAVEPOINT))
                                 .await
                         } else {
                             client.batch_execute(sql).await
@@ -874,7 +877,7 @@ impl PostgresTarget {
                     let error = self.place.at(Step::MovingSequences).wrap(error);
                     return Err(report::note(error, idle));
                 }
-                if let Err(error) = client.batch_execute("COMMIT").await {
+                if let Err(error) = client.batch_execute(sql::COMMIT).await {
                     let error = client.why_closed(error).await;
                     let error = self.place.at(Step::CommittingRun).wrap(error);
                     return Err(report::note(error, idle));
@@ -882,7 +885,7 @@ impl PostgresTarget {
                 self.report.committed();
             }
             Outcome::Discard => {
-                client.batch_execute("ROLLBACK").await.ok();
+                client.batch_execute(sql::ROLLBACK).await.ok();
             }
         }
         Ok(())
@@ -897,11 +900,11 @@ async fn commit_mysql(
     checkpoint: &Checkpoint,
 ) -> Result<()> {
     connection
-        .query_drop("COMMIT")
+        .query_drop(sql::COMMIT)
         .await
         .at(|| place.committing(checkpoint))?;
     connection
-        .query_drop("START TRANSACTION")
+        .query_drop(sql::begin(Dialect::MySql))
         .await
         .at(|| place.at(Step::StartingTransaction))
 }
@@ -909,7 +912,7 @@ async fn commit_mysql(
 /// Rolls back and closes `connection`, so a failed or interrupted run leaves no transaction
 /// open on the target, and returns `error`.
 async fn abandon_mysql(mut connection: Conn, error: anyhow::Error) -> anyhow::Error {
-    connection.query_drop("ROLLBACK").await.ok();
+    connection.query_drop(sql::ROLLBACK).await.ok();
     connection.disconnect().await.ok();
     error
 }
@@ -917,7 +920,7 @@ async fn abandon_mysql(mut connection: Conn, error: anyhow::Error) -> anyhow::Er
 /// Rolls back `client`'s transaction, like `abandon_mysql`, and returns `error`. The connection
 /// closes when the client drops.
 async fn abandon_postgres(client: &Client, error: anyhow::Error) -> anyhow::Error {
-    client.batch_execute("ROLLBACK").await.ok();
+    client.batch_execute(sql::ROLLBACK).await.ok();
     error
 }
 
@@ -926,9 +929,6 @@ async fn abandon_postgres(client: &Client, error: anyhow::Error) -> anyhow::Erro
 fn replays_rows(statement: &Statement, debug: bool, fatal: bool) -> bool {
     debug && !fatal && statement.sampler.is_some()
 }
-
-/// The savepoint a Postgres target sets before each statement with `debug`.
-const SAVEPOINT: &str = "tapas_debug";
 
 /// The error for a `statement` the MySQL target refused with `error`. When its rows run again
 /// (see `replays_rows`), it shows the first row the target refuses, with its reason.
@@ -962,7 +962,7 @@ async fn postgres_refusal(
 ) -> anyhow::Error {
     let rolled_back = replays_rows(statement, debug, error.is_closed())
         && client
-            .batch_execute(&format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}"))
+            .batch_execute(sql::ROLLBACK_TO_SAVEPOINT)
             .await
             .is_ok();
     if rolled_back {

@@ -17,13 +17,13 @@ pub fn truncate_tables(dialect: Dialect, tables: &[&str]) -> Vec<String> {
     if tables.is_empty() {
         return Vec::new();
     }
-    match dialect {
-        Dialect::MySql => tables
-            .iter()
-            .map(|table| format!("TRUNCATE TABLE {}", identifier(dialect, table)))
-            .collect(),
-        Dialect::Postgres => vec![format!("TRUNCATE TABLE {}", identifiers(dialect, tables))],
+    if dialect.truncates_together() {
+        return vec![format!("TRUNCATE TABLE {}", identifiers(dialect, tables))];
     }
+    tables
+        .iter()
+        .map(|table| format!("TRUNCATE TABLE {}", identifier(dialect, table)))
+        .collect()
 }
 
 /// Returns a `CREATE TABLE` statement that does nothing when the table exists.

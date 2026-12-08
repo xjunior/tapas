@@ -109,17 +109,18 @@ pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Resu
     let dialect = dialect_of(source_url, "source")?;
     let source = Source::try_new(dialect, source_url, connections)?;
     let schema = source.schema().await;
-    let optimizer = match (&schema, dialect) {
-        (Ok(_), Dialect::MySql) => since_estimates(plan, &source, connections).await,
-        // Postgres has nothing to say about a `since` query, so its forecast is an upper bound.
-        (Ok(_), Dialect::Postgres) | (Err(_), _) => Ok(BTreeMap::new()),
+    // A database that can't estimate a `since` query's rows gets a forecast that's an upper bound.
+    let optimizer = if schema.is_ok() && dialect.explains() {
+        since_estimates(plan, &source, connections).await
+    } else {
+        Ok(BTreeMap::new())
     };
     source.disconnect().await;
     let estimated = crate::advice::forecast::estimate(plan, &schema?, &optimizer?);
     Ok(crate::advice::forecast::report(&estimated))
 }
 
-/// Asks the MySQL `source` how many rows each `since` query of `plan` that needs no values from
+/// Asks `source`, which explains queries, how many rows each `since` query of `plan` that needs no values from
 /// a parent would return, by the sampler's origin. A query it has no estimate for is left out.
 async fn since_estimates(
     plan: &Plan,
@@ -134,7 +135,7 @@ async fn since_estimates(
                     .is_some_and(|since| since.narrows(sampler.since_columns()))
         })
     };
-    let queries = plan.explain_queries(Dialect::MySql).queries;
+    let queries = plan.explain_queries(source.dialect()).queries;
     let estimates: Vec<(String, Option<u64>)> = stream::iter(queries.iter())
         .filter(|query| std::future::ready(windowed(&query.origin)))
         .map(|query| async {
@@ -402,16 +403,15 @@ fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
 #[must_use]
 fn kept(output: &Output, dialect: Dialect, options: &Options, committed: Vec<String>) -> Kept {
     let made_tables = options.create != Create::Never || options.truncate;
-    match (output, options.transaction, dialect) {
-        (Output::File(path), _, _) => Kept::File(path.display().to_string()),
-        (Output::Database(_), Transaction::Table, _) => Kept::Committed(committed),
-        // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
-        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => {
+    match (output, options.transaction) {
+        (Output::File(path), _) => Kept::File(path.display().to_string()),
+        (Output::Database(_), Transaction::Table) => Kept::Committed(committed),
+        // A database that commits a DROP, CREATE or TRUNCATE at once keeps them, whatever the
+        // transaction.
+        (Output::Database(_), Transaction::Run) if made_tables && dialect.ddl_commits() => {
             Kept::PreparedTables
         }
-        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
-            Kept::Nothing
-        }
+        (Output::Database(_), Transaction::Run) => Kept::Nothing,
     }
 }
 
@@ -636,7 +636,7 @@ pub async fn plan_command(
     let plan = &prepared.plan;
     let dialect = match source {
         Some(url) => dialect_of(url, "source")?,
-        None => Dialect::MySql,
+        None => Dialect::default(),
     };
     if prepared.foreign_keys_unread {
         println!("foreign keys: not read, since --source wasn't given");

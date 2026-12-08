@@ -74,11 +74,8 @@ pub fn slice_end_query(
 pub fn create_done_table(dialect: Dialect) -> String {
     let table = identifier(dialect, DONE_TABLE);
     let column = identifier(dialect, "table_name");
-    let kind = match dialect {
-        Dialect::MySql => "VARCHAR(255) NOT NULL PRIMARY KEY",
-        Dialect::Postgres => "text PRIMARY KEY",
-    };
-    format!("CREATE TABLE IF NOT EXISTS {table} ({column} {kind})")
+    let key = dialect.done_table_key();
+    format!("CREATE TABLE IF NOT EXISTS {table} ({column} {key})")
 }
 
 /// Returns the query that lists the tables [`DONE_TABLE`] holds.
@@ -108,24 +105,15 @@ fn text(dialect: Dialect, value: &str) -> String {
     String::from_utf8(quoted).expect("quoting a str keeps it UTF-8")
 }
 
-/// Returns the statement that starts a transaction.
-#[must_use]
-pub fn begin(dialect: Dialect) -> &'static str {
-    match dialect {
-        Dialect::MySql => "START TRANSACTION",
-        Dialect::Postgres => "BEGIN",
-    }
-}
-
 /// Returns the statement that gives the session the `secret` fakes start from.
 #[must_use]
 pub fn set_secret(dialect: Dialect, secret: &str) -> String {
-    let secret = text(dialect, secret);
-    match dialect {
-        Dialect::MySql => format!("SET @tapas_secret = {secret}"),
-        Dialect::Postgres => format!("SELECT set_config('tapas.secret', {secret}, false)"),
-    }
+    dialect.set_secret(&text(dialect, secret))
 }
+
+// `begin` moved to `transaction.rs`; this keeps it in reach of the tests here until they move.
+#[cfg(test)]
+use super::transaction::begin;
 
 #[cfg(test)]
 mod tests {

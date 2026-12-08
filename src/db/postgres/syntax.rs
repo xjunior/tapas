@@ -52,6 +52,15 @@ impl Syntax for Postgres {
     );
     // Postgres's CONCAT skips NULLs; `||` turns them into NULL, as MySQL's CONCAT does.
     const CONCAT: (&'static [u8], &'static [u8], &'static [u8]) = (b"CAST(", b" || ", b" AS text)");
+    const BEGIN: &'static str = "BEGIN";
+    // DROP, CREATE and TRUNCATE are part of the transaction, like any other statement.
+    const DDL_COMMITS: bool = false;
+    // tapas reads only MySQL's EXPLAIN.
+    const EXPLAINS: bool = false;
+    // Postgres refuses to truncate a table another one references unless both go in the same
+    // statement.
+    const TRUNCATES_TOGETHER: bool = true;
+    const DONE_TABLE_KEY: &'static str = "text PRIMARY KEY";
 
     // Only quotes need escaping: tapas sets standard_conforming_strings, so a backslash is a
     // plain character.
@@ -124,6 +133,58 @@ impl Syntax for Postgres {
 
     fn cutoff(amount: u32, unit: &str) -> String {
         format!("CURRENT_DATE - INTERVAL '{amount} {unit}'")
+    }
+
+    // Postgres has no session variables; a custom setting lasts as long as the session.
+    fn set_secret(secret: &str) -> String {
+        format!("SELECT set_config('tapas.secret', {secret}, false)")
+    }
+
+    fn fake_hash(name: &str, value: &str) -> String {
+        format!(
+            "encode(sha256(convert_to(current_setting('tapas.secret') || ':{name}:' || \
+             lower(CAST({value} AS text)), 'UTF8')), 'hex')"
+        )
+    }
+
+    // Postgres reads hex digits as a bit string, which casts to a number.
+    fn hash_number(hash: &str, start: usize) -> String {
+        format!("CAST(CAST('x' || substr({hash}, {start}, 8) AS bit(32)) AS bigint)")
+    }
+
+    fn hash_digit(hash: &str, index: usize) -> String {
+        format!("MOD(CAST(CAST('x' || substr({hash}, {index}, 1) AS bit(4)) AS integer), 10)")
+    }
+
+    fn pick(choice: &str, list: &str) -> String {
+        format!("(ARRAY[{list}])[{choice}]")
+    }
+
+    fn substring(text: &str, start: usize, length: usize) -> String {
+        format!("substr({text}, {start}, {length})")
+    }
+
+    fn as_text(expression: &str) -> String {
+        format!("CAST({expression} AS text)")
+    }
+
+    // A comparison is a boolean, which arithmetic refuses.
+    fn truth_as_number(condition: &str) -> String {
+        format!("CAST({condition} AS integer)")
+    }
+
+    // Postgres doesn't convert text when it assigns, so a number, date or bytes column needs a
+    // cast.
+    fn assigned(value: String, numeric: bool, data_type: &str) -> String {
+        if numeric {
+            format!("CAST({value} AS numeric)")
+        } else if data_type == "date" || data_type.starts_with("timestamp") {
+            format!("CAST({value} AS {data_type})")
+        } else if data_type == "bytea" {
+            format!("convert_to({value}, 'UTF8')")
+        } else {
+            value
+        }
     }
 }
 

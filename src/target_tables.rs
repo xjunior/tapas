@@ -23,9 +23,10 @@ pub fn statements(
     definitions: &[String],
 ) -> Vec<String> {
     let mut statements = ready(dialect, tables, create, truncate, definitions);
-    // MySQL commits as it runs any of these, which ends the transaction the run's rows belong in.
-    if dialect == Dialect::MySql && !statements.is_empty() {
-        statements.push("START TRANSACTION".to_string());
+    // A database that commits as it runs any of these ends the transaction the run's rows belong
+    // in, so a new one starts.
+    if dialect.ddl_commits() && !statements.is_empty() {
+        statements.push(sql::begin(dialect).to_string());
     }
     statements
 }

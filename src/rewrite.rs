@@ -143,7 +143,7 @@ impl Session {
                     continue;
                 };
                 // A dropped connection rolls back too; this just doesn't wait for it.
-                self.run("ROLLBACK").await.ok();
+                self.run(sql::ROLLBACK).await.ok();
                 let error = error.context(format!(
                     "running statement {} of {count}: {}",
                     index + 1,
@@ -157,7 +157,7 @@ impl Session {
             }
         }
         let tables = tables.iter().map(|work| work.table.clone()).collect();
-        self.execute("COMMIT", Step::Committing { tables }).await
+        self.execute(sql::COMMIT, Step::Committing { tables }).await
     }
 }
 
@@ -319,7 +319,7 @@ pub fn script(dialect: Dialect, work: &[TableWork], commit_each_table: bool) -> 
         for statement in group {
             text.push_str(&format!("{statement};\n"));
         }
-        text.push_str("COMMIT;\n");
+        text.push_str(&format!("{};\n", sql::COMMIT));
     }
     text
 }

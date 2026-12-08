@@ -12,10 +12,12 @@ pub const NULL: &[u8] = b"NULL";
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
-/// The SQL a database speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The SQL a database speaks. MySQL is the default: what `tapas plan` writes without a source, and
+/// what a sanitizer with no rules is made for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Dialect {
     /// MySQL: `` `name` ``, `'it\'s'`, `X'00ff'`.
+    #[default]
     MySql,
     /// PostgreSQL: `"name"`, `'it''s'`, `'\x00ff'`.
     Postgres,
@@ -56,6 +58,18 @@ pub(crate) trait Syntax {
     /// Opens, separates and closes the concatenation of a template's pieces. A NULL piece makes
     /// the whole value NULL.
     const CONCAT: (&'static [u8], &'static [u8], &'static [u8]);
+    /// The statement that starts a transaction.
+    const BEGIN: &'static str;
+    /// Whether a statement that drops, creates or empties a table commits the transaction it runs
+    /// in, so a run must start a new one after it.
+    const DDL_COMMITS: bool;
+    /// Whether tapas reads the database's EXPLAIN: how it would run a query, and how many rows it
+    /// expects, without running it.
+    const EXPLAINS: bool;
+    /// Whether one TRUNCATE empties several tables at once, instead of one statement per table.
+    const TRUNCATES_TOGETHER: bool;
+    /// The type of the key of the table where `tapas sanitize` notes the tables it finished.
+    const DONE_TABLE_KEY: &'static str;
 
     /// Appends `bytes` to `out` as a quoted text literal.
     fn push_text(out: &mut Vec<u8>, bytes: &[u8]);
@@ -73,6 +87,35 @@ pub(crate) trait Syntax {
 
     /// The date `amount` `unit`s before today, as an expression.
     fn cutoff(amount: u32, unit: &str) -> String;
+
+    /// The statement that gives the session `secret`, a quoted literal, for fakes to start from.
+    fn set_secret(secret: &str) -> String;
+
+    /// The hex SHA-256 of the session's secret, `:name:` and `value` in lowercase, as an
+    /// expression.
+    fn fake_hash(name: &str, value: &str) -> String;
+
+    /// The number that the eight hex digits of `hash` from `start` make, up to 2^32 - 1.
+    fn hash_number(hash: &str, start: usize) -> String;
+
+    /// The hex digit of `hash` at `index`, as a number from 0 to 9.
+    fn hash_digit(hash: &str, index: usize) -> String;
+
+    /// The `choice`th of `list`, a list of literals, counting from 1.
+    fn pick(choice: &str, list: &str) -> String;
+
+    /// The `length` characters of `text` from `start`, counting from 1.
+    fn substring(text: &str, start: usize, length: usize) -> String;
+
+    /// `expression` as text.
+    fn as_text(expression: &str) -> String;
+
+    /// The truth of `condition` as a number: 1 or 0.
+    fn truth_as_number(condition: &str) -> String;
+
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, which
+    /// holds numbers when `numeric` is set.
+    fn assigned(value: String, numeric: bool, data_type: &str) -> String;
 
     fn push_identifier(out: &mut Vec<u8>, name: &str) {
         out.push(Self::QUOTE);
@@ -216,6 +259,136 @@ impl Dialect {
         match self {
             Dialect::MySql => MySql::cutoff(amount, unit),
             Dialect::Postgres => Postgres::cutoff(amount, unit),
+        }
+    }
+
+    /// The statement that starts a transaction.
+    #[must_use]
+    pub fn begin(self) -> &'static str {
+        match self {
+            Dialect::MySql => MySql::BEGIN,
+            Dialect::Postgres => Postgres::BEGIN,
+        }
+    }
+
+    /// Whether a statement that drops, creates or empties a table commits the transaction it runs
+    /// in.
+    #[must_use]
+    pub fn ddl_commits(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::DDL_COMMITS,
+            Dialect::Postgres => Postgres::DDL_COMMITS,
+        }
+    }
+
+    /// Whether tapas reads the database's EXPLAIN: how it would run a query, and how many rows it
+    /// expects, without running it.
+    #[must_use]
+    pub fn explains(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::EXPLAINS,
+            Dialect::Postgres => Postgres::EXPLAINS,
+        }
+    }
+
+    /// Whether one TRUNCATE empties several tables at once.
+    #[must_use]
+    pub fn truncates_together(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::TRUNCATES_TOGETHER,
+            Dialect::Postgres => Postgres::TRUNCATES_TOGETHER,
+        }
+    }
+
+    /// The type of the key of the table where `tapas sanitize` notes the tables it finished.
+    #[must_use]
+    pub fn done_table_key(self) -> &'static str {
+        match self {
+            Dialect::MySql => MySql::DONE_TABLE_KEY,
+            Dialect::Postgres => Postgres::DONE_TABLE_KEY,
+        }
+    }
+
+    /// The statement that gives the session `secret`, a quoted literal, for fakes to start from.
+    #[must_use]
+    pub fn set_secret(self, secret: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::set_secret(secret),
+            Dialect::Postgres => Postgres::set_secret(secret),
+        }
+    }
+
+    /// The hex SHA-256 of the session's secret, `:name:` and `value` in lowercase, as an
+    /// expression.
+    #[must_use]
+    pub fn fake_hash(self, name: &str, value: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::fake_hash(name, value),
+            Dialect::Postgres => Postgres::fake_hash(name, value),
+        }
+    }
+
+    /// The number that the eight hex digits of `hash` from `start` make, up to 2^32 - 1.
+    #[must_use]
+    pub fn hash_number(self, hash: &str, start: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::hash_number(hash, start),
+            Dialect::Postgres => Postgres::hash_number(hash, start),
+        }
+    }
+
+    /// The hex digit of `hash` at `index`, as a number from 0 to 9.
+    #[must_use]
+    pub fn hash_digit(self, hash: &str, index: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::hash_digit(hash, index),
+            Dialect::Postgres => Postgres::hash_digit(hash, index),
+        }
+    }
+
+    /// The `choice`th of `list`, a list of literals, counting from 1.
+    #[must_use]
+    pub fn pick(self, choice: &str, list: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::pick(choice, list),
+            Dialect::Postgres => Postgres::pick(choice, list),
+        }
+    }
+
+    /// The `length` characters of `text` from `start`, counting from 1.
+    #[must_use]
+    pub fn substring(self, text: &str, start: usize, length: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::substring(text, start, length),
+            Dialect::Postgres => Postgres::substring(text, start, length),
+        }
+    }
+
+    /// `expression` as text.
+    #[must_use]
+    pub fn as_text(self, expression: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::as_text(expression),
+            Dialect::Postgres => Postgres::as_text(expression),
+        }
+    }
+
+    /// The truth of `condition` as a number: 1 or 0.
+    #[must_use]
+    pub fn truth_as_number(self, condition: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::truth_as_number(condition),
+            Dialect::Postgres => Postgres::truth_as_number(condition),
+        }
+    }
+
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, which
+    /// holds numbers when `numeric` is set.
+    #[must_use]
+    pub fn assigned(self, value: String, numeric: bool, data_type: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::assigned(value, numeric, data_type),
+            Dialect::Postgres => Postgres::assigned(value, numeric, data_type),
         }
     }
 }

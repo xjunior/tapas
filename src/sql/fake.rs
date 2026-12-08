@@ -91,16 +91,7 @@ pub fn fake_expression(dialect: Dialect, fake: Fake, value: &str) -> String {
 /// Returns the hex SHA-256 of the session's secret, the fake's name and the lowercased value.
 /// MySQL's usual collations ignore case, so `Ana@x.com` and `ana@x.com` get the same fake.
 fn hash(dialect: Dialect, fake: Fake, value: &str) -> String {
-    let name = fake.as_str();
-    match dialect {
-        Dialect::MySql => {
-            format!("SHA2(CONCAT(@tapas_secret, ':{name}:', LOWER(CAST({value} AS CHAR))), 256)")
-        }
-        Dialect::Postgres => format!(
-            "encode(sha256(convert_to(current_setting('tapas.secret') || ':{name}:' || \
-             lower(CAST({value} AS text)), 'UTF8')), 'hex')"
-        ),
-    }
+    dialect.fake_hash(fake.as_str(), value)
 }
 
 /// Returns `text` as a SQL string literal. Fake text is plain ASCII, without quotes.
@@ -117,29 +108,12 @@ struct Maker {
 impl Maker {
     /// The number the hash's `slot`th group of eight hex digits makes, up to 2^32 - 1.
     fn number(&self, slot: usize) -> String {
-        let start = slot * 8 + 1;
-        let hash = &self.hash;
-        match self.dialect {
-            Dialect::MySql => {
-                format!("CAST(CONV(SUBSTRING({hash}, {start}, 8), 16, 10) AS UNSIGNED)")
-            }
-            Dialect::Postgres => {
-                format!("CAST(CAST('x' || substr({hash}, {start}, 8) AS bit(32)) AS bigint)")
-            }
-        }
+        self.dialect.hash_number(&self.hash, slot * 8 + 1)
     }
 
     /// The `index`th hex digit of the hash, as a number from 0 to 9.
     fn digit(&self, index: usize) -> String {
-        let hash = &self.hash;
-        match self.dialect {
-            Dialect::MySql => {
-                format!("MOD(CONV(SUBSTRING({hash}, {index}, 1), 16, 10), 10)")
-            }
-            Dialect::Postgres => format!(
-                "MOD(CAST(CAST('x' || substr({hash}, {index}, 1) AS bit(4)) AS integer), 10)"
-            ),
-        }
+        self.dialect.hash_digit(&self.hash, index)
     }
 
     /// A number from `low` to `high`, both included.
@@ -151,11 +125,7 @@ impl Maker {
     fn pick(&self, slot: usize, items: &[&str]) -> String {
         let choice = format!("1 + MOD({}, {})", self.number(slot), items.len());
         let literals: Vec<String> = items.iter().map(|item| quote(item)).collect();
-        let list = literals.join(", ");
-        match self.dialect {
-            Dialect::MySql => format!("ELT({choice}, {list})"),
-            Dialect::Postgres => format!("(ARRAY[{list}])[{choice}]"),
-        }
+        self.dialect.pick(&choice, &literals.join(", "))
     }
 
     /// Like [`Maker::pick`], among `items` in lowercase.
@@ -168,19 +138,12 @@ impl Maker {
     /// Twelve hex digits no pick or number reads, so two values rarely share one, even when they
     /// share a name.
     fn unique(&self) -> String {
-        let hash = &self.hash;
-        match self.dialect {
-            Dialect::MySql => format!("SUBSTRING({hash}, 33, 12)"),
-            Dialect::Postgres => format!("substr({hash}, 33, 12)"),
-        }
+        self.dialect.substring(&self.hash, 33, 12)
     }
 
     /// `expression` as text.
     fn text(&self, expression: &str) -> String {
-        match self.dialect {
-            Dialect::MySql => format!("CAST({expression} AS CHAR)"),
-            Dialect::Postgres => format!("CAST({expression} AS text)"),
-        }
+        self.dialect.as_text(expression)
     }
 
     /// `expression`, as text of at least `width` characters, with zeros at the front.
@@ -207,10 +170,7 @@ impl Maker {
         for place in 1..=9 {
             let digit = self.digit(place);
             sum.push(if place % 2 == 1 {
-                let big = match self.dialect {
-                    Dialect::MySql => format!("({digit} > 4)"),
-                    Dialect::Postgres => format!("CAST({digit} > 4 AS integer)"),
-                };
+                let big = self.dialect.truth_as_number(&format!("{digit} > 4"));
                 format!("(2 * {digit} - 9 * {big})")
             } else {
                 digit.clone()

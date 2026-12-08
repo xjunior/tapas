@@ -94,7 +94,7 @@ impl Default for Sanitizer {
     fn default() -> Self {
         Self {
             seed: Seed(0),
-            dialect: Dialect::MySql,
+            dialect: Dialect::default(),
             tables: BTreeMap::new(),
         }
     }
@@ -220,11 +220,7 @@ impl Sanitizer {
                 }
             }
         };
-        // MySQL converts text to the column's type when it assigns. Postgres doesn't.
-        let body = match dialect {
-            Dialect::Postgres => postgres_cast(column, body),
-            Dialect::MySql => body,
-        };
+        let body = dialect.assigned(body, column.numeric, &column.data_type);
         // Comparing a number, date or UUID with '' fails or means something else.
         let blank = if is_textual(&column.data_type) {
             format!("{name} IS NULL OR {name} = ''")
@@ -532,21 +528,6 @@ impl Placed<'_> {
             }
             row[column.position] = value;
         }
-    }
-}
-
-/// Returns `body`, a text expression, as the type `column` holds, which Postgres needs before it
-/// takes text for a number, a date or bytes.
-#[must_use]
-fn postgres_cast(column: &Sanitized, body: String) -> String {
-    if column.numeric {
-        format!("CAST({body} AS numeric)")
-    } else if column.data_type == "date" || column.data_type.starts_with("timestamp") {
-        format!("CAST({body} AS {})", column.data_type)
-    } else if column.data_type == "bytea" {
-        format!("convert_to({body}, 'UTF8')")
-    } else {
-        body
     }
 }
 

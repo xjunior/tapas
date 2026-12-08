@@ -35,6 +35,14 @@ impl Syntax for MySql {
         b") ORDER BY TABLE_NAME, ORDINAL_POSITION",
     );
     const CONCAT: (&'static [u8], &'static [u8], &'static [u8]) = (b"CONCAT(", b", ", b")");
+    const BEGIN: &'static str = "START TRANSACTION";
+    // DROP, CREATE and TRUNCATE commit at once, ending the transaction the run's rows belong in.
+    const DDL_COMMITS: bool = true;
+    // EXPLAIN plans a query without running it, and says how many rows it would read.
+    const EXPLAINS: bool = true;
+    const TRUNCATES_TOGETHER: bool = false;
+    // MySQL can't make a TEXT column the key without a prefix length.
+    const DONE_TABLE_KEY: &'static str = "VARCHAR(255) NOT NULL PRIMARY KEY";
 
     fn push_text(out: &mut Vec<u8>, bytes: &[u8]) {
         out.reserve(bytes.len() + 2);
@@ -106,5 +114,45 @@ impl Syntax for MySql {
 
     fn cutoff(amount: u32, unit: &str) -> String {
         format!("CURDATE() - INTERVAL {amount} {unit}")
+    }
+
+    // A user variable lasts as long as the session.
+    fn set_secret(secret: &str) -> String {
+        format!("SET @tapas_secret = {secret}")
+    }
+
+    fn fake_hash(name: &str, value: &str) -> String {
+        format!("SHA2(CONCAT(@tapas_secret, ':{name}:', LOWER(CAST({value} AS CHAR))), 256)")
+    }
+
+    // CONV reads hex digits as a number.
+    fn hash_number(hash: &str, start: usize) -> String {
+        format!("CAST(CONV(SUBSTRING({hash}, {start}, 8), 16, 10) AS UNSIGNED)")
+    }
+
+    fn hash_digit(hash: &str, index: usize) -> String {
+        format!("MOD(CONV(SUBSTRING({hash}, {index}, 1), 16, 10), 10)")
+    }
+
+    fn pick(choice: &str, list: &str) -> String {
+        format!("ELT({choice}, {list})")
+    }
+
+    fn substring(text: &str, start: usize, length: usize) -> String {
+        format!("SUBSTRING({text}, {start}, {length})")
+    }
+
+    fn as_text(expression: &str) -> String {
+        format!("CAST({expression} AS CHAR)")
+    }
+
+    // A comparison is already 1 or 0.
+    fn truth_as_number(condition: &str) -> String {
+        format!("({condition})")
+    }
+
+    // MySQL converts text to the column's type when it assigns.
+    fn assigned(value: String, _numeric: bool, _data_type: &str) -> String {
+        value
     }
 }
