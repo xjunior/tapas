@@ -7,6 +7,7 @@
 use std::error::Error as StdError;
 use std::fmt::{self, Display, Formatter, Write};
 use std::io;
+use std::time::Duration;
 
 use crate::endpoint::{Endpoint, Side};
 use crate::sql::Dialect;
@@ -270,6 +271,27 @@ impl Display for Kept {
 pub enum Note {
     /// What the run's output kept.
     Kept(Kept),
+    /// The longest a source query waited at once for the writer to take a statement, before it
+    /// failed.
+    Waited(Duration),
+    /// How long a target connection sat idle, waiting for statements, before what failed.
+    Idle(Duration),
+}
+
+/// How long a wait or an idle spell must be before a hint blames it.
+const NOTABLE_WAIT: Duration = Duration::from_secs(10);
+
+/// MySQL's default net_write_timeout: a source query whose client doesn't read for this long is
+/// closed by the server.
+const NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Writes `duration` as `75s`, or `9m40s` past a minute.
+fn seconds(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        _ => format!("{}m{}s", seconds / 60, seconds % 60),
+    }
 }
 
 /// An error, and a note about it. It reads exactly as the error does, so a note changes nothing
@@ -395,6 +417,12 @@ enum Hint {
     CommitUnknown,
     /// What the run kept.
     Kept(Kept),
+    /// A MySQL source query that waited this long for the target before its connection was lost.
+    SourceWaited(Duration),
+    /// A source query cancelled by its statement timeout had waited this long for the target.
+    TimeoutAfterWaiting(Duration),
+    /// A target connection that sat idle this long was lost.
+    TargetIdle { idle: Duration, dialect: Dialect },
     /// Nothing accepted a connection at this address, given by this side's flag.
     Refused { address: String, side: Side },
     /// Connecting to this address timed out.
@@ -458,6 +486,51 @@ impl Display for Hint {
                  before you run again",
             ),
             Hint::Kept(kept) => kept.fmt(f),
+            Hint::SourceWaited(waited) if *waited >= NET_WRITE_TIMEOUT => write!(
+                f,
+                "before this, the query waited {} at once for the target to take its rows. MySQL \
+                 closes a connection whose client doesn't read for longer than net_write_timeout \
+                 (60s by default), so the slow side is likely the target. Ask the source's DBA to \
+                 raise the global net_write_timeout, or lower --connections so the target keeps up",
+                seconds(*waited)
+            ),
+            Hint::SourceWaited(waited) => write!(
+                f,
+                "before this, the query waited {waited} at once for the target to take its rows. If \
+                 the source's net_write_timeout is below {waited}, MySQL closed the connection for \
+                 it, and the slow side is the target. Ask the source's DBA to raise the global \
+                 net_write_timeout, or lower --connections so the target keeps up",
+                waited = seconds(*waited)
+            ),
+            Hint::TimeoutAfterWaiting(waited) => write!(
+                f,
+                "the source cancelled the query after its statement_timeout, and it had waited {} \
+                 at once for the target to take its rows: the slow side is likely the target. Raise \
+                 statement_timeout for tapas's user on the source, or lower --connections so the \
+                 target keeps up",
+                seconds(*waited)
+            ),
+            Hint::TargetIdle {
+                idle,
+                dialect: Dialect::MySql,
+            } => write!(
+                f,
+                "the connection sat idle for {} waiting for the source's rows. A wait_timeout on \
+                 the target, or a proxy or load balancer idle timeout, shorter than that closes \
+                 it; ask the target's DBA to raise them",
+                seconds(*idle)
+            ),
+            Hint::TargetIdle {
+                idle,
+                dialect: Dialect::Postgres,
+            } => write!(
+                f,
+                "the connection sat idle in its transaction for {} waiting for the source's rows. \
+                 An idle_in_transaction_session_timeout on the target, or a proxy or load \
+                 balancer idle timeout, shorter than that closes it. Raise it for tapas's user, \
+                 for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0",
+                seconds(*idle)
+            ),
             Hint::Refused { address, side } => write!(
                 f,
                 "nothing accepted the connection at {address}. Check the host and port in {}, and \
@@ -591,7 +664,7 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     match (cause, side) {
         (None, _) => {}
         (Some(Cause::ConnectionLost), Some(side)) => {
-            hints.push(Hint::Lost(side));
+            hints.push(lost(side, dialect, notes));
             if matches!(
                 step,
                 Some(Step::Committing { .. } | Step::CommittingPrepared | Step::CommittingRun)
@@ -626,6 +699,13 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
             side,
             dialect: dialect.unwrap_or(Dialect::MySql),
         }),
+        (Some(Cause::StatementTimeout), Some(Side::Source))
+            if dialect == Some(Dialect::Postgres)
+                && let Some(waited) = waited(notes)
+                && waited >= NOTABLE_WAIT =>
+        {
+            hints.push(Hint::TimeoutAfterWaiting(waited));
+        }
         (Some(Cause::StatementTimeout), Some(side)) => hints.push(Hint::StatementTimeout {
             side,
             dialect: dialect.unwrap_or(Dialect::MySql),
@@ -672,7 +752,7 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     for note in notes {
         match note {
             Note::Kept(kept) if side == Some(Side::Target) => hints.push(Hint::Kept(kept.clone())),
-            Note::Kept(_) => {}
+            Note::Kept(_) | Note::Waited(_) | Note::Idle(_) => {}
         }
     }
     hints.dedup();
@@ -769,6 +849,34 @@ fn hidden(link: &(dyn StdError + 'static)) -> bool {
         || (wraps && link.is::<tokio_postgres::Error>())
 }
 
+/// The hint for a connection to `side` that was lost: the long wait or idle spell before it when
+/// there was one, or else where to look.
+fn lost(side: Side, dialect: Option<Dialect>, notes: &[&Note]) -> Hint {
+    let idle = notes.iter().find_map(|note| match note {
+        Note::Idle(idle) => Some(*idle),
+        Note::Kept(_) | Note::Waited(_) => None,
+    });
+    match (side, dialect) {
+        (Side::Source, Some(Dialect::MySql)) => match waited(notes) {
+            Some(waited) if waited >= NOTABLE_WAIT => Hint::SourceWaited(waited),
+            Some(_) | None => Hint::Lost(side),
+        },
+        (Side::Target, Some(dialect)) => match idle {
+            Some(idle) if idle >= NOTABLE_WAIT => Hint::TargetIdle { idle, dialect },
+            Some(_) | None => Hint::Lost(side),
+        },
+        (Side::Source, Some(Dialect::Postgres) | None) | (Side::Target, None) => Hint::Lost(side),
+    }
+}
+
+/// How long the source query last waited for the writer, if `notes` say.
+fn waited(notes: &[&Note]) -> Option<Duration> {
+    notes.iter().find_map(|note| match note {
+        Note::Waited(waited) => Some(*waited),
+        Note::Kept(_) | Note::Idle(_) => None,
+    })
+}
+
 /// Finds what tapas recognises in an error's chain, `links`, at `step`.
 fn cause_of(links: &[&(dyn StdError + 'static)], step: Option<&Step>) -> Option<Cause> {
     let connecting = matches!(step, Some(Step::Connecting(_)));
@@ -786,6 +894,10 @@ fn cause_of(links: &[&(dyn StdError + 'static)], step: Option<&Step>) -> Option<
         }
         if text.contains("unsupported startup parameter") {
             return Some(Cause::PoolerRefusedOptions);
+        }
+        // tokio-util's codec, when the connection ends in the middle of a packet.
+        if text == "bytes remaining on stream" {
+            return Some(Cause::ConnectionLost);
         }
         if let Some(error) = link.downcast_ref::<io::Error>() {
             return io_cause(error.kind(), connecting);
@@ -1014,6 +1126,15 @@ mod tests {
             })
             .expect_err("it failed");
         assert!(render(&reading).starts_with("Error: lost the connection to the source"));
+    }
+
+    #[test]
+    fn a_connection_that_ends_mid_packet_is_lost() {
+        let cut = io::Error::other("bytes remaining on stream");
+        let error = Err::<(), _>(mysql_async::Error::from(cut))
+            .at(|| at(reading()))
+            .expect_err("it failed");
+        assert!(render(&error).starts_with("Error: lost the connection to the source"));
     }
 
     #[test]
@@ -1328,5 +1449,59 @@ mod tests {
             shown.ends_with("\nhint: the target rolled back the whole run"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_long_wait_for_the_target_is_blamed_only_past_ten_seconds() {
+        let waited = |seconds| {
+            let note = Note::Waited(Duration::from_secs(seconds));
+            hinted(Cause::ConnectionLost, Side::Source, reading(), &[&note]).remove(0)
+        };
+        assert!(waited(9).starts_with("the source server, or something between"));
+        assert_eq!(
+            waited(10),
+            "before this, the query waited 10s at once for the target to take its rows. If the \
+             source's net_write_timeout is below 10s, MySQL closed the connection for it, and the \
+             slow side is the target. Ask the source's DBA to raise the global \
+             net_write_timeout, or lower --connections so the target keeps up"
+        );
+        assert!(waited(59).contains("If the source's net_write_timeout is below 59s"));
+        assert_eq!(
+            waited(75),
+            "before this, the query waited 1m15s at once for the target to take its rows. MySQL \
+             closes a connection whose client doesn't read for longer than net_write_timeout \
+             (60s by default), so the slow side is likely the target. Ask the source's DBA to \
+             raise the global net_write_timeout, or lower --connections so the target keeps up"
+        );
+    }
+
+    #[test]
+    fn a_long_idle_spell_on_the_target_is_blamed_only_past_ten_seconds() {
+        let idle = |seconds| {
+            let note = Note::Idle(Duration::from_secs(seconds));
+            hinted(Cause::ConnectionLost, Side::Target, writing(), &[&note]).remove(0)
+        };
+        assert!(idle(9).starts_with("the target server, or something between"));
+        assert_eq!(
+            idle(580),
+            "the connection sat idle for 9m40s waiting for the source's rows. A wait_timeout on \
+             the target, or a proxy or load balancer idle timeout, shorter than that closes it; \
+             ask the target's DBA to raise them"
+        );
+    }
+
+    #[test]
+    fn a_postgres_statement_timeout_after_a_wait_blames_the_target() {
+        let at = At {
+            side: Side::Source,
+            endpoint: Endpoint::parse("postgres://db1/shop").expect("the URL parses"),
+            step: reading(),
+        };
+        let note = Note::Waited(Duration::from_secs(12));
+        let shown = hints(Some(Cause::StatementTimeout), Some(&at), &[&note], false);
+        assert_eq!(shown, [Hint::TimeoutAfterWaiting(Duration::from_secs(12))]);
+        let note = Note::Waited(Duration::from_secs(3));
+        let shown = hints(Some(Cause::StatementTimeout), Some(&at), &[&note], false);
+        assert!(matches!(shown[..], [Hint::StatementTimeout { .. }]));
     }
 }

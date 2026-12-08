@@ -1195,3 +1195,75 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
     drop_databases(&admin, databases).await?;
     Ok(())
 }
+
+/// Takes about 15 seconds: the source's query has to wait more than ten seconds for the target,
+/// past its statement_timeout, before the hint blames the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_target() -> Result<()>
+{
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_stall_source", "tapas_pg_stall_target"];
+    let admin = create_databases(&base, databases).await?;
+    for database in databases {
+        connect(&format!("{base}/{database}"))
+            .await?
+            .batch_execute("CREATE TABLE wide (id bigint PRIMARY KEY, body text)")
+            .await?;
+    }
+    // 40 MB of rows: far more than the writer's queue and the sockets' buffers hold, so the
+    // source is still sending when its statement_timeout passes.
+    connect(&format!("{base}/{}", databases[0]))
+        .await?
+        .batch_execute(
+            "INSERT INTO wide SELECT i, repeat('a', 1000) FROM generate_series(1, 40000) i",
+        )
+        .await?;
+    // Another session holds an uncommitted row 1, so the writer's first INSERT waits for it.
+    let blocker = connect(&format!("{base}/{}", databases[1])).await?;
+    blocker
+        .batch_execute("BEGIN; INSERT INTO wide VALUES (1, 'held')")
+        .await?;
+
+    let config: Config = "samplers:\n  - table: wide\n    limit: all\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source = format!(
+        "{base}/{}?options=-c%20statement_timeout%3D2000",
+        databases[0]
+    );
+    let target = Output::Database(format!("{base}/{}", databases[1]));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source, 1, &target, options).await });
+
+    let waiting = format!(
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
+        databases[1]
+    );
+    wait_for(&admin, &waiting, |waiting| waiting > 0).await?;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    blocker.batch_execute("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung")??;
+    let message = tapas::report::render(&finished.expect_err("the source cancels the query"));
+    assert!(
+        message.contains("canceling statement due to statement timeout"),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "\nhint: the source cancelled the query after its statement_timeout, and it had \
+             waited 1"
+        ),
+        "blames the wait for the target: {message}"
+    );
+
+    drop(blocker);
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}

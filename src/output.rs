@@ -6,6 +6,7 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
@@ -23,7 +24,7 @@ use crate::activity::{Activity, Commits};
 use crate::endpoint::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
 use crate::postgres;
-use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
+use crate::report::{self, At, AtExt, Note, ParsingUrl, Purpose, Step};
 use crate::sql::{self, Dialect};
 
 /// Where the sample goes.
@@ -456,7 +457,8 @@ fn write_statements<W: io::Write>(
 /// failure, or Ctrl+C, rolls back what isn't committed and closes the connection.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct MySqlTarget {
-    task: TaskHandle<Result<Conn>>,
+    /// The connection, and when it last finished a statement or a commit.
+    task: TaskHandle<Result<(Conn, Instant)>>,
     report: WriterReport,
     place: TargetPlace,
 }
@@ -500,6 +502,7 @@ impl MySqlTarget {
             let place = place.clone();
             async move {
                 loop {
+                    let waiting = Instant::now();
                     let message = tokio::select! {
                         biased;
                         () = interrupt.first() => {
@@ -507,8 +510,9 @@ impl MySqlTarget {
                         }
                         message = receiver.recv() => message,
                     };
+                    let idle = Note::Idle(waiting.elapsed());
                     let statement = match message {
-                        None => return Ok(connection),
+                        None => return Ok((connection, waiting)),
                         Some(Message::Statement(statement)) => statement,
                         Some(Message::Checkpoint(checkpoint)) => {
                             if transaction == Transaction::Table {
@@ -516,6 +520,7 @@ impl MySqlTarget {
                                 let committed =
                                     commit_mysql(&mut connection, &place, &checkpoint).await;
                                 if let Err(error) = committed {
+                                    let error = report::note(error, idle);
                                     return Err(abandon_mysql(connection, error).await);
                                 }
                                 report.committed();
@@ -530,7 +535,7 @@ impl MySqlTarget {
                     if let Err(error) = ran {
                         let refusal =
                             mysql_refusal(&mut connection, &statement.sql, error, debug).await;
-                        let refusal = place.running(&statement).wrap(refusal);
+                        let refusal = report::note(place.running(&statement).wrap(refusal), idle);
                         return Err(abandon_mysql(connection, refusal).await);
                     }
                 }
@@ -553,17 +558,18 @@ impl MySqlTarget {
     ///
     /// Panics if the task that runs the statements panicked.
     pub async fn finish(self, outcome: Outcome) -> Result<()> {
-        let mut connection = self
+        let (mut connection, active) = self
             .task
             .await
             .expect("the target writer task only returns errors, it doesn't panic")?;
         match outcome {
             Outcome::Keep => {
                 self.report.committing();
-                connection
-                    .query_drop("COMMIT")
-                    .await
-                    .at(|| self.place.at(Step::CommittingRun))?;
+                let idle = Note::Idle(active.elapsed());
+                if let Err(error) = connection.query_drop("COMMIT").await {
+                    let error = self.place.at(Step::CommittingRun).wrap(error);
+                    return Err(report::note(error, idle));
+                }
                 self.report.committed();
             }
             Outcome::Discard => {
@@ -580,7 +586,8 @@ impl MySqlTarget {
 /// tables' sequences move past the copied rows before the commit.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct PostgresTarget {
-    task: TaskHandle<Result<Connected>>,
+    /// The connection, and when it last finished a statement or a commit.
+    task: TaskHandle<Result<(Connected, Instant)>>,
     footer: String,
     report: WriterReport,
     place: TargetPlace,
@@ -626,6 +633,7 @@ impl PostgresTarget {
             let place = place.clone();
             async move {
                 loop {
+                    let waiting = Instant::now();
                     let message = tokio::select! {
                         biased;
                         () = interrupt.first() => {
@@ -633,8 +641,9 @@ impl PostgresTarget {
                         }
                         message = receiver.recv() => message,
                     };
+                    let idle = Note::Idle(waiting.elapsed());
                     let statement = match message {
-                        None => return Ok(client),
+                        None => return Ok((client, waiting)),
                         Some(Message::Statement(statement)) => statement,
                         Some(Message::Checkpoint(checkpoint)) => {
                             if transaction == Transaction::Table {
@@ -642,6 +651,7 @@ impl PostgresTarget {
                                 if let Err(error) = client.batch_execute("COMMIT; BEGIN").await {
                                     let error = client.why_closed(error).await;
                                     let error = place.committing(&checkpoint).wrap(error);
+                                    let error = report::note(error, idle);
                                     return Err(abandon_postgres(&client, error).await);
                                 }
                                 report.committed();
@@ -675,7 +685,7 @@ impl PostgresTarget {
                     if let Err(error) = ran {
                         let error = client.why_closed(error).await;
                         let refusal = postgres_refusal(&client, sql, error, debug).await;
-                        let refusal = place.running(&statement).wrap(refusal);
+                        let refusal = report::note(place.running(&statement).wrap(refusal), idle);
                         return Err(abandon_postgres(&client, refusal).await);
                     }
                 }
@@ -699,20 +709,23 @@ impl PostgresTarget {
     ///
     /// Panics if the task that runs the statements panicked.
     pub async fn finish(self, outcome: Outcome) -> Result<()> {
-        let client = self
+        let (client, active) = self
             .task
             .await
             .expect("the target writer task only returns errors, it doesn't panic")?;
         match outcome {
             Outcome::Keep => {
                 self.report.committing();
+                let idle = Note::Idle(active.elapsed());
                 if let Err(error) = client.batch_execute(&self.footer).await {
                     let error = client.why_closed(error).await;
-                    return Err(self.place.at(Step::MovingSequences).wrap(error));
+                    let error = self.place.at(Step::MovingSequences).wrap(error);
+                    return Err(report::note(error, idle));
                 }
                 if let Err(error) = client.batch_execute("COMMIT").await {
                     let error = client.why_closed(error).await;
-                    return Err(self.place.at(Step::CommittingRun).wrap(error));
+                    let error = self.place.at(Step::CommittingRun).wrap(error);
+                    return Err(report::note(error, idle));
                 }
                 self.report.committed();
             }

@@ -484,3 +484,94 @@ async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<(
     connection.disconnect().await?;
     Ok(())
 }
+
+/// Takes about 15 seconds: the source's query has to wait more than ten seconds for the target
+/// before its connection is killed, which is when the hint blames the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_lost_while_it_waited_for_the_target_blames_the_target() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let (source, target) = ("tapas_stall_source", "tapas_stall_target");
+    let mut connection = connect(&base).await?;
+    for database in [source, target] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name TEXT)"
+            ))
+            .await?;
+    }
+    // 40 MB of rows: far more than the writer's queue and the sockets' buffers hold, so the
+    // source is still sending when its session is killed.
+    connection
+        .query_drop(format!(
+            "SET SESSION cte_max_recursion_depth = 40000;
+             INSERT INTO {source}.users
+               WITH RECURSIVE n (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 40000)
+               SELECT id, REPEAT('a', 1000) FROM n;"
+        ))
+        .await?;
+
+    // Another session holds an uncommitted user 1, so the writer's first INSERT waits for it,
+    // its queue fills, and the query waits for room.
+    let mut blocker = connect(&base).await?;
+    blocker
+        .query_drop(format!(
+            "START TRANSACTION; INSERT INTO {target}.users VALUES (1, 'held')"
+        ))
+        .await?;
+
+    let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source_url = format!("{base}/{source}");
+    let output = Output::Database(format!("{base}/{target}"));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 1, &output, options).await });
+
+    let waits = format!(
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l \
+           ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = '{target}'"
+    );
+    wait_for(&mut connection, &waits, |waiting| waiting > 0).await?;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let ids: Vec<u64> = connection
+        .query(format!(
+            "SELECT id FROM information_schema.processlist WHERE db = '{source}'"
+        ))
+        .await?;
+    for id in ids {
+        connection.query_drop(format!("KILL {id}")).await?;
+    }
+    blocker.query_drop("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung after the source closed its connection")??;
+    let message = render(&finished.expect_err("the source went away"));
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (mysql://{server}/{source}) while reading \
+             users\n"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains("\nhint: before this, the query waited 1")
+            && message.contains("s at once for the target to take its rows."),
+        "blames the wait for the target: {message}"
+    );
+
+    blocker.disconnect().await?;
+    connection
+        .query_drop(format!("DROP DATABASE {source}; DROP DATABASE {target}"))
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
