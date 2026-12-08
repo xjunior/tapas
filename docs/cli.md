@@ -341,8 +341,7 @@ Error: cycle addresses, users
 Caused by:
     0: bad-where.yml sampler #2 (addresses)
     1: running SELECT * FROM `addresses` WHERE (no_such_column = 1) AND `user_id` IN (<users.id>)
-    2: Server error: `ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause''
-    3: ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause'
+    2: ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause'
 ```
 
 With `--debug`, a failed query shows its values. When the target refuses a statement, tapas runs its rows again one at
@@ -355,8 +354,7 @@ Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES
        (49, 'victor.schmidt.28lm5atp9utkj@example.com', 'Ivan', 'Baker', '592-555-0163', '1981-09-06', NULL, 12, NULL, 0, '2023-12-06 01:13:36', '2023-12-06 02:13:36')
        ON DUPLICATE KEY UPDATE `id` = `id`;
-    1: Server error: `ERROR 1048 (23000): Column 'password_digest' cannot be null'
-    2: ERROR 1048 (23000): Column 'password_digest' cannot be null
+    1: ERROR 1048 (23000): Column 'password_digest' cannot be null
 ```
 
 The rows are as tapas writes them, so [sanitized](sanitization.md) columns hold their replacements. If every row goes in

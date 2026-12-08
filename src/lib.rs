@@ -16,6 +16,7 @@ pub mod lint;
 pub mod output;
 pub mod plan;
 pub mod postgres;
+pub mod report;
 pub mod rewrite;
 mod run;
 pub mod sanitize;

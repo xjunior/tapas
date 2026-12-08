@@ -1,6 +1,7 @@
 //! The `tapas` command line: parses the arguments and hands them to the subcommand.
 
 use std::io::{self, IsTerminal};
+use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -149,13 +150,21 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     let started = Instant::now();
-    match Cli::from_args().command {
+    let done = match Cli::from_args().command {
         Command::Run(args) => run(args, started).await,
         Command::Plan(args) => plan(args).await,
         Command::Validate(args) => validate(args).await,
         Command::Sanitize(args) => sanitize(args, started).await,
         Command::Init(args) => init(args).await,
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // A run has given the terminal back by now, so this is the last thing it prints.
+            eprintln!("{}", tapas::report::render(&error));
+            ExitCode::FAILURE
+        }
     }
 }

@@ -497,3 +497,21 @@ fn sanitize_yes_refuses_to_run_without_a_secret() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--secret <SECRET>"), "{stderr}");
 }
+
+#[test]
+fn a_refused_connection_is_reported_once() {
+    // Nothing listens on port 1.
+    let output = tapas(&["init", "--source", "mysql://u:s3ntinel@127.0.0.1:1/shop"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("Input/output error"),
+        "the driver's wrappers add nothing: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("Connection refused").count(),
+        1,
+        "the reason shows once: {stderr}"
+    );
+    assert!(!stderr.contains("s3ntinel"), "{stderr}");
+}

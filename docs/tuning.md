@@ -748,8 +748,7 @@ Error: tapas.yml sampler #1 (userz)
 
 Caused by:
     0: running SELECT * FROM `userz`
-    1: Server error: `ERROR 1146 (42S02): Table 'shop.userz' doesn't exist'
-    2: ERROR 1146 (42S02): Table 'shop.userz' doesn't exist
+    1: ERROR 1146 (42S02): Table 'shop.userz' doesn't exist
 ```
 
 A sampler names a table the source lacks. `tapas validate` doesn't catch it. Fix the name.
@@ -770,8 +769,7 @@ Error: writing to the target
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES …
-    1: Server error: `ERROR 1048 (23000): Column 'password_digest' cannot be null'
-    2: ERROR 1048 (23000): Column 'password_digest' cannot be null
+    1: ERROR 1048 (23000): Column 'password_digest' cannot be null
 ```
 
 A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`.
@@ -783,8 +781,7 @@ Error: writing to the target
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`, `recovery_email`) VALUES …
-    1: Server error: `ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list''
-    2: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
+    1: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
 ```
 
 The target's schema is behind the source's. Run the migrations on the target, then run tapas again.
@@ -796,9 +793,7 @@ Error: writing to the target
 
 Caused by:
     0: running INSERT INTO `events` (`id`, `user_id`, `name`, `payload`, `created_at`) VALUES …
-    1: Input/output error: Input/output error: Packet is larger than max_allowed_packet
-    2: Input/output error: Packet is larger than max_allowed_packet
-    3: Packet is larger than max_allowed_packet
+    1: Packet is larger than max_allowed_packet
 ```
 
 An `INSERT` is bigger than the MySQL target accepts. Put fewer rows in each, for that table with `batch_rows: 50`, or
@@ -812,8 +807,7 @@ Error: cycle addresses, users
 Caused by:
     0: tapas.yml sampler #6 (users)
     1: running SELECT * FROM "users" WHERE (admin = 1)
-    2: db error
-    3: ERROR: operator does not exist: boolean = integer
+    2: ERROR: operator does not exist: boolean = integer
        HINT: No operator matches the given name and argument types. You might need to add explicit type casts.
 ```
 
@@ -825,8 +819,7 @@ A `where` written for MySQL ran on Postgres. Write it in Postgres's SQL: `where:
 Error: setting up the target. Skipping its foreign key checks takes a superuser, or on Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user
 
 Caused by:
-    0: db error
-    1: ERROR: permission denied to set parameter "session_replication_role"
+    ERROR: permission denied to set parameter "session_replication_role"
 ```
 
 Run as a superuser, or grant the parameter to the target's user, here `writer`:
