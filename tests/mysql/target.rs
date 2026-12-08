@@ -441,42 +441,52 @@ async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<(
              (5, REPEAT('e', 255))",
         )
         .await?;
-    let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
-    // The client refuses a packet over its limit, which the URL sets as low as it goes.
-    let target = Output::Database(format!(
-        "{base}/tapas_packet_target?max_allowed_packet=1024"
-    ));
-    let error = tapas::run(
-        Plan::try_new(config, None)?,
-        &format!("{base}/tapas_packet_source"),
-        1,
-        &target,
-        Options::default(),
-    )
-    .await
-    .expect_err("five wide rows don't fit in 1024 bytes");
-    let message = render(&error);
-    let server = base.rsplit('@').next().expect("the URL has a host");
-    assert!(
-        message.starts_with(&format!(
-            "Error: writing users to the target (mysql://{server}/tapas_packet_target)\n"
-        )),
-        "{message}"
-    );
-    assert_eq!(
-        message
-            .matches("Packet is larger than max_allowed_packet")
-            .count(),
-        1,
-        "{message}"
-    );
-    assert!(
-        message.contains(
-            "\nhint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or \
-             --batch-rows, or raise max_allowed_packet on the target"
-        ),
-        "{message}"
-    );
+    // The client refuses a packet over its limit, which the URL sets as low as it goes. With
+    // --debug, the rows aren't run again on the connection the refusal closed.
+    for debug in [false, true] {
+        let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+        let target = Output::Database(format!(
+            "{base}/tapas_packet_target?max_allowed_packet=1024"
+        ));
+        let error = tapas::run(
+            Plan::try_new(config, None)?,
+            &format!("{base}/tapas_packet_source"),
+            1,
+            &target,
+            Options {
+                debug,
+                ..Options::default()
+            },
+        )
+        .await
+        .expect_err("five wide rows don't fit in 1024 bytes");
+        let message = render(&error);
+        let server = base.rsplit('@').next().expect("the URL has a host");
+        assert!(
+            message.starts_with(&format!(
+                "Error: writing users to the target (mysql://{server}/tapas_packet_target)\n"
+            )),
+            "debug {debug}: {message}"
+        );
+        assert_eq!(
+            message
+                .matches("Packet is larger than max_allowed_packet")
+                .count(),
+            1,
+            "debug {debug}: {message}"
+        );
+        assert!(
+            !message.contains("Connection to the server is closed"),
+            "debug {debug}: {message}"
+        );
+        assert!(
+            message.contains(
+                "\nhint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or \
+                 --batch-rows, or raise max_allowed_packet on the target"
+            ),
+            "debug {debug}: {message}"
+        );
+    }
 
     connection
         .query_drop("DROP DATABASE tapas_packet_source; DROP DATABASE tapas_packet_target")

@@ -1199,8 +1199,7 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
 /// Takes about 15 seconds: the source's query has to wait more than ten seconds for the target,
 /// past its statement_timeout, before the hint blames the target.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_target() -> Result<()>
-{
+async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_target() -> Result<()> {
     let Some(base) = url() else {
         return Ok(());
     };

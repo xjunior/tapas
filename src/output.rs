@@ -534,7 +534,7 @@ impl MySqlTarget {
                     report.ended(&statement);
                     if let Err(error) = ran {
                         let refusal =
-                            mysql_refusal(&mut connection, &statement.sql, error, debug).await;
+                            mysql_refusal(&mut connection, &statement, error, debug).await;
                         let refusal = report::note(place.running(&statement).wrap(refusal), idle);
                         return Err(abandon_mysql(connection, refusal).await);
                     }
@@ -684,7 +684,8 @@ impl PostgresTarget {
                     report.ended(&statement);
                     if let Err(error) = ran {
                         let error = client.why_closed(error).await;
-                        let refusal = postgres_refusal(&client, sql, error, debug).await;
+                        let refusal =
+                            postgres_refusal(&client, &statement, sql, error, debug).await;
                         let refusal = report::note(place.running(&statement).wrap(refusal), idle);
                         return Err(abandon_postgres(&client, refusal).await);
                     }
@@ -769,45 +770,52 @@ async fn abandon_postgres(client: &Client, error: anyhow::Error) -> anyhow::Erro
     error
 }
 
+/// Returns whether a refused `statement` runs again row by row: with `debug`, for a sampler's
+/// INSERT, unless the failure was `fatal` to the connection.
+fn replays_rows(statement: &Statement, debug: bool, fatal: bool) -> bool {
+    debug && !fatal && statement.sampler.is_some()
+}
+
 /// The savepoint a Postgres target sets before each statement with `debug`.
 const SAVEPOINT: &str = "tapas_debug";
 
-/// The error for a `statement` the MySQL target refused with `error`. With `debug`, it runs the
-/// statement's rows one at a time, and shows the first one the target refuses, with its reason.
+/// The error for a `statement` the MySQL target refused with `error`. When its rows run again
+/// (see `replays_rows`), it shows the first row the target refuses, with its reason.
 async fn mysql_refusal(
     connection: &mut Conn,
-    statement: &[u8],
+    statement: &Statement,
     error: mysql_async::Error,
     debug: bool,
 ) -> anyhow::Error {
-    if debug {
+    if replays_rows(statement, debug, error.is_fatal()) {
         // MySQL undoes a refused statement whole, so none of its rows went in yet.
-        for row in sql::split_insert(Dialect::MySql, statement) {
+        for row in sql::split_insert(Dialect::MySql, &statement.sql) {
             if let Err(row_error) = connection.query_drop(row.as_slice()).await {
                 return anyhow::Error::new(row_error)
                     .context(format!("running {}", refused(&row, debug)));
             }
         }
     }
-    anyhow::Error::new(error).context(format!("running {}", refused(statement, debug)))
+    anyhow::Error::new(error).context(format!("running {}", refused(&statement.sql, debug)))
 }
 
-/// The error for a `statement` the Postgres target refused with `error`. With `debug`, it goes
-/// back to the savepoint set before the statement, runs its rows one at a time, and shows the
-/// first one the target refuses, with its reason.
+/// The error for a `statement` the Postgres target refused with `error`, given its SQL as `text`. When its rows run again
+/// (see `replays_rows`), it goes back to the savepoint set before the statement and shows the
+/// first row the target refuses, with its reason.
 async fn postgres_refusal(
     client: &Client,
-    statement: &str,
+    statement: &Statement,
+    text: &str,
     error: tokio_postgres::Error,
     debug: bool,
 ) -> anyhow::Error {
-    let rolled_back = debug
+    let rolled_back = replays_rows(statement, debug, error.is_closed())
         && client
             .batch_execute(&format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}"))
             .await
             .is_ok();
     if rolled_back {
-        for row in sql::split_insert(Dialect::Postgres, statement.as_bytes()) {
+        for row in sql::split_insert(Dialect::Postgres, text.as_bytes()) {
             let row =
                 String::from_utf8(row).expect("splitting UTF-8 at ASCII bytes keeps it UTF-8");
             if let Err(row_error) = client.batch_execute(&row).await {
@@ -816,21 +824,24 @@ async fn postgres_refusal(
             }
         }
     }
-    anyhow::Error::new(error).context(format!("running {}", refused(statement.as_bytes(), debug)))
+    anyhow::Error::new(error).context(format!("running {}", refused(text.as_bytes(), debug)))
 }
 
-/// A refused INSERT statement, as its error shows it: in full with `debug`, or else its first
-/// line, which names its table and columns, followed by `…` for the rows, so the error holds no
-/// values.
+/// A refused statement, as its error shows it: in full with `debug`, or else its first line,
+/// which names the table (and an INSERT's columns), followed by `…` when more follows, so the
+/// error holds no values.
 fn refused(statement: &[u8], debug: bool) -> String {
     if debug {
         return String::from_utf8_lossy(statement).trim_end().to_owned();
     }
-    let end = statement
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .unwrap_or(statement.len());
-    format!("{} …", String::from_utf8_lossy(&statement[..end]))
+    let Some(end) = statement.iter().position(|&byte| byte == b'\n') else {
+        return String::from_utf8_lossy(statement).trim_end().to_owned();
+    };
+    let first = String::from_utf8_lossy(&statement[..end]);
+    if statement[end..].iter().all(u8::is_ascii_whitespace) {
+        return first.trim_end().to_owned();
+    }
+    format!("{first} …")
 }
 
 #[cfg(test)]
@@ -975,6 +986,44 @@ mod tests {
         .concat();
         assert_eq!(written, expected);
         Ok(())
+    }
+
+    #[test]
+    fn a_refused_statement_shows_its_first_line_and_marks_what_it_leaves_out() {
+        let insert = b"INSERT INTO `users` (`id`) VALUES\n(1),\n(2);\n";
+        assert_eq!(
+            refused(insert, false),
+            "INSERT INTO `users` (`id`) VALUES …"
+        );
+        assert_eq!(
+            refused(b"DROP TABLE IF EXISTS `users`, `orders`", false),
+            "DROP TABLE IF EXISTS `users`, `orders`",
+            "nothing follows, so nothing is left out"
+        );
+        assert_eq!(
+            refused(b"TRUNCATE TABLE `users`;\n", false),
+            "TRUNCATE TABLE `users`;"
+        );
+    }
+
+    #[test]
+    fn only_a_sampler_s_insert_runs_again_row_by_row() {
+        let insert = Statement {
+            sql: b"INSERT INTO `users` (`id`) VALUES\n(1),\n(2);\n".to_vec(),
+            sampler: Some(0),
+            rows: 2,
+        };
+        let create = Statement::without_rows(b"CREATE TABLE `users` (\n  `id` int\n)".to_vec());
+        assert!(replays_rows(&insert, true, false));
+        assert!(!replays_rows(&insert, false, false), "only with --debug");
+        assert!(
+            !replays_rows(&insert, true, true),
+            "not on a connection the failure closed"
+        );
+        assert!(
+            !replays_rows(&create, true, false),
+            "a statement without rows would split into fragments"
+        );
     }
 
     #[test]
