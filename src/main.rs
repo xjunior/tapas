@@ -35,7 +35,7 @@ async fn plan(args: PlanArgs) -> Result<()> {
     // Before anything is read or connected to, so a refused plan costs nothing.
     check_explain(args.explain, args.shared.source.as_deref())?;
     let shared = &args.shared;
-    let prepared = tapas::prepare(
+    let prepared = tapas::load_plan(
         &shared.configs,
         shared.since,
         shared.disable_foreign_keys,
@@ -54,7 +54,7 @@ async fn plan(args: PlanArgs) -> Result<()> {
 /// Checks the configs, and the source's schema when there is a source.
 async fn validate(args: ValidateArgs) -> Result<()> {
     let shared = &args.shared;
-    let prepared = tapas::prepare(
+    let prepared = tapas::load_plan(
         &shared.configs,
         shared.since,
         shared.disable_foreign_keys,
@@ -69,7 +69,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
     // Before anything is read or connected to, so a refused run costs nothing.
     check_terminal(args.tui, io::stdout().is_terminal())?;
     let shared = &args.shared;
-    let prepared = tapas::prepare(
+    let prepared = tapas::load_plan(
         &shared.configs,
         shared.since,
         shared.disable_foreign_keys,

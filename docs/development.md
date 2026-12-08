@@ -127,7 +127,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
-| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
+| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `load_plan` reads the configs. |
 | `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
 ### From config to plan

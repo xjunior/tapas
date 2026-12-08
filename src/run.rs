@@ -543,7 +543,7 @@ pub struct Prepared {
 ///
 /// Fails when a config is invalid, the source's foreign keys can't be read, or the plan has an
 /// error.
-pub async fn prepare(
+pub async fn load_plan(
     configs: &[String],
     since: Option<Since>,
     disable_foreign_keys: bool,
