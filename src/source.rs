@@ -13,6 +13,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::endpoint::{Endpoint, Side};
 use crate::plan::ForeignKey;
 use crate::postgres;
+use crate::report::{At, AtExt, Catalog, Purpose, Step};
 use crate::sanitize::ColumnInfo;
 use crate::schema::{Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, ColumnDefinition, Dialect, Kind};
@@ -117,9 +118,30 @@ impl Source {
         start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
     ) -> Result<Queried<S>> {
         match &self.pools {
-            Pools::MySql(pool) => mysql_rows(pool, table, query, connected, start).await,
-            Pools::Postgres(pool) => postgres_rows(pool, query, connected, start).await,
+            Pools::MySql(pool) => mysql_rows(self, pool, table, query, connected, start).await,
+            Pools::Postgres(pool) => {
+                postgres_rows(self, pool, table, query, connected, start).await
+            }
         }
+    }
+
+    /// Says where a failure of `step` happened: on this database.
+    fn at(&self, step: Step) -> At {
+        At {
+            side: self.side,
+            endpoint: self.endpoint.clone(),
+            step,
+        }
+    }
+
+    /// Says where a failure to connect to read `catalog` happened.
+    fn connecting_for(&self, catalog: Catalog) -> At {
+        self.at(Step::Connecting(Purpose::Catalog(catalog)))
+    }
+
+    /// Says the database has no table `table`.
+    fn missing(&self, table: &str) -> String {
+        format!("{} ({}) has no table {table}", self.side, self.endpoint)
     }
 
     /// Returns which side of the run the database is on.
@@ -154,7 +176,13 @@ impl Source {
         };
         let mut explained = b"EXPLAIN ".to_vec();
         explained.extend_from_slice(query);
-        let plan: Vec<Row> = pool.get_conn().await?.query(explained).await?;
+        let plan: Vec<Row> = pool
+            .get_conn()
+            .await
+            .at(|| self.at(Step::Connecting(Purpose::Explaining)))?
+            .query(explained)
+            .await
+            .at(|| self.at(Step::Explaining))?;
         let mut largest: Option<u64> = None;
         for row in plan {
             let access: Option<String> = row.get_opt("type").and_then(Result::ok).flatten();
@@ -178,7 +206,13 @@ impl Source {
         };
         let mut explained = b"EXPLAIN ".to_vec();
         explained.extend_from_slice(query);
-        let plan: Vec<Row> = pool.get_conn().await?.query(explained).await?;
+        let plan: Vec<Row> = pool
+            .get_conn()
+            .await
+            .at(|| self.at(Step::Connecting(Purpose::Explaining)))?
+            .query(explained)
+            .await
+            .at(|| self.at(Step::Explaining))?;
         let Some(row) = plan.first() else {
             return Ok(None);
         };
@@ -203,11 +237,14 @@ impl Source {
         };
         match &self.pools {
             Pools::MySql(pool) => {
-                let mut connection = pool.get_conn().await?;
+                let mut connection = pool
+                    .get_conn()
+                    .await
+                    .at(|| self.connecting_for(Catalog::Columns))?;
                 let rows: Vec<(String, String, String, Option<u64>)> = connection
                     .query(query.as_slice())
                     .await
-                    .context("reading the source's columns")?;
+                    .at(|| self.at(Step::Catalog(Catalog::Columns)))?;
                 for (table, name, data_type, max_chars) in rows {
                     add(table, name, &data_type, max_chars);
                 }
@@ -216,10 +253,11 @@ impl Source {
                 let query = str::from_utf8(&query).context("table names are UTF-8")?;
                 let messages = pool
                     .get()
-                    .await?
+                    .await
+                    .at(|| self.connecting_for(Catalog::Columns))?
                     .simple_query(query)
                     .await
-                    .context("reading the source's columns")?;
+                    .at(|| self.at(Step::Catalog(Catalog::Columns)))?;
                 for message in messages {
                     // Every value comes as text.
                     let SimpleQueryMessage::Row(row) = message else {
@@ -248,17 +286,19 @@ impl Source {
         let rows: Vec<SchemaQueryRow> = match &self.pools {
             Pools::MySql(pool) => pool
                 .get_conn()
-                .await?
+                .await
+                .at(|| self.connecting_for(Catalog::Tables))?
                 .query(query)
                 .await
-                .context("reading the source's tables")?,
+                .at(|| self.at(Step::Catalog(Catalog::Tables)))?,
             Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
-                    .await?
+                    .await
+                    .at(|| self.connecting_for(Catalog::Tables))?
                     .simple_query(query)
                     .await
-                    .context("reading the source's tables")?;
+                    .at(|| self.at(Step::Catalog(Catalog::Tables)))?;
                 let mut rows = Vec::new();
                 for message in messages {
                     // Every value comes as text.
@@ -307,17 +347,19 @@ impl Source {
         let rows: Vec<(String, String, String, String, String)> = match &self.pools {
             Pools::MySql(pool) => pool
                 .get_conn()
-                .await?
+                .await
+                .at(|| self.connecting_for(Catalog::ForeignKeys))?
                 .query(query)
                 .await
-                .context("reading the source's foreign keys")?,
+                .at(|| self.at(Step::Catalog(Catalog::ForeignKeys)))?,
             Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
-                    .await?
+                    .await
+                    .at(|| self.connecting_for(Catalog::ForeignKeys))?
                     .simple_query(query)
                     .await
-                    .context("reading the source's foreign keys")?;
+                    .at(|| self.at(Step::Catalog(Catalog::ForeignKeys)))?;
                 let mut rows = Vec::new();
                 for message in messages {
                     // Every value comes as text.
@@ -342,17 +384,19 @@ impl Source {
         let rows: Vec<(String, String)> = match &self.pools {
             Pools::MySql(pool) => pool
                 .get_conn()
-                .await?
+                .await
+                .at(|| self.connecting_for(Catalog::PrimaryKeys))?
                 .query(query)
                 .await
-                .context("reading the source's primary keys")?,
+                .at(|| self.at(Step::Catalog(Catalog::PrimaryKeys)))?,
             Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
-                    .await?
+                    .await
+                    .at(|| self.connecting_for(Catalog::PrimaryKeys))?
                     .simple_query(query)
                     .await
-                    .context("reading the source's primary keys")?;
+                    .at(|| self.at(Step::Catalog(Catalog::PrimaryKeys)))?;
                 let mut rows = Vec::new();
                 for message in messages {
                     // Every value comes as text.
@@ -377,7 +421,10 @@ impl Source {
 
         match &self.pools {
             Pools::MySql(pool) => {
-                let mut connection = pool.get_conn().await?;
+                let mut connection = pool
+                    .get_conn()
+                    .await
+                    .at(|| self.connecting_for(Catalog::Definitions))?;
                 let mut definitions = Vec::with_capacity(tables.len());
                 for table in tables {
                     let query = format!(
@@ -387,9 +434,8 @@ impl Source {
                     let row: Option<(String, String)> = connection
                         .query_first(query)
                         .await
-                        .with_context(|| format!("reading the definition of {table}"))?;
-                    let (_, definition) =
-                        row.with_context(|| format!("the source has no table {table}"))?;
+                        .at(|| self.at(Step::Catalog(Catalog::Definitions)))?;
+                    let (_, definition) = row.with_context(|| self.missing(table))?;
                     definitions.push(definition);
                 }
                 Ok(definitions)
@@ -397,10 +443,11 @@ impl Source {
             Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
-                    .await?
+                    .await
+                    .at(|| self.connecting_for(Catalog::Definitions))?
                     .simple_query(sql::POSTGRES_DEFINITIONS_QUERY)
                     .await
-                    .context("reading the source's columns")?;
+                    .at(|| self.at(Step::Catalog(Catalog::Definitions)))?;
                 let mut columns: BTreeMap<String, Vec<ColumnDefinition>> = BTreeMap::new();
                 for message in messages {
                     // Every value comes as text.
@@ -420,9 +467,7 @@ impl Source {
                 tables
                     .iter()
                     .map(|table| {
-                        let columns = columns
-                            .get(*table)
-                            .with_context(|| format!("the source has no table {table}"))?;
+                        let columns = columns.get(*table).with_context(|| self.missing(table))?;
                         let key = primary_keys.get(*table).map_or(&[][..], Vec::as_slice);
                         Ok(sql::postgres_definition(table, columns, key))
                     })
@@ -492,6 +537,7 @@ fn group_foreign_keys(rows: Vec<(String, String, String, String, String)>) -> Ve
 }
 
 async fn mysql_rows<S: RowSink>(
+    source: &Source,
     pool: &Pool,
     table: &str,
     query: &[u8],
@@ -502,11 +548,20 @@ async fn mysql_rows<S: RowSink>(
     use mysql_async::prelude::Queryable;
 
     let asked = Instant::now();
-    let mut connection = pool.get_conn().await?;
+    let mut connection = pool.get_conn().await.at(|| {
+        source.at(Step::Connecting(Purpose::Reading {
+            table: table.to_string(),
+        }))
+    })?;
     let waited = asked.elapsed();
     connected();
-    let mut result = connection.query_iter(query).await?;
-    let Some(mut stream) = result.stream::<Row>().await? else {
+    let reading = || {
+        source.at(Step::Reading {
+            table: table.to_string(),
+        })
+    };
+    let mut result = connection.query_iter(query).await.at(reading)?;
+    let Some(mut stream) = result.stream::<Row>().await.at(reading)? else {
         return Ok(Queried { sink: None, waited });
     };
 
@@ -522,7 +577,7 @@ async fn mysql_rows<S: RowSink>(
     let mut sink = start(&names, &kinds)?;
 
     while let Some(row) = stream.next().await {
-        let row = row?;
+        let row = row.at(reading)?;
         let mut literals = Vec::with_capacity(kinds.len());
         for (index, kind) in kinds.iter().enumerate() {
             let value = match row.as_ref(index) {
@@ -551,7 +606,9 @@ async fn mysql_rows<S: RowSink>(
 /// reads back as the same value, whatever its type. So every value is written as a quoted literal,
 /// and Postgres turns it back into the column's type.
 async fn postgres_rows<S: RowSink>(
+    source: &Source,
     pool: &postgres::Pool,
+    table: &str,
     query: &[u8],
     connected: impl FnOnce(),
     start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
@@ -561,16 +618,25 @@ async fn postgres_rows<S: RowSink>(
     // Built from the config and from values Postgres sent as text, so always UTF-8.
     let query = str::from_utf8(query)?;
     let asked = Instant::now();
-    let connection = pool.get().await?;
+    let connection = pool.get().await.at(|| {
+        source.at(Step::Connecting(Purpose::Reading {
+            table: table.to_string(),
+        }))
+    })?;
     let waited = asked.elapsed();
     connected();
-    let messages = connection.simple_query_raw(query).await?;
+    let reading = || {
+        source.at(Step::Reading {
+            table: table.to_string(),
+        })
+    };
+    let messages = connection.simple_query_raw(query).await.at(reading)?;
     let mut messages = pin::pin!(messages);
 
     let columns = loop {
         match messages.next().await {
             Some(message) => {
-                if let SimpleQueryMessage::RowDescription(columns) = message? {
+                if let SimpleQueryMessage::RowDescription(columns) = message.at(reading)? {
                     break columns;
                 }
             }
@@ -585,12 +651,12 @@ async fn postgres_rows<S: RowSink>(
     let mut sink = start(&names, &kinds)?;
 
     while let Some(message) = messages.next().await {
-        let SimpleQueryMessage::Row(row) = message? else {
+        let SimpleQueryMessage::Row(row) = message.at(reading)? else {
             continue;
         };
         let mut literals = Vec::with_capacity(names.len());
         for column in 0..names.len() {
-            let value = row.try_get(column)?.map(str::as_bytes);
+            let value = row.try_get(column).at(reading)?.map(str::as_bytes);
             literals.push(sql::literal(Dialect::Postgres, Kind::Text, value));
         }
         sink.push(literals).await?;

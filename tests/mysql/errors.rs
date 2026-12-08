@@ -1,13 +1,26 @@
 //! What errors say about the source's queries, with and without `debug`.
 
+use std::time::Duration;
 use std::{env, process};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
+use tapas::report::render;
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, url};
+use super::support::{connect, recreate, scalar, url};
+
+/// Polls `query` until it returns a number that `done` accepts. Fails after ten seconds.
+async fn wait_for(connection: &mut Conn, query: &str, done: impl Fn(u64) -> bool) -> Result<()> {
+    for _ in 0..200 {
+        if done(scalar(connection, query).await?) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("`{query}` never gave the number the test waits for")
+}
 
 const SCHEMA: &str = "
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100));
@@ -113,6 +126,71 @@ samplers:
     assert!(
         message.contains("out of range"),
         "gives the source's reason: {message}"
+    );
+
+    connection
+        .query_drop(format!("DROP DATABASE {name}"))
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_the_source_and_table_when_the_source_drops_the_connection() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let name = "tapas_errors_source_lost";
+    let mut connection = connect(&base).await?;
+    recreate(&mut connection, name).await?;
+    // Wide rows, sent slowly, so the query still runs when its session is killed.
+    connection
+        .query_drop(format!(
+            "CREATE TABLE {name}.users (id BIGINT PRIMARY KEY, name VARCHAR(255));
+             SET SESSION cte_max_recursion_depth = 3000;
+             INSERT INTO {name}.users
+               WITH RECURSIVE n (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 3000)
+               SELECT id, REPEAT('a', 200) FROM n;"
+        ))
+        .await?;
+    let config: Config =
+        "samplers:\n  - table: users\n    limit: all\n    where: SLEEP(0.02) = 0\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source = format!("{base}/{name}");
+    let output = Output::File(env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id())));
+    let run =
+        tokio::spawn(
+            async move { tapas::run(plan, &source, 1, &output, Options::default()).await },
+        );
+
+    let processes = format!(
+        "SELECT COUNT(*) FROM information_schema.processlist WHERE db = '{name}' \
+         AND info LIKE 'SELECT%'"
+    );
+    wait_for(&mut connection, &processes, |open| open > 0).await?;
+    let ids: Vec<u64> = connection
+        .query(format!(
+            "SELECT id FROM information_schema.processlist WHERE db = '{name}'"
+        ))
+        .await?;
+    for id in ids {
+        connection.query_drop(format!("KILL {id}")).await?;
+    }
+
+    let finished = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .context("tapas hung after the source closed its connection")??;
+    let message = render(&finished.expect_err("the source went away"));
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (mysql://127.0.0.1:3399/{name}) while \
+             reading users\n"
+        )),
+        "{message}"
+    );
+    assert!(
+        !message.contains("root:tapas@"),
+        "no user or password: {message}"
     );
 
     connection

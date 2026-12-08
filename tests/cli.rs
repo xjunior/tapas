@@ -515,3 +515,32 @@ fn a_refused_connection_is_reported_once() {
     );
     assert!(!stderr.contains("s3ntinel"), "{stderr}");
 }
+
+#[test]
+fn a_refused_source_is_named_with_its_side_endpoint_and_step() {
+    for (url, shown) in [
+        (
+            "mysql://u:s3ntinel@127.0.0.1:1/shop",
+            "mysql://127.0.0.1:1/shop",
+        ),
+        (
+            "postgres://u:s3ntinel@127.0.0.1:1/shop",
+            "postgres://127.0.0.1:1/shop",
+        ),
+    ] {
+        let output = tapas(&["init", "--source", url]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with(&format!(
+                "Error: connecting to the source ({shown}) to read its tables\n"
+            )),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Connection refused"), "{stderr}");
+        assert!(
+            !stderr.contains("s3ntinel") && !stderr.contains("u:"),
+            "{stderr}"
+        );
+    }
+}

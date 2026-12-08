@@ -744,11 +744,12 @@ A sanitize rule names a column the table lacks. Fix the name. A run checks this 
 ### Table doesn't exist
 
 ```text
-Error: tapas.yml sampler #1 (userz)
+Error: reading userz from the source (mysql://host:3306/shop)
 
 Caused by:
-    0: running SELECT * FROM `userz`
-    1: ERROR 1146 (42S02): Table 'shop.userz' doesn't exist
+    0: tapas.yml sampler #1 (userz)
+    1: running SELECT * FROM `userz`
+    2: ERROR 1146 (42S02): Table 'shop.userz' doesn't exist
 ```
 
 A sampler names a table the source lacks. `tapas validate` doesn't catch it. Fix the name.
@@ -802,12 +803,13 @@ for all with [`--batch-rows`](cli.md#--batch-rows). Or raise `max_allowed_packet
 ### operator does not exist: boolean = integer
 
 ```text
-Error: cycle addresses, users
+Error: reading users from the source (postgres://host:5432/shop)
 
 Caused by:
-    0: tapas.yml sampler #6 (users)
-    1: running SELECT * FROM "users" WHERE (admin = 1)
-    2: ERROR: operator does not exist: boolean = integer
+    0: cycle addresses, users
+    1: tapas.yml sampler #6 (users)
+    2: running SELECT * FROM "users" WHERE (admin = 1)
+    3: ERROR: operator does not exist: boolean = integer
        HINT: No operator matches the given name and argument types. You might need to add explicit type casts.
 ```
 

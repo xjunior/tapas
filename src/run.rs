@@ -788,6 +788,7 @@ mod tests {
 
     use super::*;
     use crate::output::Transaction;
+    use crate::report::render;
 
     #[test]
     fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {
@@ -945,16 +946,29 @@ mod tests {
         );
 
         // With a seed, or with rules that don't use one, the run goes on to connect.
+        // Sanitize rules read the source's columns first; without any, the target opens first.
         let seed: Seed = "pepper".parse().map_err(anyhow::Error::msg)?;
-        for (why, plan, seed) in [
-            ("a seed", plan(fakes)?, Some(seed)),
-            ("no fakes", plan(others)?, None),
-            ("no rules", plan("")?, None),
+        for (why, plan, seed, reached) in [
+            (
+                "a seed",
+                plan(fakes)?,
+                Some(seed),
+                "connecting to the source (mysql://127.0.0.1:1/shop)",
+            ),
+            (
+                "no fakes",
+                plan(others)?,
+                None,
+                "connecting to the source (mysql://127.0.0.1:1/shop)",
+            ),
+            ("no rules", plan("")?, None, ""),
         ] {
             let error = run(plan, seed).await.expect_err("nothing listens");
+            let shown = render(&error);
+            assert!(!shown.contains("--sanitize-seed"), "{why}: {shown}");
             assert!(
-                !error.to_string().contains("--sanitize-seed"),
-                "{why}: {error}"
+                shown.starts_with(&format!("Error: {reached}")),
+                "{why}: {shown}"
             );
         }
         Ok(())
@@ -977,9 +991,14 @@ mod tests {
         )
         .await
         .expect_err("nothing listens");
+        let shown = render(&error);
         assert!(
-            !error.to_string().contains("--sanitize-seed"),
-            "a file has no re-run, so no seed is needed: {error}"
+            !shown.contains("--sanitize-seed"),
+            "a file has no re-run, so no seed is needed: {shown}"
+        );
+        assert!(
+            shown.starts_with("Error: connecting to the source (mysql://127.0.0.1:1/shop)"),
+            "{shown}"
         );
         Ok(())
     }

@@ -336,12 +336,13 @@ Without it, tapas keeps the sample's values out of its errors, so they're safe i
 - When the target refuses a statement, the error shows only its table and columns.
 
 ```text
-Error: cycle addresses, users
+Error: reading addresses from the source (mysql://host:3306/shop)
 
 Caused by:
-    0: bad-where.yml sampler #2 (addresses)
-    1: running SELECT * FROM `addresses` WHERE (no_such_column = 1) AND `user_id` IN (<users.id>)
-    2: ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause'
+    0: cycle addresses, users
+    1: bad-where.yml sampler #2 (addresses)
+    2: running SELECT * FROM `addresses` WHERE (no_such_column = 1) AND `user_id` IN (<users.id>)
+    3: ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause'
 ```
 
 With `--debug`, a failed query shows its values. When the target refuses a statement, tapas runs its rows again one at

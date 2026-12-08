@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -62,9 +62,7 @@ impl Pool {
         let idle = lock(&self.inner.idle).pop();
         let client = match idle {
             Some(client) if !client.is_closed() => client,
-            Some(_) | None => connect(&self.inner.config)
-                .await
-                .context("connecting to the source")?,
+            Some(_) | None => connect(&self.inner.config).await?,
         };
         Ok(Connection {
             pool: self,
