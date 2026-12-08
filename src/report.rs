@@ -1207,7 +1207,7 @@ fn mysql_cause(code: u16) -> Option<Cause> {
     match code {
         // Server shutdown in progress; connection was killed.
         1053 | 1927 => Some(Cause::ConnectionLost),
-        1040 | 1203 => Some(Cause::TooManyConnections),
+        1040 | 1203 | 1226 => Some(Cause::TooManyConnections),
         1044 => Some(Cause::NoAccess),
         1045 => Some(Cause::WrongPassword),
         1049 => Some(Cause::UnknownDatabase),
@@ -1547,6 +1547,8 @@ mod tests {
             (1153, Cause::PacketTooLarge),
             (1205, Cause::LockWait),
             (1213, Cause::Deadlock),
+            // A user's own MAX_USER_CONNECTIONS; 1203 is the server-wide max_user_connections.
+            (1226, Cause::TooManyConnections),
             (1290, Cause::ReadOnly),
             (3024, Cause::StatementTimeout),
             (4031, Cause::IdleTimeout),
