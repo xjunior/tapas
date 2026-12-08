@@ -5,20 +5,33 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The tapas binary. nextest sets `CARGO_BIN_EXE_tapas` at run time, remapped to where an unpacked
-/// archive put it; `env!` is fixed at build time and points at the machine that built the archive.
-fn tapas_bin() -> PathBuf {
-    match env::var_os("CARGO_BIN_EXE_tapas") {
+/// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
+/// so a developer's shell can't change what a test sees. A test that needs one sets it.
+///
+/// nextest sets `CARGO_BIN_EXE_tapas` at run time, remapped to where an unpacked archive put the
+/// binary; `env!` is fixed at build time and points at the machine that built the archive.
+fn tapas_command() -> Command {
+    let binary = match env::var_os("CARGO_BIN_EXE_tapas") {
         Some(path) => PathBuf::from(path),
         None => PathBuf::from(env!("CARGO_BIN_EXE_tapas")),
+    };
+    let mut command = Command::new(binary);
+    for name in [
+        "TAPAS_SOURCE_URL",
+        "TAPAS_TARGET_URL",
+        "TAPAS_SANITIZE_SECRET",
+        "TAPAS_SANITIZE_SEED",
+    ] {
+        command.env_remove(name);
     }
+    command
 }
 
 #[test]
 fn tui_is_refused_without_a_terminal_before_anything_else_happens() {
     // The config doesn't exist and nothing listens on the source, so any other error would mean
     // tapas got past the terminal check.
-    let output = Command::new(tapas_bin())
+    let output = tapas_command()
         .args([
             "no-such-config.yml",
             "--source",
@@ -51,7 +64,7 @@ fn validate_with(name: &str, yaml: &str, extra: &[&str]) -> std::process::Output
     fs::create_dir_all(&dir).expect("the scratch directory is made");
     let path = dir.join(name);
     fs::write(&path, yaml).expect("the scratch config is written");
-    Command::new(tapas_bin())
+    tapas_command()
         .arg("validate")
         .arg(&path)
         .args(extra)
@@ -147,12 +160,10 @@ fn strict_accepts_a_config_without_tips() {
     );
 }
 
-/// Runs `tapas` with `args`, with no source URL in the environment, and returns what it printed to
-/// stderr and whether it succeeded.
+/// Runs `tapas` with `args` and returns what it printed to stderr and whether it succeeded.
 fn refused(args: &[&str]) -> (bool, String) {
-    let output = Command::new(tapas_bin())
+    let output = tapas_command()
         .args(args)
-        .env_remove("TAPAS_SOURCE_URL")
         .output()
         .expect("the tapas binary runs");
     (
@@ -189,24 +200,41 @@ fn explain_is_refused_before_anything_is_read_without_a_source_or_mysql() {
 }
 
 #[test]
-fn plan_without_a_source_prints_no_forecast() {
-    let config = env::temp_dir().join(format!("tapas-cli-forecast-{}.yml", std::process::id()));
-    fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
+fn plan_without_a_source_prints_no_forecast_and_says_it_read_no_foreign_keys() {
+    const USERS: &str = "samplers:\n  - table: users\n    limit: 10\n";
+    let note = "foreign keys: not read, since --source wasn't given";
+    let plan = |name: &str, yaml: &str, args: &[&str]| {
+        let config = env::temp_dir().join(format!("tapas-cli-{name}-{}.yml", std::process::id()));
+        fs::write(&config, yaml).expect("writes a config");
+        let output = tapas_command()
+            .arg("plan")
+            .arg(&config)
+            .args(args)
+            .output()
+            .expect("the tapas binary runs");
+        fs::remove_file(&config).expect("removes the config");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
 
-    let output = Command::new(tapas_bin())
-        .arg("plan")
-        .arg(&config)
-        .env_remove("TAPAS_SOURCE_URL")
-        .output()
-        .expect("the tapas binary runs");
-    fs::remove_file(&config).expect("removes the config");
-
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = plan("forecast", USERS, &[]);
     assert!(stdout.contains("users"), "the plan is printed: {stdout}");
     assert!(
         !stdout.contains("forecast:"),
         "nothing to estimate from: {stdout}"
+    );
+    assert!(
+        stdout.starts_with(note),
+        "following is the default: {stdout}"
+    );
+
+    let stdout = plan("fk-flag", USERS, &["--disable-foreign-keys"]);
+    assert!(!stdout.contains(note), "nothing to read: {stdout}");
+
+    let stdout = plan("fk-yaml", &format!("foreign_keys: false\n{USERS}"), &[]);
+    assert!(
+        !stdout.contains(note),
+        "the config turns it off too: {stdout}"
     );
 }
 
@@ -280,13 +308,10 @@ fn init_refuses_a_source_that_is_neither_mysql_nor_postgres() {
     );
 }
 
-/// Runs `tapas` with `args` and returns the finished process, with no source URL in the
-/// environment.
+/// Runs `tapas` with `args` and returns the finished process.
 fn tapas(args: &[&str]) -> std::process::Output {
-    Command::new(tapas_bin())
+    tapas_command()
         .args(args)
-        .env_remove("TAPAS_SOURCE_URL")
-        .env_remove("TAPAS_TARGET_URL")
         .output()
         .expect("the tapas binary runs")
 }
@@ -475,17 +500,126 @@ fn force_create_still_refuses_create_and_truncate_with_a_sql_file() {
     }
 }
 
+const ENV_TARGET: &str = "mysql://u:s3ntinel@127.0.0.1:1/from_env";
+
+/// Runs `tapas run` on a config of one table named `name`, with no foreign keys to read, from a
+/// source where nothing listens, with `args` after it and `TAPAS_TARGET_URL` set to `env_target`
+/// when given. Returns what it printed to stderr. A target is reached before the source, and an
+/// output file opens before either.
+fn run_with_env_target(name: &str, args: &[&str], env_target: Option<&str>) -> String {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join(name);
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    let mut command = tapas_command();
+    command
+        .arg("run")
+        .arg(&config)
+        .args([
+            "--disable-foreign-keys",
+            "--source",
+            "mysql://127.0.0.1:1/shop",
+        ])
+        .args(args);
+    if let Some(url) = env_target {
+        command.env("TAPAS_TARGET_URL", url);
+    }
+    let output = command.output().expect("the tapas binary runs");
+    assert!(
+        !output.status.success(),
+        "nothing listens, so the run fails"
+    );
+    String::from_utf8_lossy(&output.stderr).trim().to_string()
+}
+
+#[test]
+fn an_explicit_output_wins_over_a_target_from_the_environment() {
+    let missing = env::temp_dir()
+        .join("tapas-cli-tests")
+        .join("no-such-folder")
+        .join("env-target.sql");
+    let missing = missing.to_str().expect("the path is UTF-8");
+
+    let stderr = run_with_env_target("env-target-output.yml", &["-o", missing], Some(ENV_TARGET));
+    assert!(
+        stderr.starts_with(&format!("Error: creating {missing}.partial\n")),
+        "the run writes the file and leaves the target alone: {stderr}"
+    );
+}
+
+#[test]
+fn a_target_from_the_environment_is_used_without_an_output() {
+    let stderr = run_with_env_target("env-target-used.yml", &[], Some(ENV_TARGET));
+    assert!(
+        stderr.starts_with(
+            "Error: connecting to the target (mysql://127.0.0.1:1/from_env) to write the sample\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_run_needs_an_output_or_a_target() {
+    let stderr = run_with_env_target("env-target-none.yml", &[], None);
+    assert!(
+        stderr.starts_with(
+            "error: the following required arguments were not provided:\n  --output <OUTPUT>\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn output_and_target_on_the_command_line_still_refuse_each_other() {
+    let args = ["-o", "x.sql", "--target", "mysql://127.0.0.1:1/copy"];
+    for env_target in [None, Some(ENV_TARGET)] {
+        let stderr = run_with_env_target("env-target-both.yml", &args, env_target);
+        assert!(
+            stderr.starts_with(
+                "error: the argument '--output <OUTPUT>' cannot be used with '--target <TARGET>'\n"
+            ),
+            "TAPAS_TARGET_URL {env_target:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn with_an_output_a_target_from_the_environment_changes_nothing() {
+    let stderr = run_with_env_target(
+        "env-target-same.yml",
+        &["-o", "x.sql", "--transaction=table"],
+        Some(ENV_TARGET),
+    );
+    assert!(
+        stderr.starts_with(
+            "error: the argument '--output <OUTPUT>' cannot be used with '--transaction \
+             <TRANSACTION>'\n"
+        ),
+        "--transaction needs a target, and the one in the environment doesn't count: {stderr}"
+    );
+    for args in [
+        &["-o", "x.sql", "--transaction=run"][..],
+        &["-o", "x.sql", "--force-create", "--create"][..],
+        &["-o", "x.sql", "--on-conflict", "nope"][..],
+    ] {
+        assert_eq!(
+            run_with_env_target("env-target-same.yml", args, Some(ENV_TARGET)),
+            run_with_env_target("env-target-same.yml", args, None),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn sanitize_refuses_to_guess_what_to_do_with_the_sql_before_it_connects() {
     // Nothing listens on the target, so any other error would mean tapas got past the check.
-    let output = Command::new(tapas_bin())
+    let output = tapas_command()
         .args([
             "sanitize",
             "tapas.yml",
             "--target",
             "mysql://127.0.0.1:1/shop",
         ])
-        .env_remove("TAPAS_SANITIZE_SECRET")
         .output()
         .expect("the tapas binary runs");
 
@@ -500,7 +634,7 @@ fn sanitize_refuses_to_guess_what_to_do_with_the_sql_before_it_connects() {
 
 #[test]
 fn sanitize_yes_refuses_to_run_without_a_secret() {
-    let output = Command::new(tapas_bin())
+    let output = tapas_command()
         .args([
             "sanitize",
             "tapas.yml",
@@ -508,7 +642,6 @@ fn sanitize_yes_refuses_to_run_without_a_secret() {
             "mysql://127.0.0.1:1/shop",
             "--yes",
         ])
-        .env_remove("TAPAS_SANITIZE_SECRET")
         .output()
         .expect("the tapas binary runs");
 

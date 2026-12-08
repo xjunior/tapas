@@ -1,14 +1,14 @@
 //! The `validate` lint on Postgres: what it reads from the source.
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::{env, fs, process};
 
 use anyhow::Result;
 use tapas::source::Source;
 use tapas::sql::Dialect;
 
-use super::{connect, url};
+use super::{connect, tapas_command, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id bigint PRIMARY KEY, email text, \"displayName\" text);
@@ -164,14 +164,10 @@ fn large_copy() -> String {
 fn tapas(config: &str, args: &[&str]) -> Result<Output> {
     let path = config_path();
     fs::write(&path, config)?;
-    // nextest sets the variable to wherever it unpacked the binary.
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
-    let output = Command::new(binary)
+    let output = tapas_command()
         .arg(args[0])
         .arg(&path)
         .args(&args[1..])
-        .env_remove("TAPAS_SOURCE_URL")
         .output();
     fs::remove_file(&path)?;
     Ok(output?)

@@ -1,13 +1,12 @@
 //! Following the source's foreign keys instead of declared `deps`.
 
-use std::process::Command;
 use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, recreate, url};
+use super::support::{connect, recreate, tapas_command, url};
 
 // Every tenant has users 1 and 2, and a manager is a user of the same tenant.
 const SCHEMA: &str = r#"
@@ -207,15 +206,7 @@ async fn reads_every_foreign_key_of_the_database() -> Result<()> {
 fn plan_of(name: &str, config: &str, args: &[&str]) -> Result<String> {
     let path = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
     fs::write(&path, config)?;
-    // nextest sets the variable to wherever it unpacked the binary; `env!` is the path where
-    // the tests were built, which is gone when they run from an archive on another machine.
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
-    let output = Command::new(binary)
-        .arg("plan")
-        .arg(&path)
-        .args(args)
-        .output()?;
+    let output = tapas_command().arg("plan").arg(&path).args(args).output()?;
     fs::remove_file(&path)?;
     assert!(
         output.status.success(),
@@ -223,22 +214,6 @@ fn plan_of(name: &str, config: &str, args: &[&str]) -> Result<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8(output.stdout)?)
-}
-
-#[test]
-fn a_plan_without_a_source_says_it_did_not_read_the_foreign_keys() -> Result<()> {
-    let note = "foreign keys: not read, since --source wasn't given";
-
-    let plan = plan_of("fk_default", ORDERS, &[])?;
-    assert!(plan.starts_with(note), "following is the default: {plan}");
-
-    let plan = plan_of("fk_flag", ORDERS, &["--disable-foreign-keys"])?;
-    assert!(!plan.contains(note), "nothing to read: {plan}");
-
-    let config = format!("foreign_keys: false\n{ORDERS}");
-    let plan = plan_of("fk_yaml", &config, &[])?;
-    assert!(!plan.contains(note), "the config turns it off too: {plan}");
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

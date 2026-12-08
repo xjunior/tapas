@@ -48,9 +48,10 @@ Extracts the sample into a SQL file or another database.
 | `--debug[=<LEVEL>]` | | Show the values in errors. `--debug=full` also logs every query. See [`--debug`](#--debug). |
 | `--tui` | | Show a live progress screen. See [`--tui`](#--tui). |
 
-Giving both `--output` and `--target` is an error, and so is `--transaction` with `--output`.
-Giving neither stops tapas with `the following required arguments were not provided: --output <OUTPUT>`, though
-`--target` works as well.
+Giving both `--output` and `--target` is an error, and so is `--transaction` with `--output`. A `TAPAS_TARGET_URL` in
+the environment doesn't count against `--output`: with `-o`, a run writes the file and ignores the variable, so
+`--transaction` is still refused. Giving neither stops tapas with
+`the following required arguments were not provided: --output <OUTPUT>`, though `--target` works as well.
 
 ### `--source`
 
@@ -802,6 +803,12 @@ tapas tapas.yml --since '2 weeks' -o sample.sql
 ```
 
 The flag wins when you set both. A set `TAPAS_SOURCE_URL` makes `plan` and `validate` connect, as `--source` would.
+A run with `-o` ignores `TAPAS_TARGET_URL`, so you can keep it exported and still write a file:
+
+```sh
+export TAPAS_TARGET_URL='mysql://user:password@qa-db:3306/shop'
+tapas tapas.yml --since '2 weeks' -o sample.sql   # writes sample.sql; the target is left alone
+```
 
 ## Exit status
 

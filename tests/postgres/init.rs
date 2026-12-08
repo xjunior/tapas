@@ -1,12 +1,12 @@
 //! `tapas init` on Postgres: the draft it writes from the catalogs must pass `validate --strict`
 //! and run.
 
-use std::process::{Command, Output};
+use std::process::Output;
 use std::{env, fs, process};
 
 use anyhow::Result;
 
-use super::{connect, url};
+use super::{connect, tapas_command, url};
 
 const SCHEMA: &str = "
 CREATE TABLE countries (id integer PRIMARY KEY, code char(2) NOT NULL);
@@ -51,13 +51,7 @@ ANALYZE;
 
 /// Runs the tapas binary with `args` and no source URL but the ones in `args`.
 fn tapas(args: &[&str]) -> Result<Output> {
-    // nextest sets the variable to wherever it unpacked the binary.
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
-    Ok(Command::new(binary)
-        .args(args)
-        .env_remove("TAPAS_SOURCE_URL")
-        .output()?)
+    Ok(tapas_command().args(args).output()?)
 }
 
 fn text(bytes: &[u8]) -> String {

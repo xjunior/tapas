@@ -1695,19 +1695,12 @@ sanitize:
         Ok(())
     }
 
-    fn write_config(name: &str, yaml: &str) -> Result<String> {
-        let dir = std::env::temp_dir().join(format!("tapas-config-{}-{name}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("tapas.yml");
-        fs::write(&path, yaml)?;
-        Ok(path.display().to_string())
-    }
-
     const RULES_ONLY: &str = "sanitize:\n  columns:\n    \"*email*\": { fake: email }\n";
 
     #[test]
     fn loads_rules_without_samplers() -> Result<()> {
-        let path = write_config("rules", RULES_ONLY)?;
+        let dir = TempDir::new("config-rules")?;
+        let path = dir.write("tapas.yml", RULES_ONLY)?;
         let config = Config::load_rules(&[path])?;
         assert!(config.samplers.is_empty());
         assert!(!config.sanitize.is_empty());
@@ -1716,7 +1709,8 @@ sanitize:
 
     #[test]
     fn a_run_still_needs_samplers() -> Result<()> {
-        let path = write_config("samplers", RULES_ONLY)?;
+        let dir = TempDir::new("config-samplers")?;
+        let path = dir.write("tapas.yml", RULES_ONLY)?;
         let error = Config::load(slice::from_ref(&path)).expect_err("no samplers");
         assert_eq!(
             error.to_string(),
@@ -1730,7 +1724,8 @@ sanitize:
 
     #[test]
     fn sanitizing_needs_rules() -> Result<()> {
-        let path = write_config("no-rules", "samplers:\n  - table: users\n    limit: all\n")?;
+        let dir = TempDir::new("config-no-rules")?;
+        let path = dir.write("tapas.yml", "samplers:\n  - table: users\n    limit: all\n")?;
         let error = Config::load_rules(slice::from_ref(&path)).expect_err("no rules");
         assert_eq!(
             error.to_string(),

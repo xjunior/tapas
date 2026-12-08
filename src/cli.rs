@@ -5,7 +5,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{ArgGroup, Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{
+    ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
+};
 use tapas::Since;
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
@@ -328,8 +331,31 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<OsString>,
     {
+        Self::try_from_args_with(Self::command(), args)
+    }
+
+    /// Like [`Cli::try_from_args`], with `command` describing the arguments.
+    ///
+    /// An explicit `--output` wins over a `TAPAS_TARGET_URL` from the environment. clap counts an
+    /// environment value as given, so `run`'s `--output` conflicts with it; on a conflict the
+    /// arguments are parsed again with the variable ignored. A `--target` on the command line
+    /// still conflicts, and any other conflict is reported as if the variable weren't set.
+    fn try_from_args_with<I, T>(command: clap::Command, args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString>,
+    {
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        Self::try_parse_from(with_default_subcommand(args))
+        let args = with_default_subcommand(args);
+        let matches = match command.clone().try_get_matches_from(&args) {
+            Err(error) if error.kind() == ErrorKind::ArgumentConflict => command
+                .mut_subcommand("run", |run| {
+                    run.mut_arg("target", |target| target.env(None))
+                })
+                .try_get_matches_from(&args)?,
+            matches => matches?,
+        };
+        Self::from_arg_matches(&matches).map_err(|error| error.format(&mut Self::command()))
     }
 }
 
@@ -384,8 +410,42 @@ pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Parses `args` after the program name, with no option read from the environment: the tests
+    /// mustn't depend on the shell that runs them. tests/cli.rs covers the environment.
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_from_args(["tapas"].into_iter().chain(args.iter().copied()))
+        let args = ["tapas"].into_iter().chain(args.iter().copied());
+        Cli::try_from_args_with(without_env(Cli::command()), args)
+    }
+
+    /// `command` with no argument read from the environment, in it or any subcommand.
+    fn without_env(command: clap::Command) -> clap::Command {
+        command
+            .mut_args(|arg| arg.env(None))
+            .mut_subcommands(without_env)
+    }
+
+    #[test]
+    fn the_unit_tests_read_nothing_from_the_environment() {
+        let refused = |args: &[&str]| {
+            let error = parse(args).expect_err("nothing in the environment fills the gap");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        };
+        refused(&["run", "t.yml", "-o", "x.sql"]);
+        refused(&["run", "t.yml", "--source", "x"]);
+        refused(&["init"]);
+        refused(&["sanitize", "t.yml", "--dry-run"]);
+        refused(&["sanitize", "t.yml", "--yes", "--target", "y"]);
+        let Command::Run(run) = parse(&["run", "t.yml", "--source", "x", "-o", "x.sql"])
+            .expect("a run")
+            .command
+        else {
+            panic!("run");
+        };
+        assert_eq!(run.sanitize_seed, None);
     }
 
     #[test]
@@ -560,10 +620,6 @@ mod tests {
 
     #[test]
     fn a_run_needs_a_source_and_an_output_or_a_target() {
-        // The environment may hold TAPAS_SOURCE_URL or TAPAS_TARGET_URL, which satisfy these.
-        if env::var_os("TAPAS_SOURCE_URL").is_some() || env::var_os("TAPAS_TARGET_URL").is_some() {
-            return;
-        }
         assert!(
             parse(&["run", "t.yml", "-o", "x.sql"]).is_err(),
             "no source"

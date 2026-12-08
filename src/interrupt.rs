@@ -7,7 +7,8 @@ use tokio::signal;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-/// Listens for Ctrl+C while it lives. Once it's dropped, Ctrl+C stops the process again.
+/// Listens for Ctrl+C while it lives. Once it's dropped, Ctrl+C does nothing: tokio keeps its
+/// signal handler for the life of the process, so the signal no longer stops it.
 #[must_use = "Ctrl+C is only caught while this is alive"]
 pub struct CtrlC {
     interrupt: Interrupt,
@@ -119,7 +120,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pressing_ctrl_c_by_hand_counts_like_the_signal() {
         let ctrl_c = CtrlC::listen();
         let mut interrupt = ctrl_c.interrupt();
