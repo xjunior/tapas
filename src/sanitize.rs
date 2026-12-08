@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
-use crate::config::{Replacement, Rule, TemplatePart};
+use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
 use crate::fake::Fake;
 use crate::plan::Plan;
 use crate::sql::{self, Dialect, Kind};
@@ -140,10 +140,31 @@ impl Sanitizer {
         dialect: Dialect,
         seed: Seed,
     ) -> Result<Self> {
-        let mut tables = BTreeMap::new();
-        for table in plan.tables.keys() {
-            let own: &[Rule] = plan.sanitize.tables.get(table).map_or(&[], Vec::as_slice);
-            if own.is_empty() && plan.sanitize.columns.is_empty() {
+        let tables = plan.tables.keys().map(String::as_str);
+        Self::try_new_for(
+            &plan.sanitize,
+            tables,
+            |table| plan.references(table),
+            columns,
+            dialect,
+            seed,
+        )
+    }
+
+    /// Like [`Sanitizer::try_new`], for any `tables`, with `references` saying which columns of
+    /// a table a reference follows.
+    pub fn try_new_for<'tables, 'refs>(
+        rules: &Sanitize,
+        tables: impl IntoIterator<Item = &'tables str>,
+        references: impl Fn(&str) -> BTreeSet<&'refs str>,
+        columns: &BTreeMap<String, Vec<ColumnInfo>>,
+        dialect: Dialect,
+        seed: Seed,
+    ) -> Result<Self> {
+        let mut sanitized_tables = BTreeMap::new();
+        for table in tables {
+            let own: &[Rule] = rules.tables.get(table).map_or(&[], Vec::as_slice);
+            if own.is_empty() && rules.columns.is_empty() {
                 continue;
             }
             let Some(table_columns) = columns.get(table) else {
@@ -159,18 +180,18 @@ impl Sanitizer {
                 dialect,
                 table,
                 own,
-                &plan.sanitize.columns,
-                &plan.references(table),
+                &rules.columns,
+                &references(table),
                 table_columns,
             )?;
             if !sanitized.is_empty() {
-                tables.insert(table.clone(), sanitized);
+                sanitized_tables.insert(table.to_string(), sanitized);
             }
         }
         Ok(Self {
             seed,
             dialect,
-            tables,
+            tables: sanitized_tables,
         })
     }
 
