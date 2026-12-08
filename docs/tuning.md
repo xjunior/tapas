@@ -677,7 +677,117 @@ The loop is the same. What differs:
 
 ## Troubleshooting
 
-The errors you're most likely to meet, as tapas prints them, and the fix.
+The errors you're most likely to meet, as tapas prints them, and the fix. Each error starts with where it happened:
+the source or the target, its host, port and database (never the user or password), and what tapas was doing. When
+tapas recognises the cause, a `hint:` line says what to do.
+
+### Connecting to the source or the target
+
+```text
+Error: connecting to the source (mysql://db.internal:3306/shop) to read its tables
+
+Caused by:
+    Connection refused (os error 61)
+
+hint: nothing accepted the connection at db.internal:3306. Check the host and port in --source (or TAPAS_SOURCE_URL), and that the server is up and reachable from here
+```
+
+The hint depends on the cause:
+
+- Nothing listens at the host and port: check them, and that the server is up.
+- The connection timed out: a firewall, security group or VPN that isn't up. tapas has no connect timeout of its own,
+  so this takes as long as the system waits.
+- The host didn't resolve: check its spelling, and your VPN or DNS.
+- `Access denied` (MySQL 1045) or `password authentication failed` (Postgres): check the user and password, and
+  percent-encode special characters in the password: `@` as `%40`, `/` as `%2F`, `#` as `%23`. An unencoded `/` or `@`
+  makes part of the password read as the host or the database, so tapas shows no location at all and says so.
+- An unknown database: check the name at the end of the URL.
+- A certificate that isn't from a public authority, such as Amazon RDS's: tapas trusts only public ones. On Postgres,
+  `?sslmode=disable` connects without TLS, if your network allows it.
+
+### Too many connections
+
+```text
+Error: connecting to the source (mysql://db.internal:3306/shop) to read users
+
+Caused by:
+    0: tapas.yml sampler #2 (users)
+    1: running SELECT * FROM `users` WHERE (id % 3 = 0)
+    2: ERROR 1226 (42000): User 'tapas' has exceeded the 'max_user_connections' resource (current value: 2)
+
+hint: the source refused another connection; lower --connections, or raise max_connections or max_user_connections on it
+```
+
+tapas opens up to [`--connections`](cli.md#--connections) connections to the source, and one to the target. Lower
+`--connections`, or ask the DBA for more.
+
+### Lost the connection to the source
+
+```text
+Error: lost the connection to the source (mysql://db.internal:3306/shop) while reading orders
+
+Caused by:
+    0: tapas.yml sampler #3 (orders)
+    1: running SELECT * FROM `orders` WHERE `user_id` IN (<users.id>)
+    2: bytes remaining on stream
+
+hint: the source server, or something between, closed the connection: a KILL, a restart, a failover, or a network or proxy timeout. Check the source's error log, then run again
+```
+
+The source closed a query's connection. Check its error log, then run again.
+
+A slow target can cause it. A source query streams its rows to tapas, and while the target is slow to take them, tapas
+stops reading. MySQL closes a connection that isn't read for longer than `net_write_timeout` (60s by default), and a
+Postgres `statement_timeout` cancels a query that runs too long either way. When the query had waited 10s or more for
+the target, the hint says how long:
+
+```text
+hint: before this, the query waited 1m12s at once for the target to take its rows. MySQL closes a connection whose client doesn't read for longer than net_write_timeout (60s by default), so the slow side is likely the target. Ask the source's DBA to raise the global net_write_timeout, or lower --connections so the target keeps up
+```
+
+Find out why the target is slow (a lock, a busy server), lower `--connections`, or have the timeout raised.
+
+### Lost the connection to the target
+
+```text
+Error: lost the connection to the target (mysql://localhost:3306/shop_dev) while writing orders
+
+Caused by:
+    0: running INSERT INTO `orders` (`id`, `user_id`, `total`) VALUES …
+    1: connection closed
+
+hint: the target server, or something between, closed the connection: a KILL, a restart or a network drop. Check the target's error log
+hint: the target rolled back what it hadn't committed, and the tables committed before stay
+```
+
+The second hint says what the target kept. With the default `--transaction table`, the tables committed before
+stay, and running again completes the sample.
+
+A target can also close a connection that waited too long for the source's rows. On Postgres the reason shows:
+
+```text
+Error: lost the connection to the target (postgres://localhost:5432/shop_dev) while writing users
+
+Caused by:
+    0: running INSERT INTO "users" ("id", "email", "admin") OVERRIDING SYSTEM VALUE VALUES …
+    1: FATAL: terminating connection due to idle-in-transaction timeout
+
+hint: tapas keeps a transaction open on the target while it waits for the other side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0
+hint: the target rolled back what it hadn't committed, and the tables committed before stay
+```
+
+On MySQL the server's `wait_timeout`, or a proxy's idle timeout, does the same. When the connection had sat idle for
+10s or more, the hint says how long.
+
+### Can't tell whether this commit landed
+
+```text
+hint: tapas can't tell whether this commit landed; check those tables on the target before you run again
+```
+
+The connection was lost while the target committed, so the tables named in the error may or may not hold their rows.
+Look at them before you run again. A re-run skips or overwrites rows that clash on a key, as
+[`--on-conflict`](cli.md#--on-conflict) says, but a table without a unique key gets its rows twice.
 
 ### Have a limit with since
 
@@ -771,6 +881,8 @@ Error: writing users to the target (mysql://localhost:3306/shop_dev)
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES …
     1: ERROR 1048 (23000): Column 'password_digest' cannot be null
+
+hint: the target rolled back what it hadn't committed, and the tables committed before stay
 ```
 
 A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`.
@@ -783,6 +895,8 @@ Error: writing users to the target (mysql://localhost:3306/shop_dev)
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`, `recovery_email`) VALUES …
     1: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
+
+hint: the target rolled back what it hadn't committed, and the tables committed before stay
 ```
 
 The target's schema is behind the source's. Run the migrations on the target, then run tapas again.
@@ -795,6 +909,9 @@ Error: writing events to the target (mysql://localhost:3306/shop_dev)
 Caused by:
     0: running INSERT INTO `events` (`id`, `user_id`, `name`, `payload`, `created_at`) VALUES …
     1: Packet is larger than max_allowed_packet
+
+hint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or --batch-rows, or raise max_allowed_packet on the target
+hint: the target rolled back what it hadn't committed, and the tables committed before stay
 ```
 
 An `INSERT` is bigger than the MySQL target accepts. Put fewer rows in each, for that table with `batch_rows: 50`, or

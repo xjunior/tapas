@@ -136,6 +136,7 @@ There's a config with every option in [tapas.example.yml](tapas.example.yml).
 | [Command line](docs/cli.md) | You need a subcommand or a flag: every option, the output and the exit status. |
 | [How it works](docs/how-it-works.md) | You want to know how a sample stays consistent, and what to expect of a run. |
 | [Limitations](docs/limitations.md) | Before you rely on it: what tapas doesn't do. |
+| [Troubleshooting](docs/tuning.md#troubleshooting) | An error you don't understand. |
 | [Development](docs/development.md) | You're changing tapas: building, testing, releasing, and how the code fits together. |
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
