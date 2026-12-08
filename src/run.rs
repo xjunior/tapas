@@ -713,9 +713,6 @@ pub async fn sanitize_command(
     slice_rows: u64,
 ) -> Result<Sanitized> {
     let config = Config::load_rules(configs)?;
-    if config.sanitize.is_empty() {
-        bail!("no sanitize rules: add a `sanitize:` section to a config file");
-    }
     let dialect = dialect_of(target, "--target")?;
     // Read like a source, but it is the target: its errors say so.
     let source = Source::try_new_with_side(Side::Target, dialect, target, 1)?;
