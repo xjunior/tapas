@@ -180,29 +180,30 @@ that is too long or a `NOT NULL` column. `INSERT IGNORE` would, so tapas doesn't
 
 ### Preparing the tables
 
-Three options make the tables ready before the first row, in the `--target` database or in the `--output` file. They touch only the tables the config samples or
-pulls in, in this order: drop, create, truncate.
+Three options make the tables ready before the first row. They work with `--target` and with `--output`, and touch
+only the tables the config samples or pulls in, in this order: drop, create, truncate.
 
 | Option | What it does |
 | --- | --- |
-| `--truncate` | Empties each table, so the target ends up with only the sample. |
+| `--truncate` | Empties each table, so the database ends up with only the sample. |
 | `--create` | Creates each table that doesn't exist, as the source has it, and keeps the ones that do. With `--truncate`, it then empties all of them. |
 | `--force-create` | Drops each table if it exists, then creates it again. Everything in it is lost. It refuses `--create` and `--truncate`. |
 
 ```sh
 tapas tapas.yml --source mysql://user:password@host:3306/shop \
   --target mysql://root@localhost:3306/shop_dev --force-create
+tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --force-create
 ```
 
 - MySQL tables come from `SHOW CREATE TABLE`, so they have every index and foreign key.
 - Postgres tables are built from the catalogs and have the columns, their types, defaults and `NOT NULL`, identity
   columns (a `serial` becomes one) and the primary key. They don't have other indexes, foreign keys, unique or check
   constraints, or triggers. See [Limitations](limitations.md#output).
-- Postgres refuses to drop or truncate a table that a table outside the plan references. Add that table to the plan, or
-  drop its foreign key first.
-- MySQL commits `CREATE`, `DROP` and `TRUNCATE` as they run. With [`--transaction run`](#--transaction), a failed run
+- Postgres refuses to drop or truncate a table that a table outside the plan references, whether tapas runs the
+  statement or you load the file. Add that table to the plan, or drop its foreign key first.
+- With `--target`, MySQL commits `CREATE`, `DROP` and `TRUNCATE` as they run. With [`--transaction run`](#--transaction), a failed run
   rolls back the rows but not the tables. Postgres rolls back both.
-- With `--transaction table`, the default, the prepared tables are committed before the first row.
+- With `--target` and `--transaction table`, the default, the prepared tables are committed before the first row.
 
 With `--output`, the file gets the same statements between its header and the first `INSERT`, each ended with `;`,
 under a comment that says so:
