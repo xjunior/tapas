@@ -211,6 +211,25 @@ fn plan_without_a_source_prints_no_forecast() {
 }
 
 #[test]
+fn plan_refuses_a_source_of_another_kind_the_same_way_with_foreign_keys_off() {
+    let config = env::temp_dir().join(format!("tapas-cli-scheme-{}.yml", std::process::id()));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
+    let config_arg = config.to_str().expect("the path is UTF-8");
+
+    for extra in [&[][..], &["--disable-foreign-keys"][..]] {
+        let mut args = vec!["plan", config_arg, "--source", "http://127.0.0.1:1/shop"];
+        args.extend_from_slice(extra);
+        let (succeeded, stderr) = refused(&args);
+        assert!(!succeeded, "{args:?} is refused");
+        assert_eq!(
+            stderr, "Error: the source URL must start with mysql:// or postgres://",
+            "{args:?}"
+        );
+    }
+    fs::remove_file(&config).expect("removes the config");
+}
+
+#[test]
 fn init_needs_a_source() {
     let (succeeded, stderr) = refused(&["init"]);
     assert!(!succeeded, "init has nothing to read without a source");

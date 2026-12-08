@@ -17,6 +17,7 @@ use crate::config::{Columns, Sampler};
 use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
 use crate::fake::Fake;
 use crate::plan::{ForeignKey, Plan};
+use crate::schema;
 use crate::sql::{self, Dialect, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
@@ -62,27 +63,9 @@ impl ColumnInfo {
     /// or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
     #[must_use]
     pub fn new(name: String, data_type: &str, max_chars: Option<u64>) -> Self {
-        let numeric = matches!(
-            data_type.to_ascii_lowercase().as_str(),
-            "tinyint"
-                | "smallint"
-                | "mediumint"
-                | "int"
-                | "integer"
-                | "bigint"
-                | "decimal"
-                | "numeric"
-                | "float"
-                | "double"
-                | "year"
-                | "bit"
-                // Postgres's names that MySQL doesn't share.
-                | "real"
-                | "double precision"
-        );
         Self {
             name,
-            numeric,
+            numeric: schema::is_numeric(data_type),
             max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
             data_type: data_type.to_ascii_lowercase(),
         }
