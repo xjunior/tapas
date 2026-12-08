@@ -199,3 +199,34 @@ async fn names_the_source_and_table_when_the_source_drops_the_connection() -> Re
     connection.disconnect().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_hinted_and_never_shown() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let (_, server) = base
+        .rsplit_once('@')
+        .context("the URL names a user and password")?;
+    let source = format!("mysql://root:s3ntinel@{server}/mysql");
+    let error = tapas::init_config(&source, None, false)
+        .await
+        .expect_err("the password is wrong");
+    let message = render(&error);
+    assert!(
+        message.starts_with(&format!(
+            "Error: connecting to the source (mysql://{server}/mysql) to read its tables\n"
+        )),
+        "{message}"
+    );
+    assert!(message.contains("ERROR 1045 (28000)"), "{message}");
+    assert!(
+        message.ends_with(
+            "\n\nhint: check the user and password in --source (or TAPAS_SOURCE_URL); \
+             percent-encode special characters in the password (@ as %40, / as %2F, # as %23)"
+        ),
+        "{message}"
+    );
+    assert!(!message.contains("s3ntinel"), "{message}");
+    Ok(())
+}

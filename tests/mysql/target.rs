@@ -396,6 +396,15 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
         "says the target's connection closed: {message}"
     );
     assert!(!message.contains(&base), "no user or password: {message}");
+    assert!(
+        message.ends_with(
+            "\n\nhint: the target server, or something between, closed the connection: a KILL, a \
+             restart or a network drop. Check the target's error log\n\
+             hint: the target rolled back what it hadn't committed, and the tables committed \
+             before stay"
+        ),
+        "says what to check and what was kept: {message}"
+    );
 
     // The source still sends the rest of the cut-off query, which would hold up the DROP.
     let ids: Vec<u64> = connection
@@ -406,6 +415,71 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
     }
     connection
         .query_drop("DROP DATABASE tapas_dropped_source; DROP DATABASE tapas_dropped_target")
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let mut connection = connect(&base).await?;
+    for database in ["tapas_packet_source", "tapas_packet_target"] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name VARCHAR(255))"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop(
+            "INSERT INTO tapas_packet_source.users VALUES (1, REPEAT('a', 255)), \
+             (2, REPEAT('b', 255)), (3, REPEAT('c', 255)), (4, REPEAT('d', 255)), \
+             (5, REPEAT('e', 255))",
+        )
+        .await?;
+    let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+    // The client refuses a packet over its limit, which the URL sets as low as it goes.
+    let target = Output::Database(format!(
+        "{base}/tapas_packet_target?max_allowed_packet=1024"
+    ));
+    let error = tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/tapas_packet_source"),
+        1,
+        &target,
+        Options::default(),
+    )
+    .await
+    .expect_err("five wide rows don't fit in 1024 bytes");
+    let message = render(&error);
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    assert!(
+        message.starts_with(&format!(
+            "Error: writing users to the target (mysql://{server}/tapas_packet_target)\n"
+        )),
+        "{message}"
+    );
+    assert_eq!(
+        message
+            .matches("Packet is larger than max_allowed_packet")
+            .count(),
+        1,
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "\nhint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or \
+             --batch-rows, or raise max_allowed_packet on the target"
+        ),
+        "{message}"
+    );
+
+    connection
+        .query_drop("DROP DATABASE tapas_packet_source; DROP DATABASE tapas_packet_target")
         .await?;
     connection.disconnect().await?;
     Ok(())

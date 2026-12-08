@@ -365,10 +365,20 @@ async fn says_what_a_target_user_needs_to_skip_foreign_key_checks() -> Result<()
     let error = tapas::run(plan.clone(), &source_url, 2, &target, Options::default())
         .await
         .expect_err("an ordinary user can't skip foreign key checks");
-    assert_eq!(
-        error.to_string(),
-        "setting up the target. Skipping its foreign key checks takes a superuser, or on \
-         Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user"
+    let message = tapas::report::render(&error);
+    assert!(
+        message.starts_with(&format!(
+            "Error: setting up the target (postgres://{server}/{})\n",
+            databases[1]
+        )),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "\nhint: skipping the target's foreign key checks takes a superuser, or on Postgres 15 \
+             and later, GRANT SET ON PARAMETER session_replication_role TO the user"
+        ),
+        "{message}"
     );
 
     admin
@@ -1164,6 +1174,14 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
     assert!(
         message.contains("FATAL: terminating connection due to idle-in-transaction timeout"),
         "gives the server's reason, not just that the connection closed: {message}"
+    );
+    assert!(
+        message.contains(
+            "\nhint: tapas keeps a transaction open on the target while it waits for the other \
+             side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's \
+             user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
+        ),
+        "{message}"
     );
     assert!(
         message.contains(&format!(

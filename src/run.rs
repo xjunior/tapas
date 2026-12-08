@@ -23,6 +23,7 @@ use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
 use crate::output::{Create, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
+use crate::report::{self, Kept, Note};
 use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
@@ -356,31 +357,33 @@ async fn run_on(
     // says why, so it comes first.
     let finished = written.and(extracted);
     // `main` prints the error after `close_display` gave the terminal back.
-    finished.map_err(|error| match error.downcast_ref::<Interrupted>() {
-        Some(Interrupted) => anyhow!(interrupted(output, dialect, &options)),
-        None => error,
+    finished.map_err(|error| {
+        let kept = kept(output, dialect, &options);
+        match (error.downcast_ref::<Interrupted>(), output) {
+            (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
+                anyhow!("interrupted by Ctrl+C; {kept}")
+            }
+            (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
+            (None, Output::File(_)) => error,
+        }
     })
 }
 
-/// What a run that Ctrl+C stopped says, with what it kept of what it wrote to `output`.
+/// What a run that failed kept of what it wrote to `output`.
 #[must_use]
-fn interrupted(output: &Output, dialect: Dialect, options: &Options) -> String {
+fn kept(output: &Output, dialect: Dialect, options: &Options) -> Kept {
     let made_tables = options.create != Create::Never || options.truncate;
-    let kept = match (output, options.transaction, dialect) {
-        (Output::File(path), _, _) => format!("{} wasn't written", path.display()),
-        (Output::Database(_), Transaction::Table, _) => "the target rolled back what it hadn't \
-             committed, and the tables committed before stay"
-            .to_string(),
+    match (output, options.transaction, dialect) {
+        (Output::File(path), _, _) => Kept::File(path.display().to_string()),
+        (Output::Database(_), Transaction::Table, _) => Kept::CommittedTables,
         // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
-        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => "the target \
-             rolled back the rows, but MySQL had already committed the tables that --create, \
-             --force-create or --truncate changed"
-            .to_string(),
-        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
-            "the target rolled back the whole run".to_string()
+        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => {
+            Kept::PreparedTables
         }
-    };
-    format!("interrupted by Ctrl+C; {kept}")
+        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
+            Kept::Nothing
+        }
+    }
 }
 
 /// Gives the terminal back, if a display took it, and prints the log lines kept while it had
@@ -848,7 +851,7 @@ mod tests {
                 truncate,
                 ..Options::default()
             };
-            interrupted(output, dialect, &options)
+            format!("interrupted by Ctrl+C; {}", kept(output, dialect, &options))
         };
         let file = Output::File(PathBuf::from("sample.sql"));
         let target = Output::Database("mysql://db/copy".to_string());

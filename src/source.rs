@@ -13,7 +13,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::endpoint::{Endpoint, Side};
 use crate::plan::ForeignKey;
 use crate::postgres;
-use crate::report::{At, AtExt, Catalog, Purpose, Step};
+use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::sanitize::ColumnInfo;
 use crate::schema::{Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, ColumnDefinition, Dialect, Kind};
@@ -72,8 +72,8 @@ impl Source {
         url: &str,
         connections: usize,
     ) -> Result<Self> {
-        let pools = Self::pools(dialect, url, connections)?;
-        let endpoint = Endpoint::parse(url).context("parsing the source URL")?;
+        let pools = Self::pools(dialect, url, connections).context(ParsingUrl(side))?;
+        let endpoint = Endpoint::parse(url).context(ParsingUrl(side))?;
         Ok(Self {
             pools,
             side,
@@ -84,7 +84,7 @@ impl Source {
     fn pools(dialect: Dialect, url: &str, connections: usize) -> Result<Pools> {
         match dialect {
             Dialect::MySql => {
-                let connection_options = Opts::from_url(url).context("parsing the source URL")?;
+                let connection_options = Opts::from_url(url)?;
                 let constraints =
                     PoolConstraints::new(1, connections.max(1)).context("pool size")?;
                 let connection_options = OptsBuilder::from_opts(connection_options)
@@ -94,7 +94,7 @@ impl Source {
                 Ok(Pools::MySql(Pool::new(connection_options)))
             }
             Dialect::Postgres => {
-                let mut config = postgres::config(url).context("parsing the source URL")?;
+                let mut config = postgres::config(url)?;
                 let settings = match config.get_options() {
                     Some(own) => format!("{own} {POSTGRES_SETTINGS}"),
                     None => POSTGRES_SETTINGS.to_string(),

@@ -114,6 +114,19 @@ impl Endpoint {
         })
     }
 
+    /// Returns `host:port`, or nothing when the URL's password needs percent-encoding.
+    #[must_use]
+    pub fn address(&self) -> Option<String> {
+        let address = self.address.as_ref()?;
+        Some(format!("{}:{}", address.host, address.port))
+    }
+
+    /// Returns the SQL the database speaks.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
     /// Returns whether the URL's user or password needs percent-encoding: an unencoded `/` or
     /// `@` in it made part of it read as the host or the database.
     #[must_use]

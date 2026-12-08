@@ -818,10 +818,12 @@ A `where` written for MySQL ran on Postgres. Write it in Postgres's SQL: `where:
 ### permission denied to set parameter "session_replication_role"
 
 ```text
-Error: setting up the target. Skipping its foreign key checks takes a superuser, or on Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user
+Error: setting up the target (postgres://localhost:5432/shop_dev)
 
 Caused by:
     ERROR: permission denied to set parameter "session_replication_role"
+
+hint: skipping the target's foreign key checks takes a superuser, or on Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user
 ```
 
 Run as a superuser, or grant the parameter to the target's user, here `writer`:

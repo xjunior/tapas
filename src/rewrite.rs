@@ -8,7 +8,9 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
 use tokio_postgres::SimpleQueryMessage;
 
+use crate::endpoint::Side;
 use crate::postgres::{self, Connected};
+use crate::report::ParsingUrl;
 use crate::schema::SourceColumn;
 use crate::sql::{self, Dialect, KeyRange};
 
@@ -39,7 +41,7 @@ impl Session {
     pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
         match dialect {
             Dialect::MySql => {
-                let options = Opts::from_url(url).context("parsing the database URL")?;
+                let options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
                 let mut connection = Conn::new(options)
                     .await
                     .context("connecting to the database")?;
@@ -50,7 +52,7 @@ impl Session {
                 Ok(Self::MySql(connection))
             }
             Dialect::Postgres => {
-                let config = postgres::config(url).context("parsing the database URL")?;
+                let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
                 let client = postgres::connect(&config)
                     .await
                     .context("connecting to the database")?;

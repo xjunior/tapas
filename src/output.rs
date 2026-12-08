@@ -23,7 +23,7 @@ use crate::activity::{Activity, Commits};
 use crate::endpoint::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
 use crate::postgres;
-use crate::report::{At, AtExt, Purpose, Step};
+use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
 use crate::sql::{self, Dialect};
 
 /// Where the sample goes.
@@ -139,7 +139,7 @@ impl TargetPlace {
     /// Reads where the target at `url` is, which writes the tables of `sampler_tables`.
     fn try_new(url: &str, sampler_tables: &[&str]) -> Result<Self> {
         Ok(Self {
-            endpoint: Endpoint::parse(url).context("parsing the target URL")?,
+            endpoint: Endpoint::parse(url).context(ParsingUrl(Side::Target))?,
             sampler_tables: sampler_tables.iter().map(ToString::to_string).collect(),
         })
     }
@@ -405,7 +405,7 @@ impl SqlFile {
         } else {
             let _ = fs::remove_file(&self.partial);
         }
-        written.context("writing the SQL file")
+        written.with_context(|| format!("writing {}", self.partial.display()))
     }
 }
 
@@ -475,7 +475,7 @@ impl MySqlTarget {
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let connection_options = Opts::from_url(url).context("parsing the target URL")?;
+        let connection_options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
         let mut connection = Conn::new(connection_options)
             .await
             .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
@@ -601,16 +601,16 @@ impl PostgresTarget {
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let config = postgres::config(url).context("parsing the target URL")?;
+        let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
         let client = postgres::connect(&config)
             .await
             .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
         let header = str::from_utf8(sql::file_header(Dialect::Postgres))
             .expect("the Postgres header is ASCII");
-        client.batch_execute(header).await.context(
-            "setting up the target. Skipping its foreign key checks takes a superuser, or on \
-             Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user",
-        )?;
+        client
+            .batch_execute(header)
+            .await
+            .at(|| place.at(Step::SettingUp))?;
         client
             .batch_execute("BEGIN")
             .await

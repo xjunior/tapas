@@ -9,6 +9,7 @@ use std::fmt::{self, Display, Formatter, Write};
 use std::io;
 
 use crate::endpoint::{Endpoint, Side};
+use crate::sql::Dialect;
 
 /// Where a failure happened: which side of the run, which database, and what tapas was doing.
 #[must_use]
@@ -233,11 +234,450 @@ impl At {
     }
 }
 
+/// What a run kept of what it wrote to its output when it failed or Ctrl+C stopped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    /// A SQL file, at this path, which isn't written unless the whole run works.
+    File(String),
+    /// A target that commits per table: the tables committed before stay.
+    CommittedTables,
+    /// A target in one transaction, which rolled back.
+    Nothing,
+    /// A MySQL target in one transaction, which rolled back the rows but had committed the tables
+    /// `--create`, `--force-create` or `--truncate` changed, since MySQL commits those at once.
+    PreparedTables,
+}
+
+impl Display for Kept {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Kept::File(path) => write!(f, "{path} wasn't written"),
+            Kept::CommittedTables => f.write_str(
+                "the target rolled back what it hadn't committed, and the tables committed before \
+                 stay",
+            ),
+            Kept::Nothing => f.write_str("the target rolled back the whole run"),
+            Kept::PreparedTables => f.write_str(
+                "the target rolled back the rows, but MySQL had already committed the tables that \
+                 --create, --force-create or --truncate changed",
+            ),
+        }
+    }
+}
+
+/// What tapas knows about a failure beyond its chain, for the hints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// What the run's output kept.
+    Kept(Kept),
+}
+
+/// An error, and a note about it. It reads exactly as the error does, so a note changes nothing
+/// but the hints [`render`] adds.
+#[derive(Debug)]
+struct Noted {
+    note: Note,
+    error: anyhow::Error,
+}
+
+impl Display for Noted {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&*self.error, f)
+    }
+}
+
+impl StdError for Noted {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.error.source()
+    }
+}
+
+/// Adds `note` to `error`, for [`render`]'s hints. The error reads as it did.
+pub fn note(error: anyhow::Error, note: Note) -> anyhow::Error {
+    anyhow::Error::new(Noted { note, error })
+}
+
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cause {
     /// The server, or something between, closed the connection.
     ConnectionLost,
+    /// Nothing accepted the connection.
+    Refused,
+    /// Connecting took longer than the system waits.
+    TimedOut,
+    /// The host's name didn't resolve.
+    UnknownHost,
+    /// The server's certificate isn't signed by an authority tapas trusts.
+    UntrustedCertificate,
+    /// The server refused the user and password.
+    WrongPassword,
+    /// The user may not use the database.
+    NoAccess,
+    /// The database doesn't exist.
+    UnknownDatabase,
+    /// The server has no room for another connection.
+    TooManyConnections,
+    /// A statement is bigger than the server's `max_allowed_packet`.
+    PacketTooLarge,
+    /// The server closed a connection that sat idle, or idle in a transaction, too long.
+    IdleTimeout,
+    /// The server cancelled a query that ran longer than its statement timeout.
+    StatementTimeout,
+    /// A lock tapas waited for wasn't released in time.
+    LockWait,
+    /// Another session deadlocked with tapas.
+    Deadlock,
+    /// The server takes no writes.
+    ReadOnly,
+    /// The user lacks a privilege.
+    Privilege,
+    /// A connection pooler refused the `options` startup parameter.
+    PoolerRefusedOptions,
+    /// The disk is full.
+    StorageFull,
+    /// The path can't be written.
+    PermissionDenied,
+    /// The folder of the path doesn't exist.
+    NotFound,
+}
+
+impl Cause {
+    /// Whether the connection is gone, so the header says it was lost.
+    fn lost(self) -> bool {
+        match self {
+            Cause::ConnectionLost | Cause::IdleTimeout => true,
+            Cause::Refused
+            | Cause::TimedOut
+            | Cause::UnknownHost
+            | Cause::UntrustedCertificate
+            | Cause::WrongPassword
+            | Cause::NoAccess
+            | Cause::UnknownDatabase
+            | Cause::TooManyConnections
+            | Cause::PacketTooLarge
+            | Cause::StatementTimeout
+            | Cause::LockWait
+            | Cause::Deadlock
+            | Cause::ReadOnly
+            | Cause::Privilege
+            | Cause::PoolerRefusedOptions
+            | Cause::StorageFull
+            | Cause::PermissionDenied
+            | Cause::NotFound => false,
+        }
+    }
+}
+
+/// An error parsing the URL of a side, which never shows the URL.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsingUrl(pub Side);
+
+impl Display for ParsingUrl {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let flag = match self.0 {
+            Side::Source => "--source",
+            Side::Target => "--target",
+        };
+        write!(f, "parsing the {flag} URL")
+    }
+}
+
+/// Advice about a failure tapas recognises.
+#[derive(Debug, Clone, PartialEq)]
+enum Hint {
+    /// Percent-encode the URL of this side.
+    EncodeUrl,
+    /// The server, or something between, closed the connection of this side.
+    Lost(Side),
+    /// A commit's outcome is unknown.
+    CommitUnknown,
+    /// What the run kept.
+    Kept(Kept),
+    /// Nothing accepted a connection at this address, given by this side's flag.
+    Refused { address: String, side: Side },
+    /// Connecting to this address timed out.
+    TimedOut { address: String },
+    /// The host of this side didn't resolve.
+    UnknownHost(Side),
+    /// The certificate isn't from a public authority; on Postgres TLS can be turned off.
+    UntrustedCertificate(Dialect),
+    /// The user and password of this side were refused.
+    WrongPassword(Side),
+    /// The user of this side may not use its database.
+    NoAccess(Side),
+    /// The database of this side doesn't exist.
+    UnknownDatabase(Side),
+    /// This side has no room for another connection.
+    TooManyConnections(Side),
+    /// A target statement is too big.
+    PacketTooLarge,
+    /// This side closed an idle connection.
+    IdleTimeout { side: Side, dialect: Dialect },
+    /// This side cancelled a query after its statement timeout.
+    StatementTimeout { side: Side, dialect: Dialect },
+    /// Another session holds locks.
+    LockWait,
+    /// Another session deadlocked with tapas.
+    Deadlock,
+    /// This side takes no writes.
+    ReadOnly(Side),
+    /// A Postgres target's user can't skip foreign key checks.
+    ReplicationRolePrivilege,
+    /// The user of this side lacks a privilege.
+    Privilege(Side),
+    /// A pooler in front of the source refuses tapas's settings.
+    PoolerRefusedOptions,
+    /// The disk is full.
+    StorageFull,
+    /// The path can't be written.
+    PermissionDenied,
+    /// The folder doesn't exist.
+    NotFound,
+}
+
+impl Display for Hint {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Hint::EncodeUrl => f.write_str(
+                "percent-encode special characters in the user and password (@ as %40, / as %2F, \
+                 # as %23, ? as %3F)",
+            ),
+            Hint::Lost(Side::Source) => f.write_str(
+                "the source server, or something between, closed the connection: a KILL, a \
+                 restart, a failover, or a network or proxy timeout. Check the source's error log, \
+                 then run again",
+            ),
+            Hint::Lost(Side::Target) => f.write_str(
+                "the target server, or something between, closed the connection: a KILL, a \
+                 restart or a network drop. Check the target's error log",
+            ),
+            Hint::CommitUnknown => f.write_str(
+                "tapas can't tell whether this commit landed; check those tables on the target \
+                 before you run again",
+            ),
+            Hint::Kept(kept) => kept.fmt(f),
+            Hint::Refused { address, side } => write!(
+                f,
+                "nothing accepted the connection at {address}. Check the host and port in {}, and \
+                 that the server is up and reachable from here",
+                side.flag()
+            ),
+            Hint::TimedOut { address } => write!(
+                f,
+                "the connection to {address} timed out: a firewall, security group or VPN that \
+                 isn't up. tapas has no connect timeout of its own, so this waited for the \
+                 system's"
+            ),
+            Hint::UnknownHost(side) => write!(
+                f,
+                "the host in {} didn't resolve. Check its spelling, and that your VPN or DNS is up",
+                side.flag()
+            ),
+            Hint::UntrustedCertificate(Dialect::Postgres) => f.write_str(
+                "the server's certificate isn't from a public authority (Amazon RDS uses its own), \
+                 and tapas trusts only public ones. Adding ?sslmode=disable to the URL connects \
+                 without TLS, if your network allows it",
+            ),
+            Hint::UntrustedCertificate(Dialect::MySql) => f.write_str(
+                "the server's certificate isn't from a public authority (Amazon RDS uses its own), \
+                 and tapas trusts only public ones",
+            ),
+            Hint::WrongPassword(side) => write!(
+                f,
+                "check the user and password in {}; percent-encode special characters in the \
+                 password (@ as %40, / as %2F, # as %23)",
+                side.flag()
+            ),
+            Hint::NoAccess(side) => write!(
+                f,
+                "the user in {} may not use that database; grant it access, or use another user",
+                side.flag()
+            ),
+            Hint::UnknownDatabase(side) => {
+                write!(f, "check the database name at the end of {}", side.flag())
+            }
+            Hint::TooManyConnections(Side::Source) => f.write_str(
+                "the source refused another connection; lower --connections, or raise \
+                 max_connections or max_user_connections on it",
+            ),
+            Hint::TooManyConnections(Side::Target) => f.write_str(
+                "the target refused the connection; close other sessions, or raise its \
+                 max_connections",
+            ),
+            Hint::PacketTooLarge => f.write_str(
+                "put fewer rows in each INSERT: `batch_rows: 50` for that table, or --batch-rows, \
+                 or raise max_allowed_packet on the target",
+            ),
+            Hint::IdleTimeout {
+                side,
+                dialect: Dialect::MySql,
+            } => write!(
+                f,
+                "{side} closed the connection after it sat idle longer than wait_timeout, while \
+                 tapas waited for the other side. MySQL sets it per server, not per user: ask its \
+                 DBA to raise the global wait_timeout"
+            ),
+            Hint::IdleTimeout {
+                side,
+                dialect: Dialect::Postgres,
+            } => write!(
+                f,
+                "tapas keeps a transaction open on {side} while it waits for the other side, and \
+                 its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for \
+                 example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
+            ),
+            Hint::StatementTimeout { side, dialect } => {
+                let setting = match dialect {
+                    Dialect::MySql => "max_execution_time",
+                    Dialect::Postgres => "statement_timeout",
+                };
+                write!(
+                    f,
+                    "{side} cancelled the query after its {setting}; narrow the sampler's `where`, \
+                     or raise {setting} for tapas's user"
+                )
+            }
+            Hint::LockWait => f.write_str(
+                "another session holds locks tapas needs; end it, or run again once it's done",
+            ),
+            Hint::Deadlock => f.write_str("another session deadlocked with tapas; run again"),
+            Hint::ReadOnly(side) => write!(
+                f,
+                "{side} is read-only (a replica?); tapas needs a server it can write"
+            ),
+            Hint::ReplicationRolePrivilege => f.write_str(
+                "skipping the target's foreign key checks takes a superuser, or on Postgres 15 and \
+                 later, GRANT SET ON PARAMETER session_replication_role TO the user",
+            ),
+            Hint::Privilege(Side::Source) => {
+                f.write_str("tapas's user on the source needs SELECT on the tables it reads")
+            }
+            Hint::Privilege(Side::Target) => f.write_str(
+                "tapas's user on the target lacks a privilege: INSERT on the tables, and CREATE \
+                 and DROP for --create or --force-create",
+            ),
+            Hint::PoolerRefusedOptions => f.write_str(
+                "tapas sets its read-only and date settings through the `options` startup \
+                 parameter, which this connection pooler refuses. Point --source at Postgres \
+                 itself",
+            ),
+            Hint::StorageFull => {
+                f.write_str("free space on that disk, or write somewhere else with -o")
+            }
+            Hint::PermissionDenied => {
+                f.write_str("tapas can't write there; pick another path with -o")
+            }
+            Hint::NotFound => {
+                f.write_str("that folder doesn't exist; create it, or pick another path with -o")
+            }
+        }
+    }
+}
+
+/// The most hints a failure gets.
+const MOST_HINTS: usize = 2;
+
+/// Returns the hints for a failure of `cause`, at `at`, with `notes`. Pure.
+fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bool) -> Vec<Hint> {
+    let mut hints = Vec::new();
+    if parsing_url || at.is_some_and(|at| at.endpoint.needs_encoding()) {
+        hints.push(Hint::EncodeUrl);
+    }
+    let side = at.map(|at| at.side);
+    let dialect = at.map(|at| at.endpoint.dialect());
+    let step = at.map(|at| &at.step);
+    match (cause, side) {
+        (None, _) => {}
+        (Some(Cause::ConnectionLost), Some(side)) => {
+            hints.push(Hint::Lost(side));
+            if matches!(
+                step,
+                Some(Step::Committing { .. } | Step::CommittingPrepared | Step::CommittingRun)
+            ) {
+                hints.push(Hint::CommitUnknown);
+            }
+        }
+        (Some(Cause::Refused), Some(side)) => {
+            if let Some(address) = at.and_then(|at| at.endpoint.address()) {
+                hints.push(Hint::Refused { address, side });
+            }
+        }
+        (Some(Cause::TimedOut), Some(_)) => {
+            if let Some(address) = at.and_then(|at| at.endpoint.address()) {
+                hints.push(Hint::TimedOut { address });
+            }
+        }
+        (Some(Cause::UnknownHost), Some(side)) => hints.push(Hint::UnknownHost(side)),
+        (Some(Cause::UntrustedCertificate), Some(_)) => {
+            hints.push(Hint::UntrustedCertificate(
+                dialect.unwrap_or(Dialect::Postgres),
+            ));
+        }
+        (Some(Cause::WrongPassword), Some(side)) => hints.push(Hint::WrongPassword(side)),
+        (Some(Cause::NoAccess), Some(side)) => hints.push(Hint::NoAccess(side)),
+        (Some(Cause::UnknownDatabase), Some(side)) => hints.push(Hint::UnknownDatabase(side)),
+        (Some(Cause::TooManyConnections), Some(side)) => {
+            hints.push(Hint::TooManyConnections(side));
+        }
+        (Some(Cause::PacketTooLarge), Some(Side::Target)) => hints.push(Hint::PacketTooLarge),
+        (Some(Cause::IdleTimeout), Some(side)) => hints.push(Hint::IdleTimeout {
+            side,
+            dialect: dialect.unwrap_or(Dialect::MySql),
+        }),
+        (Some(Cause::StatementTimeout), Some(side)) => hints.push(Hint::StatementTimeout {
+            side,
+            dialect: dialect.unwrap_or(Dialect::MySql),
+        }),
+        (Some(Cause::LockWait), Some(_)) => hints.push(Hint::LockWait),
+        (Some(Cause::Deadlock), Some(_)) => hints.push(Hint::Deadlock),
+        (Some(Cause::ReadOnly), Some(side)) => hints.push(Hint::ReadOnly(side)),
+        (Some(Cause::Privilege), Some(Side::Target))
+            if step == Some(&Step::SettingUp) && dialect == Some(Dialect::Postgres) =>
+        {
+            hints.push(Hint::ReplicationRolePrivilege);
+        }
+        (Some(Cause::Privilege), Some(side)) => hints.push(Hint::Privilege(side)),
+        (Some(Cause::PoolerRefusedOptions), Some(Side::Source)) => {
+            hints.push(Hint::PoolerRefusedOptions);
+        }
+        (Some(Cause::StorageFull), None) => hints.push(Hint::StorageFull),
+        (Some(Cause::PermissionDenied), None) => hints.push(Hint::PermissionDenied),
+        (Some(Cause::NotFound), None) => hints.push(Hint::NotFound),
+        // Causes that make no sense without a database, or on this side: no advice.
+        (
+            Some(
+                Cause::ConnectionLost
+                | Cause::Refused
+                | Cause::TimedOut
+                | Cause::UnknownHost
+                | Cause::UntrustedCertificate
+                | Cause::WrongPassword
+                | Cause::NoAccess
+                | Cause::UnknownDatabase
+                | Cause::TooManyConnections
+                | Cause::IdleTimeout
+                | Cause::StatementTimeout
+                | Cause::LockWait
+                | Cause::Deadlock
+                | Cause::ReadOnly
+                | Cause::Privilege,
+            ),
+            None,
+        )
+        | (Some(Cause::PacketTooLarge | Cause::PoolerRefusedOptions), _)
+        | (Some(Cause::StorageFull | Cause::PermissionDenied | Cause::NotFound), Some(_)) => {}
+    }
+    for note in notes {
+        match note {
+            Note::Kept(kept) if side == Some(Side::Target) => hints.push(Hint::Kept(kept.clone())),
+            Note::Kept(_) => {}
+        }
+    }
+    hints.dedup();
+    hints.truncate(MOST_HINTS);
+    hints
 }
 
 /// Returns the text `tapas` prints for `error`: `Error: ` and where it happened or its outermost
@@ -245,7 +685,7 @@ enum Cause {
 /// what they wrap.
 #[must_use]
 pub fn render(error: &anyhow::Error) -> String {
-    let links: Vec<&(dyn StdError + 'static)> = error.chain().collect();
+    let (links, notes) = links_of(error);
     let at = links
         .iter()
         .find_map(|link| link.downcast_ref::<Located>())
@@ -257,11 +697,11 @@ pub fn render(error: &anyhow::Error) -> String {
         .map(ToString::to_string)
         .collect();
 
-    let header = match (at, cause) {
-        (Some(at), Some(Cause::ConnectionLost)) => at.lost(),
-        (Some(at), None) => at.to_string(),
-        (None, Some(Cause::ConnectionLost) | None) if shown.is_empty() => error.to_string(),
-        (None, Some(Cause::ConnectionLost) | None) => shown.remove(0),
+    let header = match at {
+        Some(at) if cause.is_some_and(Cause::lost) => at.lost(),
+        Some(at) => at.to_string(),
+        None if shown.is_empty() => error.to_string(),
+        None => shown.remove(0),
     };
     let mut text = format!("Error: {header}");
     if !shown.is_empty() {
@@ -272,7 +712,35 @@ pub fn render(error: &anyhow::Error) -> String {
             write_indented(&mut text, cause, numbered.then_some(number));
         }
     }
+    let parsing_url = error.downcast_ref::<ParsingUrl>().is_some();
+    let hints = hints(cause, at, &notes, parsing_url);
+    if !hints.is_empty() {
+        text.push('\n');
+    }
+    for hint in hints {
+        let _ = write!(text, "\nhint: {hint}");
+    }
     text
+}
+
+/// Returns the links of `error`'s chain, outermost first, and the notes on it, which read as the
+/// error they wrap and so aren't links of their own.
+fn links_of(error: &anyhow::Error) -> (Vec<&(dyn StdError + 'static)>, Vec<&Note>) {
+    let mut links = Vec::new();
+    let mut notes = Vec::new();
+    let top: &(dyn StdError + Send + Sync + 'static) = error.as_ref();
+    let mut next: Option<&(dyn StdError + 'static)> = Some(top);
+    while let Some(link) = next {
+        if let Some(noted) = link.downcast_ref::<Noted>() {
+            notes.push(&noted.note);
+            let wrapped: &(dyn StdError + Send + Sync + 'static) = noted.error.as_ref();
+            next = Some(wrapped);
+            continue;
+        }
+        links.push(link);
+        next = link.source();
+    }
+    (links, notes)
 }
 
 /// Writes `cause` as anyhow does: indented, after its number when there is one, with each
@@ -305,6 +773,20 @@ fn hidden(link: &(dyn StdError + 'static)) -> bool {
 fn cause_of(links: &[&(dyn StdError + 'static)], step: Option<&Step>) -> Option<Cause> {
     let connecting = matches!(step, Some(Step::Connecting(_)));
     links.iter().find_map(|link| {
+        // The drivers' own words for these, pinned to their versions in Cargo.lock.
+        let text = link.to_string();
+        if text.contains("failed to lookup address information") {
+            return Some(Cause::UnknownHost);
+        }
+        if text.contains("invalid peer certificate: UnknownIssuer") {
+            return Some(Cause::UntrustedCertificate);
+        }
+        if text.contains("larger than max_allowed_packet") {
+            return Some(Cause::PacketTooLarge);
+        }
+        if text.contains("unsupported startup parameter") {
+            return Some(Cause::PoolerRefusedOptions);
+        }
         if let Some(error) = link.downcast_ref::<io::Error>() {
             return io_cause(error.kind(), connecting);
         }
@@ -336,8 +818,13 @@ fn io_cause(kind: io::ErrorKind, connecting: bool) -> Option<Cause> {
         | io::ErrorKind::BrokenPipe
         | io::ErrorKind::UnexpectedEof
         | io::ErrorKind::NotConnected => Some(Cause::ConnectionLost),
+        io::ErrorKind::ConnectionRefused => Some(Cause::Refused),
+        io::ErrorKind::TimedOut if connecting => Some(Cause::TimedOut),
         // Once connected, a time-out comes from TCP keepalives or retransmits giving up.
-        io::ErrorKind::TimedOut if !connecting => Some(Cause::ConnectionLost),
+        io::ErrorKind::TimedOut => Some(Cause::ConnectionLost),
+        io::ErrorKind::StorageFull => Some(Cause::StorageFull),
+        io::ErrorKind::PermissionDenied => Some(Cause::PermissionDenied),
+        io::ErrorKind::NotFound => Some(Cause::NotFound),
         _ => None,
     }
 }
@@ -347,6 +834,19 @@ fn mysql_cause(code: u16) -> Option<Cause> {
     match code {
         // Server shutdown in progress; connection was killed.
         1053 | 1927 => Some(Cause::ConnectionLost),
+        1040 | 1203 => Some(Cause::TooManyConnections),
+        1044 => Some(Cause::NoAccess),
+        1045 => Some(Cause::WrongPassword),
+        1049 => Some(Cause::UnknownDatabase),
+        // Access denied for a table; for a privilege such as SUPER.
+        1142 | 1227 => Some(Cause::Privilege),
+        // The server's own max_allowed_packet, past a proxy or a client limit set higher.
+        1153 => Some(Cause::PacketTooLarge),
+        1205 => Some(Cause::LockWait),
+        1213 => Some(Cause::Deadlock),
+        1290 | 1792 => Some(Cause::ReadOnly),
+        3024 => Some(Cause::StatementTimeout),
+        4031 => Some(Cause::IdleTimeout),
         _ => None,
     }
 }
@@ -356,6 +856,16 @@ fn postgres_cause(code: &str) -> Option<Cause> {
     match code {
         // admin_shutdown, crash_shutdown, cannot_connect_now.
         "57P01" | "57P02" | "57P03" => Some(Cause::ConnectionLost),
+        "28P01" => Some(Cause::WrongPassword),
+        "28000" => Some(Cause::NoAccess),
+        "3D000" => Some(Cause::UnknownDatabase),
+        "53300" => Some(Cause::TooManyConnections),
+        "25P03" => Some(Cause::IdleTimeout),
+        "57014" => Some(Cause::StatementTimeout),
+        "55P03" => Some(Cause::LockWait),
+        "40P01" => Some(Cause::Deadlock),
+        "25006" => Some(Cause::ReadOnly),
+        "42501" => Some(Cause::Privilege),
         _ => None,
     }
 }
@@ -406,7 +916,11 @@ mod tests {
              Caused by:\n    \
              0: tapas.yml sampler #3 (orders)\n    \
              1: running SELECT * FROM `orders` WHERE `user_id` IN (<users.id>)\n    \
-             2: Connection reset by peer"
+             2: Connection reset by peer\n\
+             \n\
+             hint: the source server, or something between, closed the connection: a KILL, a \
+             restart, a failover, or a network or proxy timeout. Check the source's error log, \
+             then run again"
         );
         assert!(
             format!("{error:#}").contains("reading orders from the source (mysql://db1:3306/shop)"),
@@ -478,7 +992,10 @@ mod tests {
             "Error: connecting to the source (mysql://db1:3306/shop) to read its foreign keys\n\
              \n\
              Caused by:\n    \
-             Connection refused"
+             Connection refused\n\
+             \n\
+             hint: nothing accepted the connection at db1:3306. Check the host and port in \
+             --source (or TAPAS_SOURCE_URL), and that the server is up and reachable from here"
         );
     }
 
@@ -547,6 +1064,269 @@ mod tests {
                 table: "users".to_string()
             })),
             "connecting to the source (mysql://db1:3306/shop) to read users"
+        );
+    }
+
+    /// The hints a failure gets, as text.
+    fn hinted(cause: Cause, side: Side, step: Step, notes: &[&Note]) -> Vec<String> {
+        let at = At {
+            side,
+            endpoint: endpoint(),
+            step,
+        };
+        hints(Some(cause), Some(&at), notes, false)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn reading() -> Step {
+        Step::Reading {
+            table: "users".to_string(),
+        }
+    }
+
+    fn writing() -> Step {
+        Step::Writing {
+            table: "users".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_refused_connection_says_where_and_which_flag() {
+        let connecting = Step::Connecting(Purpose::Writing);
+        assert_eq!(
+            hinted(Cause::Refused, Side::Target, connecting, &[]),
+            [
+                "nothing accepted the connection at db1:3306. Check the host and port in --target \
+              (or TAPAS_TARGET_URL), and that the server is up and reachable from here"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lost_connection_says_which_side_and_what_the_target_kept() {
+        let kept = Note::Kept(Kept::CommittedTables);
+        assert_eq!(
+            hinted(Cause::ConnectionLost, Side::Source, reading(), &[&kept]),
+            [
+                "the source server, or something between, closed the connection: a KILL, a \
+              restart, a failover, or a network or proxy timeout. Check the source's error log, \
+              then run again"
+            ],
+            "what the target kept is about target failures"
+        );
+        assert_eq!(
+            hinted(Cause::ConnectionLost, Side::Target, writing(), &[&kept]),
+            [
+                "the target server, or something between, closed the connection: a KILL, a \
+                 restart or a network drop. Check the target's error log",
+                "the target rolled back what it hadn't committed, and the tables committed \
+                 before stay"
+            ]
+        );
+        let committing = Step::Committing {
+            tables: vec!["users".to_string()],
+        };
+        let hints = hinted(Cause::ConnectionLost, Side::Target, committing, &[&kept]);
+        assert_eq!(
+            hints[1],
+            "tapas can't tell whether this commit landed; check those tables on the target \
+             before you run again"
+        );
+        assert_eq!(hints.len(), MOST_HINTS, "at most two hints");
+    }
+
+    #[test]
+    fn a_time_out_blames_the_network_only_while_connecting() {
+        let connecting = Step::Connecting(Purpose::Writing);
+        assert!(
+            hinted(Cause::TimedOut, Side::Target, connecting, &[])[0]
+                .starts_with("the connection to db1:3306 timed out: a firewall")
+        );
+        let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "timed out");
+        let error = anyhow::Error::new(timed_out());
+        let links: Vec<&(dyn StdError + 'static)> = error.chain().collect();
+        assert_eq!(
+            cause_of(&links, Some(&reading())),
+            Some(Cause::ConnectionLost)
+        );
+    }
+
+    #[test]
+    fn server_codes_map_to_their_causes() {
+        let mysql = [
+            (1040, Cause::TooManyConnections),
+            (1044, Cause::NoAccess),
+            (1045, Cause::WrongPassword),
+            (1049, Cause::UnknownDatabase),
+            (1053, Cause::ConnectionLost),
+            (1142, Cause::Privilege),
+            (1153, Cause::PacketTooLarge),
+            (1205, Cause::LockWait),
+            (1213, Cause::Deadlock),
+            (1290, Cause::ReadOnly),
+            (3024, Cause::StatementTimeout),
+            (4031, Cause::IdleTimeout),
+        ];
+        for (code, cause) in mysql {
+            assert_eq!(mysql_cause(code), Some(cause), "{code}");
+        }
+        assert_eq!(mysql_cause(1146), None, "a missing table needs no hint");
+        let postgres = [
+            ("28P01", Cause::WrongPassword),
+            ("3D000", Cause::UnknownDatabase),
+            ("53300", Cause::TooManyConnections),
+            ("25P03", Cause::IdleTimeout),
+            ("57014", Cause::StatementTimeout),
+            ("57P01", Cause::ConnectionLost),
+            ("42501", Cause::Privilege),
+        ];
+        for (code, cause) in postgres {
+            assert_eq!(postgres_cause(code), Some(cause), "{code}");
+        }
+    }
+
+    #[test]
+    fn auth_hints_tell_a_wrong_password_from_a_missing_grant() {
+        let connecting = || Step::Connecting(Purpose::Catalog(Catalog::Tables));
+        assert_eq!(
+            hinted(Cause::WrongPassword, Side::Source, connecting(), &[]),
+            [
+                "check the user and password in --source (or TAPAS_SOURCE_URL); percent-encode \
+              special characters in the password (@ as %40, / as %2F, # as %23)"
+            ]
+        );
+        assert_eq!(
+            hinted(Cause::NoAccess, Side::Source, connecting(), &[]),
+            [
+                "the user in --source (or TAPAS_SOURCE_URL) may not use that database; grant it \
+              access, or use another user"
+            ]
+        );
+    }
+
+    #[test]
+    fn idle_and_statement_timeouts_name_each_database_s_setting() {
+        let postgres = |side| At {
+            side,
+            endpoint: Endpoint::parse("postgres://db2/shop").expect("the URL parses"),
+            step: writing(),
+        };
+        let shown = |cause, at: &At| {
+            hints(Some(cause), Some(at), &[], false)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            shown(Cause::IdleTimeout, &postgres(Side::Target))[0]
+                .contains("ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0")
+        );
+        assert!(
+            hinted(Cause::IdleTimeout, Side::Target, writing(), &[])[0]
+                .contains("ask its DBA to raise the global wait_timeout"),
+            "MySQL has no per-user wait_timeout"
+        );
+        assert!(
+            shown(Cause::StatementTimeout, &postgres(Side::Source))[0]
+                .starts_with("the source cancelled the query after its statement_timeout")
+        );
+    }
+
+    #[test]
+    fn a_postgres_target_that_cant_skip_foreign_keys_is_told_how() {
+        let at = |step| At {
+            side: Side::Target,
+            endpoint: Endpoint::parse("postgres://db2/shop").expect("the URL parses"),
+            step,
+        };
+        assert_eq!(
+            hints(
+                Some(Cause::Privilege),
+                Some(&at(Step::SettingUp)),
+                &[],
+                false
+            ),
+            [Hint::ReplicationRolePrivilege]
+        );
+        assert_eq!(
+            hints(Some(Cause::Privilege), Some(&at(writing())), &[], false),
+            [Hint::Privilege(Side::Target)]
+        );
+    }
+
+    #[test]
+    fn file_hints_come_only_without_a_database() {
+        assert_eq!(
+            hints(Some(Cause::StorageFull), None, &[], false),
+            [Hint::StorageFull]
+        );
+        let error = anyhow::Error::new(io::Error::new(io::ErrorKind::NotFound, "No such file"))
+            .context("creating out/sample.sql.partial");
+        assert!(
+            render(&error).ends_with(
+                "\n\nhint: that folder doesn't exist; create it, or pick another path with -o"
+            ),
+            "{}",
+            render(&error)
+        );
+    }
+
+    #[test]
+    fn a_url_that_needs_encoding_says_so_and_never_echoes_it() {
+        let error =
+            anyhow!("URL parse error: invalid port number").context(ParsingUrl(Side::Source));
+        assert_eq!(
+            render(&error),
+            "Error: parsing the --source URL\n\nCaused by:\n    URL parse error: invalid port \
+             number\n\nhint: percent-encode special characters in the user and password (@ as \
+             %40, / as %2F, # as %23, ? as %3F)"
+        );
+        let garbled = At {
+            side: Side::Source,
+            endpoint: Endpoint::parse("mysql://u:1234/s3ntinel@db/shop").expect("it parses"),
+            step: Step::Connecting(Purpose::Writing),
+        };
+        let shown = render(&garbled.wrap(anyhow!("failed to lookup address information")));
+        assert!(
+            !shown.contains("s3ntinel") && !shown.contains("1234"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("hint: percent-encode special characters"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_note_changes_only_the_hints() {
+        let error = Err::<(), _>(reset())
+            .at(|| At {
+                side: Side::Target,
+                endpoint: endpoint(),
+                step: writing(),
+            })
+            .context("running INSERT INTO `users` …")
+            .expect_err("it failed");
+        let before = format!("{error:#}");
+        let noted = note(error, Note::Kept(Kept::Nothing));
+        assert_eq!(
+            format!("{noted:#}"),
+            before,
+            "a note reads as the error it wraps"
+        );
+        let shown = render(&noted);
+        assert!(
+            shown.starts_with(
+                "Error: lost the connection to the target (mysql://db1:3306/shop) while writing \
+                 users\n"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with("\nhint: the target rolled back the whole run"),
+            "{shown}"
         );
     }
 }
