@@ -13,9 +13,10 @@ use std::time::SystemTime;
 use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
+use crate::config::{Columns, Sampler};
 use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
 use crate::fake::Fake;
-use crate::plan::Plan;
+use crate::plan::{ForeignKey, Plan};
 use crate::sql::{self, Dialect, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
@@ -315,6 +316,40 @@ impl Sanitizer {
             columns,
         })
     }
+}
+
+/// Returns the columns each table has that a reference follows, from either side: the source's
+/// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
+/// A reference to a named sampler is to the table that sampler takes rows from.
+#[must_use]
+pub fn followed_columns(
+    samplers: &[Sampler],
+    foreign_keys: &[ForeignKey],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut followed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |table: &str, columns: &Columns| {
+        followed
+            .entry(table.to_string())
+            .or_default()
+            .extend(columns.iter().cloned());
+    };
+    for key in foreign_keys {
+        add(&key.table, &key.columns);
+        add(&key.parent.table, &key.parent.columns);
+    }
+    for sampler in samplers {
+        for (columns, parent) in sampler.of.iter().chain(&sampler.deps) {
+            add(&sampler.table, columns);
+            let named = samplers
+                .iter()
+                .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
+            add(
+                named.map_or(parent.table.as_str(), |other| &other.table),
+                &parent.columns,
+            );
+        }
+    }
+    followed
 }
 
 /// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
@@ -856,6 +891,43 @@ sanitize:
             sanitizer.tables().collect::<Vec<_>>(),
             ["contacts", "users"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_columns_that_references_follow_on_both_sides() -> Result<()> {
+        let config: Config = "samplers:
+  - table: orders
+    limit: all
+    deps:
+      user_id: users.id
+  - table: line_items
+    name: items
+    of:
+      order_id: orders.id
+  - table: notes
+    limit: all
+    deps:
+      item_id: items.id
+"
+        .parse()?;
+        let foreign_keys = [ForeignKey {
+            name: "orders_shop".to_string(),
+            table: "orders".to_string(),
+            columns: crate::config::Columns::new(vec!["shop_id".to_string()]),
+            parent: crate::config::ColumnRef {
+                table: "shops".to_string(),
+                columns: crate::config::Columns::new(vec!["id".to_string()]),
+            },
+        }];
+        let found = followed_columns(&config.samplers, &foreign_keys);
+        let columns =
+            |table: &str| -> Vec<&str> { found[table].iter().map(String::as_str).collect() };
+        assert_eq!(columns("orders"), ["id", "shop_id", "user_id"]);
+        assert_eq!(columns("users"), ["id"]);
+        assert_eq!(columns("shops"), ["id"]);
+        assert_eq!(columns("line_items"), ["id", "order_id"]);
+        assert_eq!(columns("notes"), ["item_id"]);
         Ok(())
     }
 
