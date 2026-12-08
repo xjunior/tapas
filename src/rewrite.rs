@@ -1,7 +1,171 @@
 //! Sanitizes a database in place: works out the `UPDATE`s its rules ask for, then runs them or
 //! writes them as a SQL script.
 
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, Opts};
+use tokio_postgres::{Client, SimpleQueryMessage};
+
+use crate::postgres;
+use crate::schema::SourceColumn;
 use crate::sql::{self, Dialect, KeyRange};
+
+/// What a sanitize does with the statements it works out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mode {
+    /// Runs them on the database, with this secret for fakes.
+    Apply {
+        /// The secret every fake starts from.
+        secret: String,
+    },
+    /// Prints them to stdout and changes nothing.
+    DryRun,
+    /// Writes them to a SQL script, gzipped when the path ends in `.gz`.
+    File(PathBuf),
+}
+
+/// One connection to the database being sanitized.
+pub enum Session {
+    /// A MySQL server.
+    MySql(Conn),
+    /// A Postgres server.
+    Postgres(Client),
+}
+
+impl Session {
+    /// Connects to the `dialect` database at `url`.
+    pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
+        match dialect {
+            Dialect::MySql => {
+                let options = Opts::from_url(url).context("parsing the database URL")?;
+                let mut connection = Conn::new(options)
+                    .await
+                    .context("connecting to the database")?;
+                connection
+                    .query_drop("SET NAMES utf8mb4")
+                    .await
+                    .context("setting up the connection")?;
+                Ok(Self::MySql(connection))
+            }
+            Dialect::Postgres => {
+                let config = postgres::config(url).context("parsing the database URL")?;
+                let client = postgres::connect(&config)
+                    .await
+                    .context("connecting to the database")?;
+                Ok(Self::Postgres(client))
+            }
+        }
+    }
+
+    /// Runs `statement`.
+    pub async fn execute(&mut self, statement: &str) -> Result<()> {
+        match self {
+            Self::MySql(connection) => connection.query_drop(statement).await?,
+            Self::Postgres(client) => client.batch_execute(statement).await?,
+        }
+        Ok(())
+    }
+
+    /// Returns the first column of every row `query` returns, leaving out NULLs.
+    pub async fn column_of(&mut self, query: &str) -> Result<Vec<String>> {
+        match self {
+            Self::MySql(connection) => Ok(connection.query(query).await?),
+            Self::Postgres(client) => {
+                let mut values = Vec::new();
+                for message in client.simple_query(query).await? {
+                    if let SimpleQueryMessage::Row(row) = message
+                        && let Some(value) = row.get(0)
+                    {
+                        values.push(value.to_string());
+                    }
+                }
+                Ok(values)
+            }
+        }
+    }
+
+    /// Returns the two columns of the first row `query` returns, as text.
+    pub async fn pair(&mut self, query: &str) -> Result<Option<(Option<String>, Option<String>)>> {
+        match self {
+            Self::MySql(connection) => Ok(connection.query_first(query).await?),
+            Self::Postgres(client) => {
+                for message in client.simple_query(query).await? {
+                    if let SimpleQueryMessage::Row(row) = message {
+                        let text = |index: usize| row.get(index).map(str::to_string);
+                        return Ok(Some((text(0), text(1))));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Runs `statements` in one transaction, which a failure rolls back.
+    pub async fn transaction(&mut self, dialect: Dialect, statements: &[&str]) -> Result<()> {
+        self.execute(sql::begin(dialect)).await?;
+        for statement in statements {
+            if let Err(error) = self.execute(statement).await {
+                // A dropped connection rolls back too; this just doesn't wait for it.
+                self.execute("ROLLBACK").await.ok();
+                return Err(error);
+            }
+        }
+        self.execute("COMMIT").await
+    }
+}
+
+/// Returns where each slice of `table` ends but the last, going by `key` in slices of
+/// `slice_rows` rows. A table that fits in one slice has none.
+pub async fn slice_ends(
+    session: &mut Session,
+    dialect: Dialect,
+    table: &str,
+    key: &str,
+    slice_rows: u64,
+) -> Result<Vec<i128>> {
+    let mut ends = Vec::new();
+    let mut after = None;
+    loop {
+        let query = sql::slice_end_query(dialect, table, key, after, slice_rows);
+        let found = session
+            .pair(&query)
+            .await
+            .with_context(|| format!("cutting {table} into slices"))?;
+        let Some((Some(end), Some(count))) = found else {
+            return Ok(ends);
+        };
+        let count: u64 = count.parse().context("counting a slice's rows")?;
+        if count < slice_rows {
+            // The last slice: the open-ended one after the final end covers it.
+            return Ok(ends);
+        }
+        let end: i128 = end
+            .parse()
+            .with_context(|| format!("{table}.{key} holds {end}, which isn't a whole number"))?;
+        ends.push(end);
+        after = Some(end);
+    }
+}
+
+/// Returns the key to slice a table by: its primary key, when that is one column holding whole
+/// numbers, which a range can cut. Any other key, or none, leaves the table in one piece.
+#[must_use]
+pub fn slicing_key<'key>(
+    primary_key: &'key [String],
+    columns: &[SourceColumn],
+) -> Option<&'key str> {
+    let [key] = primary_key else {
+        return None;
+    };
+    let column = columns.iter().find(|column| &column.name == key)?;
+    let whole = matches!(
+        column.data_type.as_str(),
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint"
+    );
+    whole.then_some(key.as_str())
+}
 
 /// The statements that sanitize one table.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +266,45 @@ mod tests {
             table: table.to_string(),
             statements: vec![format!("note {table}"), format!("update {table}")],
         }
+    }
+
+    fn column(name: &str, data_type: &str) -> SourceColumn {
+        SourceColumn {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+        }
+    }
+
+    #[test]
+    fn slices_only_by_a_single_whole_number_key() {
+        let id = vec!["id".to_string()];
+        let columns = |data_type: &str| [column("id", data_type), column("name", "varchar")];
+        for data_type in [
+            "int",
+            "bigint",
+            "smallint",
+            "tinyint",
+            "mediumint",
+            "integer",
+        ] {
+            assert_eq!(
+                slicing_key(&id, &columns(data_type)),
+                Some("id"),
+                "{data_type}"
+            );
+        }
+        for data_type in ["varchar", "uuid", "decimal", "numeric", "double", "date"] {
+            assert_eq!(slicing_key(&id, &columns(data_type)), None, "{data_type}");
+        }
+        let pair = vec!["id".to_string(), "name".to_string()];
+        assert_eq!(slicing_key(&pair, &columns("bigint")), None, "composite");
+        assert_eq!(slicing_key(&[], &columns("bigint")), None, "no key");
+        let missing = vec!["gone".to_string()];
+        assert_eq!(
+            slicing_key(&missing, &columns("bigint")),
+            None,
+            "no such column"
+        );
     }
 
     #[test]

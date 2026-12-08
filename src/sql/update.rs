@@ -51,7 +51,8 @@ pub fn update(
 }
 
 /// Returns the query that finds where the next slice of `size` rows of `table` ends: the greatest
-/// of the next `size` keys after `after`. It returns NULL when no row is left.
+/// of the next `size` keys after `after`, and how many keys it found. The greatest is NULL when no
+/// row is left.
 #[must_use]
 pub fn slice_end_query(
     dialect: Dialect,
@@ -64,7 +65,7 @@ pub fn slice_end_query(
     let slice = identifier(dialect, "slice");
     let after = after.map_or(String::new(), |after| format!(" WHERE {key} > {after}"));
     format!(
-        "SELECT MAX({key}) FROM (SELECT {key} FROM {table}{after} ORDER BY {key} LIMIT {size}) AS {slice}"
+        "SELECT MAX({key}), COUNT(*) FROM (SELECT {key} FROM {table}{after} ORDER BY {key} LIMIT {size}) AS {slice}"
     )
 }
 
@@ -171,11 +172,11 @@ mod tests {
     fn finds_where_the_next_slice_ends_without_an_offset() {
         assert_eq!(
             slice_end_query(Dialect::MySql, "users", "id", None, 5000),
-            "SELECT MAX(`id`) FROM (SELECT `id` FROM `users` ORDER BY `id` LIMIT 5000) AS `slice`"
+            "SELECT MAX(`id`), COUNT(*) FROM (SELECT `id` FROM `users` ORDER BY `id` LIMIT 5000) AS `slice`"
         );
         assert_eq!(
             slice_end_query(Dialect::Postgres, "users", "id", Some(-7), 5000),
-            "SELECT MAX(\"id\") FROM (SELECT \"id\" FROM \"users\" WHERE \"id\" > -7 ORDER BY \"id\" \
+            "SELECT MAX(\"id\"), COUNT(*) FROM (SELECT \"id\" FROM \"users\" WHERE \"id\" > -7 ORDER BY \"id\" \
              LIMIT 5000) AS \"slice\""
         );
     }

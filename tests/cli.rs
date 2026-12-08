@@ -455,3 +455,45 @@ fn force_create_still_refuses_create_and_truncate_with_a_sql_file() {
         );
     }
 }
+
+#[test]
+fn sanitize_refuses_to_guess_what_to_do_with_the_sql_before_it_connects() {
+    // Nothing listens on the target, so any other error would mean tapas got past the check.
+    let output = Command::new(tapas_bin())
+        .args([
+            "sanitize",
+            "tapas.yml",
+            "--target",
+            "mysql://127.0.0.1:1/shop",
+        ])
+        .env_remove("TAPAS_SANITIZE_SECRET")
+        .output()
+        .expect("the tapas binary runs");
+
+    assert!(!output.status.success(), "a refused sanitize fails");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the following required arguments were not provided")
+            && stderr.contains("<--yes|--dry-run|--output <OUTPUT>>"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn sanitize_yes_refuses_to_run_without_a_secret() {
+    let output = Command::new(tapas_bin())
+        .args([
+            "sanitize",
+            "tapas.yml",
+            "--target",
+            "mysql://127.0.0.1:1/shop",
+            "--yes",
+        ])
+        .env_remove("TAPAS_SANITIZE_SECRET")
+        .output()
+        .expect("the tapas binary runs");
+
+    assert!(!output.status.success(), "a refused sanitize fails");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--secret <SECRET>"), "{stderr}");
+}

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum};
 use tapas::Since;
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
@@ -48,6 +48,14 @@ pub enum Command {
     /// reaches (`limit: empty` leaves one out), a `deps` that repeats a foreign key, and a
     /// `limit: all` on a table estimated at a million rows or more. `keep` counts as a rule.
     Validate(ValidateArgs),
+
+    /// Sanitize a database in place with the sanitize rules, or write the SQL that does.
+    ///
+    /// Every table the rules cover is rewritten whole, with no sampling, by UPDATE statements
+    /// that make each fake from a hash of --secret and the original value, so the same value
+    /// gets the same replacement in every row, table and run. It is destructive: choose
+    /// --yes to run it, --dry-run to print the SQL, or --output to write it as a script.
+    Sanitize(SanitizeArgs),
 
     /// Write a commented starter tapas.yml from the source's schema.
     ///
@@ -192,6 +200,55 @@ pub struct RunArgs {
     /// slow the run. The log lines wait until the screen closes.
     #[arg(long)]
     pub tui: bool,
+}
+
+/// The options of `tapas sanitize`.
+#[derive(Debug, ClapArgs)]
+#[command(group(
+    ArgGroup::new("mode")
+        .required(true)
+        .multiple(false)
+        .args(["yes", "dry_run", "output"])
+))]
+pub struct SanitizeArgs {
+    /// YAML files with the `sanitize:` rules. Samplers are ignored. Glob patterns work too:
+    /// quote them, as in 'apps/**/tapas.yml', and tapas expands them itself.
+    #[arg(required = true)]
+    pub configs: Vec<String>,
+
+    /// Database to sanitize, as mysql://user:password@host:port/database or
+    /// postgres://user:password@host:port/database. It is read for its tables, columns and keys
+    /// in every mode, and changed only with --yes.
+    #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
+    pub target: String,
+
+    /// Run the UPDATEs on --target. This changes its data for good.
+    #[arg(long, requires = "secret")]
+    pub yes: bool,
+
+    /// Print the SQL that --yes would run to stdout, and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Write the SQL to a script that you run later. The script asks you to set the secret, and
+    /// never holds it. A path ending in .gz is gzipped as it's written.
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+
+    /// Any text that fakes start from. The same secret gives the same fake for the same value in
+    /// every row, table and run; keep it secret. It is needed to run with --yes.
+    #[arg(long, env = "TAPAS_SANITIZE_SECRET", hide_env_values = true)]
+    pub secret: Option<String>,
+
+    /// When --yes commits. `run` (default) commits once, when every table worked, so a failure
+    /// leaves the database as it was, but it holds its locks for the whole run. `table` commits
+    /// as each table finishes, and a re-run skips the tables already done.
+    #[arg(long, value_enum, default_value_t = Transaction::Run)]
+    pub transaction: Transaction,
+
+    /// Rows per UPDATE for a table with a whole-number primary key. Other tables are one UPDATE.
+    #[arg(long, default_value_t = 50_000)]
+    pub slice_rows: u64,
 }
 
 impl RunArgs {
@@ -387,6 +444,66 @@ mod tests {
         );
     }
 
+    const DATABASE: [&str; 2] = ["--target", "mysql://db/shop"];
+
+    #[test]
+    fn sanitize_defaults_to_one_transaction_in_slices_of_fifty_thousand() -> Result<()> {
+        let mut args = vec!["sanitize", "tapas.yml", "--dry-run"];
+        args.extend(DATABASE);
+        let Command::Sanitize(sanitize) = parse(&args)?.command else {
+            panic!("a sanitize");
+        };
+        assert_eq!(sanitize.configs, ["tapas.yml"]);
+        assert_eq!(sanitize.transaction, Transaction::Run);
+        assert_eq!(sanitize.slice_rows, 50_000);
+        assert!(sanitize.dry_run && !sanitize.yes);
+        Ok(())
+    }
+
+    #[test]
+    fn sanitize_needs_one_way_to_say_what_to_do_with_the_sql() {
+        let mut args = vec!["sanitize", "tapas.yml"];
+        args.extend(DATABASE);
+        let error = parse(&args).expect_err("no mode");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let message = error.to_string();
+        for flag in ["--yes", "--dry-run", "--output"] {
+            assert!(message.contains(flag), "{message}");
+        }
+        for pair in [["--yes", "--dry-run"], ["--dry-run", "-o"], ["--yes", "-o"]] {
+            let mut args = vec!["sanitize", "tapas.yml", "--secret", "s"];
+            args.extend(DATABASE);
+            args.extend(pair);
+            if pair.contains(&"-o") {
+                args.push("x.sql");
+            }
+            let error = parse(&args).expect_err("two modes");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
+    fn running_a_sanitize_needs_the_secret() -> Result<()> {
+        let mut args = vec!["sanitize", "tapas.yml", "--yes"];
+        args.extend(DATABASE);
+        let error = parse(&args).expect_err("no secret");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.to_string().contains("--secret"), "{error}");
+        args.extend(["--secret", "s3cret"]);
+        parse(&args)?;
+        // A script and a dry run never need it.
+        let mut args = vec!["sanitize", "tapas.yml", "-o", "x.sql"];
+        args.extend(DATABASE);
+        parse(&args)?;
+        Ok(())
+    }
+
     #[test]
     fn every_subcommand_shares_what_it_reads() -> Result<()> {
         let source = ["--source", "mysql://db/shop"];
@@ -401,7 +518,9 @@ mod tests {
                 Command::Run(run) => run.shared,
                 Command::Plan(plan) => plan.shared,
                 Command::Validate(validate) => validate.shared,
-                Command::Init(_) => panic!("{command} is not init"),
+                Command::Init(_) | Command::Sanitize(_) => {
+                    panic!("{command} is neither init nor sanitize")
+                }
             };
             assert_eq!(shared.configs, ["a.yml", "b.yml"], "{command}");
             assert_eq!(shared.since, Some(Since::Ever), "{command}");

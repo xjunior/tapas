@@ -32,6 +32,6 @@ pub use output::Output;
 pub use plan::{ForeignKey, Plan};
 pub use run::{
     Prepared, explain, forecast, foreign_keys, init_config, lint_source, plan_command, prepare,
-    run, run_command, run_with_board, run_with_tui, validate_command,
+    run, run_command, run_with_board, run_with_tui, sanitize_command, validate_command,
 };
 pub use since::Since;
