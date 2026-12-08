@@ -450,8 +450,8 @@ pub async fn foreign_keys(source_url: &str) -> Result<Vec<ForeignKey>> {
 }
 
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, and returns
-/// the warnings [`schema_warnings`] finds for `plan`. `foreign_keys` are the ones the plan was made
-/// with: none when it doesn't follow them.
+/// the warnings `lint::schema_warnings` finds for `plan`. `foreign_keys` are the ones the plan was
+/// made with: none when it doesn't follow them.
 pub async fn lint_source(
     plan: &Plan,
     source_url: &str,
@@ -465,7 +465,7 @@ pub async fn lint_source(
 }
 
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
-/// config for them with [`init::draft`], and writes it to `output`, or to stdout without one.
+/// config for them with `init::draft`, and writes it to `output`, or to stdout without one.
 /// Returns how many tables the draft covers.
 ///
 /// # Errors
