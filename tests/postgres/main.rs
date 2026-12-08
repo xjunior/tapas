@@ -1134,3 +1134,46 @@ async fn names_the_source_and_table_when_the_source_ends_the_connection() -> Res
     drop_databases(&admin, databases).await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_idle_source", "tapas_pg_idle_target"];
+    let admin = create_databases(&base, databases).await?;
+
+    // The target waits in its transaction longer than its idle timeout for the slow source.
+    let config: Config =
+        "samplers:\n  - table: users\n    limit: all\n    where: id <= 2 AND pg_sleep(1) IS NOT NULL\n"
+            .parse()?;
+    let target = Output::Database(format!(
+        "{base}/{}?options=-c%20idle_in_transaction_session_timeout%3D500",
+        databases[1]
+    ));
+    let error = tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/{}", databases[0]),
+        1,
+        &target,
+        Options::default(),
+    )
+    .await
+    .expect_err("the target ends the idle transaction");
+    let message = tapas::report::render(&error);
+    assert!(
+        message.contains("FATAL: terminating connection due to idle-in-transaction timeout"),
+        "gives the server's reason, not just that the connection closed: {message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "the target (postgres://{}/{})",
+            base.rsplit('@').next().expect("the URL has a host"),
+            databases[1]
+        )),
+        "{message}"
+    );
+
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}

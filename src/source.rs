@@ -636,7 +636,11 @@ async fn postgres_rows<S: RowSink>(
     let columns = loop {
         match messages.next().await {
             Some(message) => {
-                if let SimpleQueryMessage::RowDescription(columns) = message.at(reading)? {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => return Err(reading().wrap(connection.why_closed(error).await)),
+                };
+                if let SimpleQueryMessage::RowDescription(columns) = message {
                     break columns;
                 }
             }
@@ -651,7 +655,11 @@ async fn postgres_rows<S: RowSink>(
     let mut sink = start(&names, &kinds)?;
 
     while let Some(message) = messages.next().await {
-        let SimpleQueryMessage::Row(row) = message.at(reading)? else {
+        let message = match message {
+            Ok(message) => message,
+            Err(error) => return Err(reading().wrap(connection.why_closed(error).await)),
+        };
+        let SimpleQueryMessage::Row(row) = message else {
             continue;
         };
         let mut literals = Vec::with_capacity(names.len());

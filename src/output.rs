@@ -17,6 +17,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
+use crate::postgres::Connected;
+
 use crate::activity::{Activity, Commits};
 use crate::endpoint::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
@@ -578,7 +580,7 @@ impl MySqlTarget {
 /// tables' sequences move past the copied rows before the commit.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct PostgresTarget {
-    task: TaskHandle<Result<Client>>,
+    task: TaskHandle<Result<Connected>>,
     footer: String,
     report: WriterReport,
     place: TargetPlace,
@@ -638,6 +640,7 @@ impl PostgresTarget {
                             if transaction == Transaction::Table {
                                 report.committing();
                                 if let Err(error) = client.batch_execute("COMMIT; BEGIN").await {
+                                    let error = client.why_closed(error).await;
                                     let error = place.committing(&checkpoint).wrap(error);
                                     return Err(abandon_postgres(&client, error).await);
                                 }
@@ -670,6 +673,7 @@ impl PostgresTarget {
                     };
                     report.ended(&statement);
                     if let Err(error) = ran {
+                        let error = client.why_closed(error).await;
                         let refusal = postgres_refusal(&client, sql, error, debug).await;
                         let refusal = place.running(&statement).wrap(refusal);
                         return Err(abandon_postgres(&client, refusal).await);
@@ -702,14 +706,14 @@ impl PostgresTarget {
         match outcome {
             Outcome::Keep => {
                 self.report.committing();
-                client
-                    .batch_execute(&self.footer)
-                    .await
-                    .at(|| self.place.at(Step::MovingSequences))?;
-                client
-                    .batch_execute("COMMIT")
-                    .await
-                    .at(|| self.place.at(Step::CommittingRun))?;
+                if let Err(error) = client.batch_execute(&self.footer).await {
+                    let error = client.why_closed(error).await;
+                    return Err(self.place.at(Step::MovingSequences).wrap(error));
+                }
+                if let Err(error) = client.batch_execute("COMMIT").await {
+                    let error = client.why_closed(error).await;
+                    return Err(self.place.at(Step::CommittingRun).wrap(error));
+                }
                 self.report.committed();
             }
             Outcome::Discard => {

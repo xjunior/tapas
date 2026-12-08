@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
-use tokio_postgres::{Client, SimpleQueryMessage};
+use tokio_postgres::SimpleQueryMessage;
 
-use crate::postgres;
+use crate::postgres::{self, Connected};
 use crate::schema::SourceColumn;
 use crate::sql::{self, Dialect, KeyRange};
 
@@ -31,7 +31,7 @@ pub enum Session {
     /// A MySQL server.
     MySql(Conn),
     /// A Postgres server.
-    Postgres(Client),
+    Postgres(Connected),
 }
 
 impl Session {
@@ -63,7 +63,11 @@ impl Session {
     pub async fn execute(&mut self, statement: &str) -> Result<()> {
         match self {
             Self::MySql(connection) => connection.query_drop(statement).await?,
-            Self::Postgres(client) => client.batch_execute(statement).await?,
+            Self::Postgres(client) => {
+                if let Err(error) = client.batch_execute(statement).await {
+                    return Err(client.why_closed(error).await.into());
+                }
+            }
         }
         Ok(())
     }
