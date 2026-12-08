@@ -976,7 +976,7 @@ impl<'query> Batcher<'query> {
         if let Some(ticket) = self.ticket {
             ticket.add_rows(batch.len() as u64);
         }
-        write_batch(
+        let statement = build_statement(
             self.context,
             self.index,
             self.table,
@@ -984,8 +984,15 @@ impl<'query> Batcher<'query> {
             &self.keep,
             &self.sanitize,
             batch,
-        )
-        .await
+        )?;
+        let Some(statement) = statement else {
+            return Ok(());
+        };
+        self.context
+            .output
+            .send(Message::Statement(statement))
+            .await
+            .map_err(|_| output_stopped())
     }
 }
 
@@ -1059,7 +1066,10 @@ fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize>
     positions.unwrap_or_default()
 }
 
-async fn write_batch(
+/// Turns the `batch` of sampler `index`'s rows into one INSERT. Drops the rows the table already
+/// has, remembers the values the table's children need, and replaces the sanitized values. Returns
+/// nothing when no row is left.
+fn build_statement(
     context: &Shared,
     index: usize,
     table: &str,
@@ -1067,7 +1077,7 @@ async fn write_batch(
     keep: &Keep<'_>,
     sanitize: &Placed<'_>,
     batch: Vec<Vec<Vec<u8>>>,
-) -> Result<()> {
+) -> Result<Option<Statement>> {
     // Reused for every composite key of the batch.
     let mut tuple: Vec<u8> = Vec::new();
 
@@ -1133,27 +1143,22 @@ async fn write_batch(
         }
     }
 
-    if !rows.is_empty() {
-        let on_conflict = match context.options.on_conflict {
-            Conflict::Fail => OnConflict::Fail,
-            Conflict::Skip => OnConflict::Skip,
-            Conflict::Update => OnConflict::Update {
-                key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
-            },
-        };
-        let sql = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
-        let statement = Statement {
-            sql,
-            sampler: Some(index),
-            rows: rows.len(),
-        };
-        context
-            .output
-            .send(Message::Statement(statement))
-            .await
-            .map_err(|_| output_stopped())?;
+    if rows.is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    let on_conflict = match context.options.on_conflict {
+        Conflict::Fail => OnConflict::Fail,
+        Conflict::Skip => OnConflict::Skip,
+        Conflict::Update => OnConflict::Update {
+            key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
+        },
+    };
+    let sql = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
+    Ok(Some(Statement {
+        sql,
+        sampler: Some(index),
+        rows: rows.len(),
+    }))
 }
 
 /// Remembers the value `row` holds in a kept column in `keys`: its literal, or for a composite
