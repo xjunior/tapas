@@ -30,8 +30,8 @@ docker rm -f tapas-mysql tapas-postgres
 ```
 
 The database tests live in two binaries, `tests/mysql` and `tests/postgres`, so CI can run each against its own
-database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/support.rs` holds what the MySQL tests
-share: sampling a seeded database into an empty one, and a few queries.
+database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/main.rs` only lists the MySQL modules, and
+`tests/mysql/support.rs` holds what they share: sampling a seeded database into an empty one, and a few queries.
 
 | Test | Covers |
 | --- | --- |
@@ -50,7 +50,8 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/make_ready.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/make_ready.rs` does the same on Postgres, where the tables are built from the catalogs. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
-| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
+| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. `postgres/board.rs` checks that the activity counts the rows the writer ran into a Postgres target and says when it commits. |
+| `mysql/scheduler.rs` | A writer that falls behind: waiting tables still start, every checkpoint still arrives after its statements, and a query or commit that waits for the writer says so until it catches up. |
 | `mysql/forecast.rs` | The size forecast `plan --source` works out from the source's statistics. `postgres/forecast.rs` does the same on Postgres. |
 | `mysql/explain.rs` | `plan --explain`: how the source says it would run each query. |
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
