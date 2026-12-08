@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::plan::ForeignKey;
+use crate::config::{ColumnRef, Columns};
 
 /// The base tables of the source's current database or schema.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,6 +33,20 @@ pub struct SourceColumn {
     /// Its type as the source's catalog names it, in lowercase: `bigint` and `datetime` in
     /// MySQL, `bigint` and `timestamp without time zone` in Postgres.
     pub data_type: String,
+}
+
+/// A foreign key of the source database: the rows of `table` point at rows of `parent` through
+/// `columns`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignKey {
+    /// The constraint's name.
+    pub name: String,
+    /// The table that holds the key.
+    pub table: String,
+    /// The key's columns in `table`.
+    pub columns: Columns,
+    /// The parent table, and its columns, paired with `columns` by position.
+    pub parent: ColumnRef,
 }
 
 /// The types that hold numbers, in either database, so a text value can't fill them.

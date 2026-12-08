@@ -16,8 +16,8 @@ use xxhash_rust::xxh3;
 use crate::config::{Columns, Sampler};
 use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
 use crate::fake::Fake;
-use crate::plan::{ForeignKey, Plan};
-use crate::schema;
+use crate::plan::Plan;
+use crate::schema::{self, ForeignKey};
 use crate::sql::{self, Dialect, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake

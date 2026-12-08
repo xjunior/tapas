@@ -22,10 +22,11 @@ use crate::lint::schema_warnings;
 use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
-use crate::plan::{ForeignKey, Plan};
+use crate::plan::Plan;
 use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
 use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
+use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::source::Source;
 use crate::sql::{self, Dialect};

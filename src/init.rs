@@ -6,8 +6,7 @@ use std::fmt::Write;
 
 use anyhow::{Result, bail};
 
-use crate::plan::ForeignKey;
-use crate::schema::{self, Schema, SourceTable};
+use crate::schema::{self, ForeignKey, Schema, SourceTable};
 use crate::sensitive::{self, Sensitive};
 use crate::sql::{self, Dialect};
 
