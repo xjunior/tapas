@@ -1,8 +1,8 @@
 //! Everything one database does differently from the other, and the types that pick one.
 
 pub(crate) mod dialect;
-mod endpoint;
-mod mysql;
+pub(crate) mod endpoint;
+pub(crate) mod mysql;
 pub(crate) mod postgres;
 
 pub use dialect::{

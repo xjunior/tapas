@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts};
 use tokio_postgres::SimpleQueryMessage;
 
+use crate::db::mysql;
 use crate::db::postgres::{self, Connected};
 use crate::db::{Endpoint, Side};
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
@@ -46,30 +47,14 @@ impl Session {
     /// Connects to the `dialect` database at `url`.
     pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
         let endpoint = Endpoint::parse(url).context(ParsingUrl(Side::Target))?;
-        let at = |step| At {
-            side: Side::Target,
-            endpoint: endpoint.clone(),
-            step,
-        };
         let connection = match dialect {
-            Dialect::MySql => {
-                let options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
-                let mut connection = Conn::new(options)
-                    .await
-                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
-                connection
-                    .query_drop("SET NAMES utf8mb4")
-                    .await
-                    .at(|| at(Step::SettingUp))?;
-                Connection::MySql(connection)
-            }
-            Dialect::Postgres => {
-                let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
-                let client = postgres::connect(&config)
-                    .await
-                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
-                Connection::Postgres(client)
-            }
+            Dialect::MySql => Connection::MySql(
+                mysql::connect::connect(url, Side::Target, &endpoint, Purpose::Sanitizing).await?,
+            ),
+            Dialect::Postgres => Connection::Postgres(
+                postgres::connect::connect(url, Side::Target, &endpoint, Purpose::Sanitizing)
+                    .await?,
+            ),
         };
         Ok(Self {
             connection,

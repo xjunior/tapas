@@ -7,23 +7,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use mysql_async::consts::ColumnType;
-use mysql_async::{Opts, OptsBuilder, PoolConstraints, PoolOpts, Row, Value};
+use mysql_async::{Row, Value};
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
-use crate::db::postgres;
 use crate::db::{Endpoint, Side};
+use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::schema::{ColumnInfo, ForeignKey, Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, ColumnDefinition, Dialect, Kind};
-
-/// Session settings for every Postgres source connection: it only reads, and writes values as
-/// text that reads back exactly the same: ISO dates, floats with every digit, and backslashes as
-/// plain characters.
-const POSTGRES_SETTINGS: &str = "-c default_transaction_read_only=on \
-                                 -c standard_conforming_strings=on \
-                                 -c DateStyle=ISO -c IntervalStyle=postgres \
-                                 -c extra_float_digits=1";
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
 pub trait RowSink {
@@ -81,27 +73,12 @@ impl Source {
     }
 
     fn pools(dialect: Dialect, url: &str, connections: usize) -> Result<Pools> {
-        match dialect {
-            Dialect::MySql => {
-                let connection_options = Opts::from_url(url)?;
-                let constraints =
-                    PoolConstraints::new(1, connections.max(1)).context("pool size")?;
-                let connection_options = OptsBuilder::from_opts(connection_options)
-                    .pool_opts(PoolOpts::default().with_constraints(constraints))
-                    // tapas only reads; make sure of it.
-                    .setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
-                Ok(Pools::MySql(mysql_async::Pool::new(connection_options)))
-            }
+        Ok(match dialect {
+            Dialect::MySql => Pools::MySql(mysql::connect::read_only_pool(url, connections)?),
             Dialect::Postgres => {
-                let mut config = postgres::config(url)?;
-                let settings = match config.get_options() {
-                    Some(own) => format!("{own} {POSTGRES_SETTINGS}"),
-                    None => POSTGRES_SETTINGS.to_string(),
-                };
-                config.options(settings);
-                Ok(Pools::Postgres(postgres::Pool::new(config, connections)))
+                Pools::Postgres(postgres::connect::read_only_pool(url, connections)?)
             }
-        }
+        })
     }
 
     /// Runs `query` on the source, which reads rows of `table`, and feeds its rows to a sink.

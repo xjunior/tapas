@@ -13,12 +13,13 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
+use crate::db::mysql;
 use crate::db::postgres::{self, Connected};
 use crate::db::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
@@ -577,14 +578,8 @@ impl MySqlTarget {
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let connection_options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
-        let mut connection = Conn::new(connection_options)
-            .await
-            .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
-        connection
-            .query_drop("SET NAMES utf8mb4")
-            .await
-            .at(|| place.at(Step::SettingUp))?;
+        let mut connection =
+            mysql::connect::connect(url, Side::Target, &place.endpoint, Purpose::Writing).await?;
         connection
             .query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0")
             .await
@@ -735,10 +730,9 @@ impl PostgresTarget {
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
-        let client = postgres::connect(&config)
-            .await
-            .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
+        let client =
+            postgres::connect::connect(url, Side::Target, &place.endpoint, Purpose::Writing)
+                .await?;
         let header = str::from_utf8(sql::file_header(Dialect::Postgres))
             .expect("the Postgres header is ASCII");
         client

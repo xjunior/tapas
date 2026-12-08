@@ -14,7 +14,8 @@ use crate::advice::explain::{Scan, report};
 use crate::advice::init;
 use crate::advice::lint::schema_warnings;
 use crate::config::Config;
-use crate::db::{Endpoint, Side};
+use crate::db::Side;
+use crate::db::endpoint::{dialect_of, same_database};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::output::{
@@ -855,23 +856,6 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
         source.dialect(),
         seed.unwrap_or_else(Seed::random),
     )
-}
-
-/// Returns the dialect of the database at `url`, the `what` URL, or says which schemes work.
-fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
-    match Dialect::from_url(url) {
-        Some(dialect) => Ok(dialect),
-        None => bail!("the {what} URL must start with mysql:// or postgres://"),
-    }
-}
-
-/// Returns whether two URLs point at the same database on the same server.
-#[must_use]
-fn same_database(first: &str, second: &str) -> bool {
-    match (Endpoint::parse(first), Endpoint::parse(second)) {
-        (Some(first), Some(second)) => first.is_same_database(&second),
-        (None, _) | (_, None) => false,
-    }
 }
 
 #[cfg(test)]

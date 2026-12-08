@@ -7,7 +7,7 @@ use anyhow::Result;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_postgres::Config;
 
-use super::connect::{Connected, connect};
+use super::connect::{Connected, open};
 use crate::lock::lock;
 
 /// Connections to one database, opened as they're needed, at most a set number at once, and
@@ -47,7 +47,7 @@ impl Pool {
         let idle = lock(&self.inner.idle).pop();
         let client = match idle {
             Some(client) if !client.is_closed() => client,
-            Some(_) | None => connect(&self.inner.config).await?,
+            Some(_) | None => open(&self.inner.config).await?,
         };
         Ok(Connection {
             pool: self,

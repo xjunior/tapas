@@ -1,31 +1,89 @@
-//! Connecting to Postgres: TLS when the server offers it, and the reason a server gives for
-//! closing.
+//! Reading a Postgres URL, and connecting to the server it names: over TLS when the server offers
+//! it, keeping the reason the server gives for closing.
 
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio::sync::oneshot;
 use tokio::time;
+use tokio_postgres::config::Host;
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use super::Pool;
+use crate::db::endpoint::Address;
+use crate::db::{Endpoint, Side};
 use crate::lock::lock;
+use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
+
+/// Session settings for every Postgres source connection: it only reads, and writes values as
+/// text that reads back exactly the same: ISO dates, floats with every digit, and backslashes as
+/// plain characters.
+const SOURCE_SETTINGS: &str = "-c default_transaction_read_only=on \
+                               -c standard_conforming_strings=on \
+                               -c DateStyle=ISO -c IntervalStyle=postgres \
+                               -c extra_float_digits=1";
 
 /// Parses a `postgres://` URL.
-pub fn config(url: &str) -> Result<Config> {
+fn config(url: &str) -> Result<Config> {
     Ok(Config::from_str(url)?)
+}
+
+/// Reads where the server at `url` is, or nothing when the URL doesn't parse.
+pub(in crate::db) fn address(url: &str) -> Option<Address> {
+    let config = config(url).ok()?;
+    let host = match config.get_hosts().first() {
+        Some(Host::Tcp(name)) => name.clone(),
+        #[cfg(unix)]
+        Some(Host::Unix(path)) => path.display().to_string(),
+        None => "localhost".to_string(),
+    };
+    Some(Address {
+        host,
+        port: config.get_ports().first().copied().unwrap_or(5432),
+        database: config.get_dbname().map(str::to_string),
+        implied_database: config.get_user().map(str::to_string),
+    })
+}
+
+/// Prepares connections to the database at `url`, at most `connections` at once, each only
+/// allowed to read. Nothing connects until the first query.
+pub(crate) fn read_only_pool(url: &str, connections: usize) -> Result<Pool> {
+    let mut config = config(url)?;
+    let settings = match config.get_options() {
+        Some(own) => format!("{own} {SOURCE_SETTINGS}"),
+        None => SOURCE_SETTINGS.to_string(),
+    };
+    config.options(settings);
+    Ok(Pool::new(config, connections))
 }
 
 /// How long a failed query waits for the reason the server gave for ending the connection. The
 /// connection closes its channels before it hands the reason over, so the two race.
 const REASON_WAIT: Duration = Duration::from_millis(200);
 
+/// Opens one connection to the database at `url`, on `side` at `endpoint`, for `purpose`, like
+/// [`open`].
+pub(crate) async fn connect(
+    url: &str,
+    side: Side,
+    endpoint: &Endpoint,
+    purpose: Purpose,
+) -> Result<Connected> {
+    let config = config(url).context(ParsingUrl(side))?;
+    open(&config).await.at(|| At {
+        side,
+        endpoint: endpoint.clone(),
+        step: Step::Connecting(purpose),
+    })
+}
+
 /// Connects with `config`, over TLS if the server offers it, unless its `sslmode` says
 /// otherwise. The connection closes once the client is dropped.
-pub async fn connect(config: &Config) -> Result<Connected> {
+pub async fn open(config: &Config) -> Result<Connected> {
     let (client, connection) = config
         .connect(MakeRustlsConnect::with_webpki_roots())
         .await?;
