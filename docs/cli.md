@@ -7,6 +7,7 @@ on a real database, read the [tuning guide](tuning.md).
 tapas [run] <CONFIGS>... --source <URL> (-o <FILE> | --target <URL>) [OPTIONS]
 tapas plan <CONFIGS>... [OPTIONS]
 tapas validate <CONFIGS>... [OPTIONS]
+tapas sanitize <CONFIGS>... --target <URL> (--yes --secret <TEXT> | --dry-run | -o <FILE>) [OPTIONS]
 tapas init --source <URL> [-o <FILE>] [--force]
 ```
 
@@ -15,10 +16,11 @@ tapas init --source <URL> [-o <FILE>] [--force]
 | [`tapas run`](#tapas-run) | Extracts the sample into a SQL file or another database. The default. |
 | [`tapas plan`](#tapas-plan) | Prints the tables and queries a run would use, and forecasts the sample's size. |
 | [`tapas validate`](#tapas-validate) | Checks the configs, and with `--source`, compares them with the schema. |
+| [`tapas sanitize`](#tapas-sanitize) | Sanitizes a database in place with the `sanitize:` rules, or writes the SQL that does. |
 | [`tapas init`](#tapas-init) | Drafts a config from the source's schema. |
 
 `run` is the default, so `tapas tapas.yml -o sample.sql` is `tapas run tapas.yml -o sample.sql`. A config file named
-like a subcommand (`run`, `plan`, `validate`, `init` or `help`) needs a path, as in `tapas run ./plan`.
+like a subcommand (`run`, `plan`, `validate`, `sanitize`, `init` or `help`) needs a path, as in `tapas run ./plan`.
 
 `<CONFIGS>` are YAML files, or glob patterns in quotes, such as `'apps/**/tapas.yml'`, which tapas expands itself.
 
@@ -678,6 +680,53 @@ status 1 and `Error: --strict: 2 warnings found`.
 - Without `--since`, it leaves out what the window adds, so it can miss an error such as a row limit on a sampler in a
   cycle. Give it the run's `--since`, or use `tapas plan`.
 
+## `tapas sanitize`
+
+Sanitizes a database in place with the `sanitize:` rules of your configs. It rewrites every table the rules cover, whole,
+with `UPDATE`s: no sampling and no extraction. Use it on a full copy of production, such as a QA restore, so the rules
+that clean a sample also clean the copy. [How it works](sanitization.md#sanitizing-in-place) explains the replacements.
+
+It is destructive, so it makes you say what to do with the SQL. Choose one of these.
+
+| Option | Meaning |
+| --- | --- |
+| `--yes` | Run the `UPDATE`s on `--target`. This changes its data for good, and needs `--secret`. |
+| `--dry-run` | Print the SQL that `--yes` would run to stdout, and change nothing. |
+| `-o`, `--output <FILE>` | Write the SQL to a script you run later, gzipped when the path ends in `.gz`. |
+
+| Option | Meaning |
+| --- | --- |
+| `--target <URL>` | The database to sanitize. Required. Also read from `TAPAS_TARGET_URL`. In every mode tapas reads its tables, columns and keys; only `--yes` writes. |
+| `--secret <TEXT>` | The text that fakes start from. Needed with `--yes`. Also read from `TAPAS_SANITIZE_SECRET`. |
+| `--transaction <run\|table>` | `run` (default) commits once, when every table worked, so a failure leaves the database as it was. `table` commits as each table finishes, so a failed run keeps the tables it finished and a re-run does the rest. |
+| `--slice-rows <N>` | Rows per `UPDATE` for a table with a whole-number primary key. Default 50000. |
+
+```sh
+tapas sanitize tapas.yml --target mysql://root@qa-db/shop --dry-run | less          # read what it would do
+tapas sanitize tapas.yml --target mysql://root@qa-db/shop -o sanitize.sql           # or keep it as a script
+TAPAS_SANITIZE_SECRET=... tapas sanitize tapas.yml --target mysql://root@qa-db/shop --yes
+```
+
+```console
+$ tapas sanitize tapas.yml --target mysql://root@qa-db/shop --yes
+sanitized 3 tables in 41.20s
+```
+
+- Samplers are ignored, so a file that has only `sanitize:` is enough.
+- It refuses to start when a rule names a table or column the database lacks, when a reference follows a sanitized
+  column, or when a rule can't hold in its column. A reference is a foreign key, or a `deps` or `of` in your configs.
+  The messages are those of [Sanitization](sanitization.md#checks).
+- A table is cut into slices by its primary key when that is one column of whole numbers. tapas reads those key values
+  to find where each slice ends, never any other column. Another table is one `UPDATE`.
+- Each finished table is noted in `_tapas_sanitized`, which tapas creates in `--target`. A second run skips the tables
+  it finds there and says so, so a database is never sanitized twice. Drop the table to start over, after you restore
+  the original data.
+- The script and `--dry-run` never contain the secret. They `SET` it from a placeholder, `<your secret>`, that you
+  replace before you run the script. A script run once is noted the same way, so a second run fails at the first
+  table.
+- Stopping tapas, or losing the connection, rolls back what isn't committed. With `--transaction run` that is
+  everything.
+
 ## `tapas init`
 
 Writes a starter config from the source's schema. It reads the catalogs only, never a row, so it's safe on a large
@@ -710,8 +759,9 @@ Each choice in the draft has a comment saying why, such as
 | Variable | Flag | Used by |
 | --- | --- | --- |
 | `TAPAS_SOURCE_URL` | `--source` | `run`, `plan`, `validate`, `init` |
-| `TAPAS_TARGET_URL` | `--target` | `run` |
+| `TAPAS_TARGET_URL` | `--target` | `run`, `sanitize` |
 | `TAPAS_SANITIZE_SEED` | `--sanitize-seed` | `run` |
+| `TAPAS_SANITIZE_SECRET` | `--secret` | `sanitize` |
 
 ```sh
 export TAPAS_SOURCE_URL='mysql://user:password@host:3306/shop'

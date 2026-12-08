@@ -31,6 +31,8 @@ tapas tapas.yml --since '2 weeks' --source mysql://user:password@host:3306/shop 
 - One config fits many sizes. Use `--since '2 weeks'` for a laptop and `--since '3 months'` for a review environment.
 - Personal data disappears. tapas swaps emails, names, SSNs and more for fakes that look real. The same email gets the
   same fake everywhere it appears, so data that matched still matches.
+- Sanitize a copy too. `tapas sanitize` applies the same rules in place to a full database, or writes them as a SQL
+  script, so one `tapas.yml` defines what gets cleaned everywhere.
 - You check before you run. `tapas validate` flags columns that look personal but have no sanitize rule, and tables
   nothing samples. `tapas plan` prints every query and forecasts the sample's size, without reading a row.
 - It runs fast. Independent tables, samplers and chunks run at once over a pool of read-only connections, and rows

@@ -5,7 +5,8 @@ edit a config. To choose limits for your tables, read the [tuning guide](tuning.
 [Command line](cli.md), and the `sanitize:` rules in [Sanitization](sanitization.md).
 
 The examples use the shop from the tuning guide, where `orders.user_id` has a foreign key to `users` and
-`orders.shipping_address_id` has none. A config has three top-level keys, and only `samplers` is required:
+`orders.shipping_address_id` has none. A config has three top-level keys, and a run needs `samplers`. [`tapas sanitize`](cli.md#tapas-sanitize) reads only
+`sanitize` and ignores the rest:
 
 ```yaml
 foreign_keys: true                # follow the source's foreign keys; the default

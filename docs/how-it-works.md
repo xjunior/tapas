@@ -97,6 +97,20 @@ Cycles run in rounds. In `users.referred_by_id → users.id` no row comes first.
 queries that follow it, each time with only the values it found since the last round. When a round adds nothing, the
 cycle is closed.
 
+## Sanitizing in place
+
+`tapas sanitize` skips the sampling. It reads the database's tables, columns and keys, applies the `sanitize:` rules to
+each table, and either runs the `UPDATE`s or writes them to a script.
+
+1. Resolve. tapas matches every rule and glob against the real columns, in one query, and refuses a rule that names
+   something missing or breaks a reference.
+2. Slice. A table with a whole-number primary key is cut into key ranges, which tapas finds with a keyset query, so an
+   `UPDATE` touches a bounded number of rows through the key's index, and nothing pages with `OFFSET`.
+3. Update. Each slice is one `UPDATE`, in one transaction for the run or one for each table. A table's first statement
+   notes it in `_tapas_sanitized`, so finishing it twice is refused.
+
+See [Sanitizing in place](sanitization.md#sanitizing-in-place) for what the replacements are.
+
 ## Safe by construction
 
 - No row appears twice. Where a table can get the same row from two places, tapas drops the repeats, matching rows by

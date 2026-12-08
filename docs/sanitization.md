@@ -181,6 +181,44 @@ when any of these happens.
 `tapas validate` doesn't make these checks; only a run does. `tapas plan` lists each table's own rules, but not which
 columns the globs match.
 
+## Sanitizing in place
+
+[`tapas sanitize`](cli.md#tapas-sanitize) applies the same `sanitize:` rules to a whole database, so one `tapas.yml`
+defines what is cleaned in a sample and in a QA restore. It writes `UPDATE`s, and the database makes every replacement.
+
+```yaml
+sanitize:
+  columns:
+    "*email*": { fake: email }
+  tables:
+    users:
+      ssn: { fake: ssn }
+      password_digest: { value: Redacted }
+```
+
+```sql
+-- MySQL
+UPDATE `users` SET
+  `email` = CASE WHEN `email` IS NULL OR `email` = '' THEN `email` ELSE LEFT(CONCAT(ELT(1 + MOD(…), 'ada', …), '.', …,
+            SUBSTRING(SHA2(CONCAT(@tapas_secret, ':email:', LOWER(CAST(`email` AS CHAR))), 256), 33, 12),
+            '@example.', ELT(1 + MOD(…), 'com', 'net', 'org')), 255) END,
+  `password_digest` = CASE WHEN `password_digest` IS NULL OR `password_digest` = '' THEN `password_digest`
+                      ELSE 'Redacted' END
+WHERE `id` > 50000 AND `id` <= 100000;
+```
+
+- `null`, `value`, `template` and `keep` mean what they do in a sample. `NULL` and empty text stay as they are.
+- A fake is a SHA-256 of the secret, the fake's name and the lowercased value, which picks from the same lists and
+  ranges as [Fake values](#fake-values). There is no `RAND()`. The same value and secret give the same fake in every
+  row, table and run, so joins on a sanitized column still match, and `--secret` is what keeps it secret. Without
+  the secret, nobody can fake candidate values and match them against the result.
+- These fakes aren't the ones `tapas run` makes. `run` makes its fakes in Rust from `--sanitize-seed`, and `sanitize`
+  makes them in SQL from `--secret`, so the same email gets a different fake from each.
+- A fake is cut to its column's length. A Postgres column of another type, such as `date`, `bytea` or a number,
+  gets a cast from the text the fake makes.
+- A rule that matches a column a reference follows is refused, as in a run. References come from the database's
+  foreign keys, on both sides, and from the `deps` and `of` of your configs.
+
 ## How values are written
 
 tapas writes fixed and fake values as quoted strings. A template becomes SQL that the database runs as it loads the
