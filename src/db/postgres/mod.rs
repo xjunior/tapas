@@ -4,6 +4,7 @@ pub(crate) mod catalog;
 pub(crate) mod connect;
 pub(crate) mod pool;
 pub(crate) mod rows;
+pub(crate) mod session;
 pub(crate) mod syntax;
 
 pub(crate) use connect::Connected;

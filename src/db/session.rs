@@ -2,8 +2,6 @@
 
 use anyhow::{Context, Result};
 use mysql_async::Conn;
-use mysql_async::prelude::Queryable;
-use tokio_postgres::SimpleQueryMessage;
 
 use crate::db::mysql;
 use crate::db::postgres::{self, Connected};
@@ -60,33 +58,37 @@ impl Session {
     /// Runs `statement`, and returns the driver's error.
     pub(crate) async fn run(&mut self, statement: &str) -> Result<()> {
         match &mut self.connection {
-            Connection::MySql(connection) => connection.query_drop(statement).await?,
-            Connection::Postgres(client) => {
-                if let Err(error) = client.batch_execute(statement).await {
-                    return Err(client.why_closed(error).await.into());
-                }
+            Connection::MySql(connection) => {
+                mysql::session::execute(connection, statement.as_bytes()).await?;
             }
+            Connection::Postgres(client) => postgres::session::execute(client, statement).await?,
         }
         Ok(())
+    }
+
+    /// Returns the rows `query`, the work of `step`, returns, with every value as text. For small
+    /// answers: rows of data stream through a [`Source`](super::Source).
+    pub async fn text_rows(&mut self, query: &str, step: Step) -> Result<Vec<Vec<Option<String>>>> {
+        let rows = match &mut self.connection {
+            Connection::MySql(connection) => mysql::session::text_rows(connection, query).await,
+            Connection::Postgres(client) => {
+                match postgres::session::text_rows(client, query).await {
+                    Ok(rows) => Ok(rows),
+                    Err(error) => Err(client.why_closed(error).await.into()),
+                }
+            }
+        };
+        rows.at(|| self.at(step))
     }
 
     /// Returns the first column of every row `query`, the work of `step`, returns, leaving out
     /// NULLs.
     pub async fn column_of(&mut self, query: &str, step: Step) -> Result<Vec<String>> {
-        let values = match &mut self.connection {
-            Connection::MySql(connection) => connection.query(query).await.map_err(Into::into),
-            Connection::Postgres(client) => match client.simple_query(query).await {
-                Ok(messages) => Ok(messages
-                    .iter()
-                    .filter_map(|message| match message {
-                        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
-                        _ => None,
-                    })
-                    .collect()),
-                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
-            },
-        };
-        values.at(|| self.at(step))
+        let rows = self.text_rows(query, step).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| row.into_iter().next().flatten())
+            .collect())
     }
 
     /// Returns the two columns of the first row `query`, the work of `step`, returns, as text.
@@ -95,21 +97,10 @@ impl Session {
         query: &str,
         step: Step,
     ) -> Result<Option<(Option<String>, Option<String>)>> {
-        let pair = match &mut self.connection {
-            Connection::MySql(connection) => {
-                connection.query_first(query).await.map_err(Into::into)
-            }
-            Connection::Postgres(client) => match client.simple_query(query).await {
-                Ok(messages) => Ok(messages.iter().find_map(|message| match message {
-                    SimpleQueryMessage::Row(row) => {
-                        let text = |index: usize| row.get(index).map(str::to_string);
-                        Some((text(0), text(1)))
-                    }
-                    _ => None,
-                })),
-                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
-            },
-        };
-        pair.at(|| self.at(step))
+        let rows = self.text_rows(query, step).await?;
+        Ok(rows.into_iter().next().map(|row| {
+            let mut values = row.into_iter();
+            (values.next().flatten(), values.next().flatten())
+        }))
     }
 }

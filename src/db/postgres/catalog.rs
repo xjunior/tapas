@@ -4,41 +4,28 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
-use tokio_postgres::SimpleQueryMessage;
 
-use super::Pool;
 use crate::db::source::Source;
-use crate::report::{AtExt, Catalog, Step};
+use crate::report::Catalog;
 use crate::sql::{Dialect, identifier, identifiers};
 
 /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, built from the
 /// catalogs: the columns, their types, defaults and NOT NULL, and the primary key, and no other
 /// index or constraint.
-pub(crate) async fn definitions(
-    source: &Source,
-    pool: &Pool,
-    tables: &[&str],
-) -> Result<Vec<String>> {
-    let messages = pool
-        .get()
-        .await
-        .at(|| source.connecting_for(Catalog::Definitions))?
-        .simple_query(POSTGRES_DEFINITIONS_QUERY)
-        .await
-        .at(|| source.at(Step::Catalog(Catalog::Definitions)))?;
+pub(crate) async fn definitions(source: &Source, tables: &[&str]) -> Result<Vec<String>> {
+    let rows = source
+        .text_rows(POSTGRES_DEFINITIONS_QUERY, Catalog::Definitions)
+        .await?;
     let mut columns: BTreeMap<String, Vec<ColumnDefinition>> = BTreeMap::new();
-    for message in messages {
-        // Every value comes as text.
-        let SimpleQueryMessage::Row(row) = message else {
-            continue;
-        };
-        let text = |index: usize| row.get(index).unwrap_or_default().to_string();
+    for row in &rows {
+        let value = |index: usize| row.get(index).and_then(Option::as_deref);
+        let text = |index: usize| value(index).unwrap_or_default().to_string();
         columns.entry(text(0)).or_default().push(ColumnDefinition {
             name: text(1),
             data_type: text(2),
-            not_null: row.get(3) == Some("1"),
-            default: row.get(4).map(str::to_string),
-            identity: row.get(5) == Some("1"),
+            not_null: value(3) == Some("1"),
+            default: value(4).map(str::to_string),
+            identity: value(5) == Some("1"),
         });
     }
     let primary_keys = source.primary_keys().await?;

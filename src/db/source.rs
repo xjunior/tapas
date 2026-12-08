@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
 use crate::db::{Endpoint, Side};
@@ -161,53 +160,23 @@ impl Source {
 
     /// Returns the columns of `tables` in the current database, per table, in their order.
     pub async fn columns(&self, tables: &[&str]) -> Result<BTreeMap<String, Vec<ColumnInfo>>> {
-        use mysql_async::prelude::Queryable;
-
         let query = sql::columns_query(self.dialect(), tables);
+        let query = str::from_utf8(&query).context("table names are UTF-8")?;
+        let rows = self.text_rows(query, Catalog::Columns).await?;
         let mut columns: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
-        let mut add = |table: String, name: String, data_type: &str, max_chars: Option<u64>| {
+        for row in &rows {
+            let max_chars: Option<u64> = value(row, 3)
+                .map(str::parse)
+                .transpose()
+                .context("reading a column's length")?;
             columns
-                .entry(table)
+                .entry(text(row, 0))
                 .or_default()
-                .push(ColumnInfo::new(name, data_type, max_chars));
-        };
-        match &self.pools {
-            Pools::MySql(pool) => {
-                let mut connection = pool
-                    .get_conn()
-                    .await
-                    .at(|| self.connecting_for(Catalog::Columns))?;
-                let rows: Vec<(String, String, String, Option<u64>)> = connection
-                    .query(query.as_slice())
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::Columns)))?;
-                for (table, name, data_type, max_chars) in rows {
-                    add(table, name, &data_type, max_chars);
-                }
-            }
-            Pools::Postgres(pool) => {
-                let query = str::from_utf8(&query).context("table names are UTF-8")?;
-                let messages = pool
-                    .get()
-                    .await
-                    .at(|| self.connecting_for(Catalog::Columns))?
-                    .simple_query(query)
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::Columns)))?;
-                for message in messages {
-                    // Every value comes as text.
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
-                    let max_chars: Option<u64> = row
-                        .get(3)
-                        .map(str::parse)
-                        .transpose()
-                        .context("reading a column's length")?;
-                    add(text(0), text(1), row.get(2).unwrap_or_default(), max_chars);
-                }
-            }
+                .push(ColumnInfo::new(
+                    text(row, 1),
+                    value(row, 2).unwrap_or_default(),
+                    max_chars,
+                ));
         }
         Ok(columns)
     }
@@ -216,60 +185,23 @@ impl Source {
     /// foreign keys and the row counts the source estimates, from its catalogs alone: no table is
     /// read.
     pub async fn schema(&self) -> Result<Schema> {
-        use mysql_async::prelude::Queryable;
-
         let query = sql::schema_query(self.dialect());
-        let rows: Vec<SchemaQueryRow> = match &self.pools {
-            Pools::MySql(pool) => pool
-                .get_conn()
-                .await
-                .at(|| self.connecting_for(Catalog::Tables))?
-                .query(query)
-                .await
-                .at(|| self.at(Step::Catalog(Catalog::Tables)))?,
-            Pools::Postgres(pool) => {
-                let messages = pool
-                    .get()
-                    .await
-                    .at(|| self.connecting_for(Catalog::Tables))?
-                    .simple_query(query)
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::Tables)))?;
-                let mut rows = Vec::new();
-                for message in messages {
-                    // Every value comes as text.
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
-                    // Negative: Postgres has no statistics for the table yet.
-                    let estimate: Option<i64> = row
-                        .get(3)
-                        .map(str::parse)
-                        .transpose()
-                        .context("reading a table's estimated rows")?;
-                    let estimate = estimate.and_then(|rows| u64::try_from(rows).ok());
-                    rows.push((
-                        text(0),
-                        row.get(1).map(str::to_string),
-                        row.get(2).map(str::to_string),
-                        estimate,
-                    ));
-                }
-                rows
-            }
-        };
-        let rows = rows
-            .into_iter()
-            .map(|(table, name, data_type, estimated_rows)| SchemaRow {
-                table,
-                column: name.map(|name| SourceColumn {
-                    name,
-                    data_type: data_type.unwrap_or_default().to_lowercase(),
+        let mut rows = Vec::new();
+        for row in &self.text_rows(query, Catalog::Tables).await? {
+            // Negative: the database has no statistics for the table yet.
+            let estimate: Option<i64> = value(row, 3)
+                .map(str::parse)
+                .transpose()
+                .context("reading a table's estimated rows")?;
+            rows.push(SchemaRow {
+                table: text(row, 0),
+                column: value(row, 1).map(|name| SourceColumn {
+                    name: name.to_string(),
+                    data_type: value(row, 2).unwrap_or_default().to_lowercase(),
                 }),
-                estimated_rows,
-            })
-            .collect();
+                estimated_rows: estimate.and_then(|rows| u64::try_from(rows).ok()),
+            });
+        }
         Ok(Schema::from_rows(rows)
             .with_keys(self.primary_keys().await?, self.foreign_keys().await?))
     }
@@ -277,75 +209,52 @@ impl Source {
     /// Returns the foreign keys between tables of the current database, which a sample follows
     /// like `deps`. A key over several columns is one entry.
     pub async fn foreign_keys(&self) -> Result<Vec<ForeignKey>> {
-        use mysql_async::prelude::Queryable;
-
         let query = sql::foreign_keys_query(self.dialect());
-        let rows: Vec<(String, String, String, String, String)> = match &self.pools {
-            Pools::MySql(pool) => pool
-                .get_conn()
-                .await
-                .at(|| self.connecting_for(Catalog::ForeignKeys))?
-                .query(query)
-                .await
-                .at(|| self.at(Step::Catalog(Catalog::ForeignKeys)))?,
-            Pools::Postgres(pool) => {
-                let messages = pool
-                    .get()
-                    .await
-                    .at(|| self.connecting_for(Catalog::ForeignKeys))?
-                    .simple_query(query)
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::ForeignKeys)))?;
-                let mut rows = Vec::new();
-                for message in messages {
-                    // Every value comes as text.
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
-                    rows.push((text(0), text(1), text(2), text(3), text(4)));
-                }
-                rows
-            }
-        };
+        let rows = self.text_rows(query, Catalog::ForeignKeys).await?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                let text = |index| text(row, index);
+                (text(0), text(1), text(2), text(3), text(4))
+            })
+            .collect();
         Ok(group_foreign_keys(rows))
     }
 
     /// Returns the primary key columns of every table in the current database, in key order.
     /// A table without a primary key has no entry.
     pub async fn primary_keys(&self) -> Result<BTreeMap<String, Vec<String>>> {
-        use mysql_async::prelude::Queryable;
-
         let query = sql::primary_keys_query(self.dialect());
-        let rows: Vec<(String, String)> = match &self.pools {
-            Pools::MySql(pool) => pool
-                .get_conn()
-                .await
-                .at(|| self.connecting_for(Catalog::PrimaryKeys))?
-                .query(query)
-                .await
-                .at(|| self.at(Step::Catalog(Catalog::PrimaryKeys)))?,
-            Pools::Postgres(pool) => {
-                let messages = pool
-                    .get()
-                    .await
-                    .at(|| self.connecting_for(Catalog::PrimaryKeys))?
-                    .simple_query(query)
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::PrimaryKeys)))?;
-                let mut rows = Vec::new();
-                for message in messages {
-                    // Every value comes as text.
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
-                    rows.push((text(0), text(1)));
-                }
-                rows
-            }
-        };
+        let rows = self.text_rows(query, Catalog::PrimaryKeys).await?;
+        let rows = rows
+            .iter()
+            .map(|row| (text(row, 0), text(row, 1)))
+            .collect();
         Ok(group_primary_keys(rows))
+    }
+
+    /// Runs `query`, which reads `catalog`, on one of the database's connections, and returns its
+    /// rows with every value as text.
+    pub(super) async fn text_rows(
+        &self,
+        query: &str,
+        catalog: Catalog,
+    ) -> Result<Vec<Vec<Option<String>>>> {
+        let reading = || self.at(Step::Catalog(catalog));
+        match &self.pools {
+            Pools::MySql(pool) => {
+                let mut connection = pool.get_conn().await.at(|| self.connecting_for(catalog))?;
+                mysql::session::text_rows(&mut connection, query)
+                    .await
+                    .at(reading)
+            }
+            Pools::Postgres(pool) => {
+                let connection = pool.get().await.at(|| self.connecting_for(catalog))?;
+                postgres::session::text_rows(&connection, query)
+                    .await
+                    .at(reading)
+            }
+        }
     }
 
     /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as the source
@@ -355,7 +264,7 @@ impl Source {
     pub async fn definitions(&self, tables: &[&str]) -> Result<Vec<String>> {
         match &self.pools {
             Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables).await,
-            Pools::Postgres(pool) => postgres::catalog::definitions(self, pool, tables).await,
+            Pools::Postgres(_) => postgres::catalog::definitions(self, tables).await,
         }
     }
 
@@ -370,8 +279,15 @@ impl Source {
     }
 }
 
-/// A row of the schema query: table, column, type, and the table's estimated rows.
-type SchemaQueryRow = (String, Option<String>, Option<String>, Option<u64>);
+/// The value of a catalog `row` at `index`, unless it's NULL.
+fn value(row: &[Option<String>], index: usize) -> Option<&str> {
+    row.get(index).and_then(Option::as_deref)
+}
+
+/// The value of a catalog `row` at `index`, or an empty string for NULL.
+fn text(row: &[Option<String>], index: usize) -> String {
+    value(row, index).unwrap_or_default().to_string()
+}
 
 /// Joins the rows of a primary keys query, one per column of a key, into one entry per table.
 /// Rows of one table come together and in the key's order.
