@@ -235,8 +235,10 @@ target slows the queries down rather than filling memory. Each batch also adds i
 worked, unless the target commits per table: see [The output](cli.md#the-output).
 
 `extract` sends a `Message::Checkpoint` each time a table, or a cycle of tables, finishes, after every statement of it.
-A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits,
-then begins again.
+A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits, then
+begins again. When the queue is full, a task waits for room in the checkpoint's place, so a slow writer doesn't stop the
+tables that follow from starting, and the queue still bounds what waits. A failure drops a checkpoint that still waits,
+and its table rolls back with the rest.
 Statements of other tables sit between checkpoints and may commit early, which is safe because every statement is
 idempotent: `sql::insert` ends a statement with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
 `ON CONFLICT`). `--on-conflict update` makes `extract` read the source's primary keys, since Postgres names them. A SQL

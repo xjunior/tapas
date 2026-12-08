@@ -24,5 +24,6 @@ mod rerun;
 mod sanitize;
 mod sanitize_command;
 mod sanitize_fakes;
+mod scheduler;
 mod support;
 mod target;

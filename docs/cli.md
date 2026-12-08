@@ -139,8 +139,9 @@ When a `--target` run commits.
 
 `table`, the default, commits each table as it finishes. A table is finished when all its samplers are, and the tables
 of a dependency cycle finish together, so they commit together. A failure or Ctrl+C rolls back only what isn't
-committed yet, and the tables already committed stay. Fix the problem and run the same command again: the rows that are
-there are skipped or overwritten, and the rest go in. Short transactions hold their locks briefly, queue fewer queries
+committed yet, and the tables already committed stay. A table whose commit still waits behind a slow writer counts as
+not committed. Fix the problem and run the same command again: the rows that are there are skipped or overwritten, and
+the rest go in. Short transactions hold their locks briefly, queue fewer queries
 behind them and roll back fast, which matters on a shared target.
 
 `run` commits once, when the whole sample worked, so a failed run leaves the target as it was. The one transaction

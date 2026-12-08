@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use hashbrown::{HashTable, hash_table};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
@@ -389,6 +390,7 @@ pub async fn extract(
                 .iter()
                 .map(String::as_str)
                 .collect(),
+            Unit::Checkpoint => continue,
         };
         for table in finished_tables {
             let rows = lock(&context.tables[table]).rows;
@@ -396,11 +398,7 @@ pub async fn extract(
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
-        context
-            .output
-            .send(Message::Checkpoint)
-            .await
-            .map_err(|_| anyhow!("the output stopped taking statements"))?;
+        send_checkpoint(&context.output, &mut running)?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -432,13 +430,44 @@ async fn primary_keys(
         .collect())
 }
 
-/// What a finished task extracted: one sampler, or a whole cycle of tables.
+/// Sends a checkpoint to `output`. When the writer's queue is full, a task in `running` waits for
+/// room in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps
+/// the checkpoint's turn in the queue, and `extract` waits for it before it returns.
+fn send_checkpoint(
+    output: &mpsc::Sender<Message>,
+    running: &mut JoinSet<Result<Unit>>,
+) -> Result<()> {
+    match output.try_send(Message::Checkpoint) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(checkpoint)) => {
+            let output = output.clone();
+            running.spawn(async move {
+                output
+                    .send(checkpoint)
+                    .await
+                    .map_err(|_| output_stopped())?;
+                Ok(Unit::Checkpoint)
+            });
+            Ok(())
+        }
+        Err(TrySendError::Closed(_)) => Err(output_stopped()),
+    }
+}
+
+fn output_stopped() -> anyhow::Error {
+    anyhow!("the output stopped taking statements")
+}
+
+/// What a finished task did: extracted one sampler or a whole cycle of tables, or sent a
+/// checkpoint that had to wait for room in the writer's queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Unit {
     /// The sampler at this index of `Plan::samplers`.
     Sampler(usize),
     /// The cycle at this index of `Plan::cycles`.
     Cycle(usize),
+    /// A checkpoint that waited for the writer.
+    Checkpoint,
 }
 
 /// Which samplers and cycles have a task, by index into `Plan::samplers` and `Plan::cycles`.
@@ -1117,7 +1146,7 @@ async fn write_batch(
             .output
             .send(Message::Statement(statement))
             .await
-            .map_err(|_| anyhow!("the output stopped taking statements"))?;
+            .map_err(|_| output_stopped())?;
     }
     Ok(())
 }
