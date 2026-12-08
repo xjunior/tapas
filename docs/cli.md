@@ -34,9 +34,9 @@ Extracts the sample into a SQL file or another database.
 | `--target <URL>` | | The database to write into. Also read from `TAPAS_TARGET_URL`. See [`--target`](#--target). |
 | `--transaction <MODE>` | `table` | With `--target`, when to commit: `table` or `run`. See [`--transaction`](#--transaction). |
 | `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table has: `skip` or `update`. See [`--on-conflict`](#--on-conflict). |
-| `--truncate` | | With `--target`, empty the tables before the rows go in. See [Preparing the tables](#preparing-the-tables). |
-| `--create` | | With `--target`, create the tables that don't exist before the rows go in. See [Preparing the tables](#preparing-the-tables). |
-| `--force-create` | | With `--target`, drop the tables and create them again. See [Preparing the tables](#preparing-the-tables). |
+| `--truncate` | | Empty the tables before the rows go in. Works with `--target` and `--output`. See [Preparing the tables](#preparing-the-tables). |
+| `--create` | | Create the tables that don't exist before the rows go in. Works with `--target` and `--output`. See [Preparing the tables](#preparing-the-tables). |
+| `--force-create` | | Drop the tables and create them again. Works with `--target` and `--output`. See [Preparing the tables](#preparing-the-tables). |
 | `--connections <N>` | `8` | The most connections open to the source at once. See [`--connections`](#--connections). |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. See [`--chunk-size`](#--chunk-size). |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. See [`--batch-rows`](#--batch-rows). |
@@ -46,8 +46,8 @@ Extracts the sample into a SQL file or another database.
 | `--debug[=<LEVEL>]` | | Show the values in errors. `--debug=full` also logs every query. See [`--debug`](#--debug). |
 | `--tui` | | Show a live progress screen. See [`--tui`](#--tui). |
 
-Giving both `--output` and `--target` is an error, and so are `--transaction`, `--on-conflict`, `--truncate`, `--create`
-and `--force-create` with `--output`. `--force-create` also refuses `--create` and `--truncate`, since it already does both.
+Giving both `--output` and `--target` is an error, and so are `--transaction` and `--on-conflict` with `--output`.
+`--force-create` refuses `--create` and `--truncate`, since it already does both.
 Giving neither stops tapas with `the following required arguments were not provided: --output <OUTPUT>`, though
 `--target` works as well.
 
@@ -180,7 +180,7 @@ that is too long or a `NOT NULL` column. `INSERT IGNORE` would, so tapas doesn't
 
 ### Preparing the tables
 
-Three options make the target's tables ready before the first row. They touch only the tables the config samples or
+Three options make the tables ready before the first row, in the `--target` database or in the `--output` file. They touch only the tables the config samples or
 pulls in, in this order: drop, create, truncate.
 
 | Option | What it does |
@@ -203,6 +203,23 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop \
 - MySQL commits `CREATE`, `DROP` and `TRUNCATE` as they run. With [`--transaction run`](#--transaction), a failed run
   rolls back the rows but not the tables. Postgres rolls back both.
 - With `--transaction table`, the default, the prepared tables are committed before the first row.
+
+With `--output`, the file gets the same statements between its header and the first `INSERT`, each ended with `;`,
+under a comment that says so:
+
+```sql
+-- tapas: these statements drop, create or empty tables when this file is loaded.
+DROP TABLE IF EXISTS `orders`, `users`;
+CREATE TABLE `orders` (...);
+CREATE TABLE `users` (...);
+```
+
+- **Loading the file runs them**, so loading it drops or empties those tables. Read it before you load it into a
+  database you care about.
+- Without `--truncate` or `--force-create`, the file still ends in plain `INSERT`s, so loading it onto rows the tables
+  hold fails on the first duplicate. [Limitations](limitations.md#output) has the rest.
+- The file has no `START TRANSACTION` or commit of its own: how the statements commit is up to the client that loads
+  it.
 
 ### Stuck transactions
 
@@ -460,7 +477,7 @@ failed run never leaves a file that looks complete. For the same reason, `-o /de
   [`--target`](#--target) describes. It ends by moving the tables' sequences past the copied rows, then
   `RESET session_replication_role;`.
 - In between, it holds one multi-row `INSERT` per batch, with table names that carry no database or schema.
-- It has no schema, `TRUNCATE` or `DROP`. Load it into a database that has the schema.
+- It has no schema, `TRUNCATE` or `DROP`, unless you pass [`--create`, `--truncate` or `--force-create`](#preparing-the-tables). Without them, load it into a database that has the schema.
 
 When `<FILE>` ends in `.gz`, tapas gzips the SQL as it writes it, at gzip's fastest level, so the plain SQL never
 touches the disk. In the tuning guide's example, the gzipped file is about a third of the plain one. Neither `mysql`

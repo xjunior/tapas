@@ -17,8 +17,8 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 
 ## Output
 
-- A SQL file holds only `INSERT`s, so the database you load it into needs every table already. A `--target` needs them
-  too, unless you pass [`--create` or `--force-create`](cli.md#preparing-the-tables). Either way, each table needs every
+- A SQL file holds only `INSERT`s, so the database you load it into needs every table already. A SQL file or a
+  `--target` needs them too, unless you pass [`--create` or `--force-create`](cli.md#preparing-the-tables). Either way, each table needs every
   column the source has. A target that is behind on migrations refuses the rows: see
   [Unknown column](tuning.md#unknown-column).
 - A table with no unique key, such as a log table with no primary key, can't clash, so each re-run onto a target adds
@@ -29,7 +29,9 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   target lacks, such as an enum or an extension's type, makes the `CREATE TABLE` fail. A partitioned table is created
   as a plain table.
 - A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
-  first duplicate.
+  first duplicate. Only `--truncate` and `--force-create` clear those rows, and only when you load the file.
+- A SQL file made with `--truncate`, `--create` or `--force-create` holds `TRUNCATE`, `CREATE` or `DROP` statements, so
+  loading it is destructive: it empties or drops those tables on the database it is loaded into.
 - A failed `--target` run isn't all or nothing: the tables it finished stay. Run it again, with the same
   [seed](cli.md#--sanitize-seed), to finish. For all or nothing, use [`--transaction run`](cli.md#--transaction), which
   holds its locks for the whole run.

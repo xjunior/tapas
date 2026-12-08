@@ -47,7 +47,7 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
 | `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and the default `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
-| `mysql/prepare.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. `postgres/prepare.rs` does the same on Postgres, where the tables are built from the catalogs. |
+| `mysql/prepare.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/prepare.rs` does the same on Postgres, where the tables are built from the catalogs. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
 | `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
@@ -117,7 +117,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
-| `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row. `source` reads the definitions, and `sql` builds the statements. |
+| `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row, as statements for a target database or as text for a SQL file. `source` reads the definitions, and `sql` builds the statements. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database, in one transaction or one per table (the default). |
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
