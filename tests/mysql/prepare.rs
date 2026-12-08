@@ -7,7 +7,7 @@ use std::{env, fs, process};
 use anyhow::Result;
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
-use tapas::output::{Create, Transaction};
+use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, recreate, scalar, url};
@@ -301,7 +301,11 @@ async fn file(base: &str, name: &str, options: Options) -> Result<String> {
         &format!("{base}/tapas_{name}_source"),
         2,
         &Output::File(output.clone()),
-        options,
+        // Plain INSERTs, as `tapas run` writes a file without --on-conflict.
+        Options {
+            on_conflict: Conflict::Fail,
+            ..options
+        },
     )
     .await?;
     let sql = fs::read_to_string(&output)?;

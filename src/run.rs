@@ -19,7 +19,7 @@ use crate::extract::{self, Options};
 use crate::init;
 use crate::interrupt::CtrlC;
 use crate::lint::schema_warnings;
-use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
+use crate::output::{Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
 use crate::sanitize::{Sanitizer, Seed};
@@ -239,15 +239,6 @@ async fn run_on(
             );
         }
     }
-
-    // A SQL file isn't loaded yet, so there is no row to clash with: it keeps plain INSERTs.
-    let options = match output {
-        Output::File(_) => Options {
-            on_conflict: Conflict::Fail,
-            ..options
-        },
-        Output::Database(_) => options,
-    };
 
     let source = Source::try_new(dialect, source_url, connections)?;
 

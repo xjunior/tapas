@@ -28,8 +28,9 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   foreign keys, constraints and triggers with your own migrations. A column of a type the
   target lacks, such as an enum or an extension's type, makes the `CREATE TABLE` fail. A partitioned table is created
   as a plain table.
-- A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
-  first duplicate. Only `--truncate` and `--force-create` clear those rows, and only when you load the file.
+- A SQL file has plain `INSERT`s unless you give [`--on-conflict`](cli.md#--on-conflict), so loading it onto rows
+  that exist fails on the first duplicate. Only `--truncate` and `--force-create` clear those rows, and only when you
+  load the file.
 - A SQL file made with `--truncate`, `--create` or `--force-create` holds `TRUNCATE`, `CREATE` or `DROP` statements, so
   loading it is destructive: it empties or drops those tables on the database it is loaded into.
 - A failed `--target` run isn't all or nothing: the tables it finished stay. Run it again, with the same

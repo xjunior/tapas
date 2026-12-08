@@ -139,11 +139,13 @@ pub struct RunArgs {
     #[arg(long, value_enum, default_value_t = Transaction::Table, conflicts_with = "output")]
     pub transaction: Transaction,
 
-    /// What --target does with a row whose key the table already has. `skip` keeps the target's
-    /// row; `update` overwrites it with the sampled one. A table with no unique key has nothing to
-    /// clash with, so a re-run adds its rows again.
-    #[arg(long, value_enum, default_value_t = Conflict::Skip, conflicts_with = "output")]
-    pub on_conflict: Conflict,
+    /// What an INSERT does with a row whose key the table already has. `skip` keeps the target's
+    /// row; `update` overwrites it with the sampled one. The default is `skip` with --target, and
+    /// with --output plain INSERTs that fail on a row that exists; give `skip` or `update` to make
+    /// the file loadable onto rows that exist. A table with no unique key has nothing to clash
+    /// with, so a re-run adds its rows again.
+    #[arg(long, value_enum)]
+    pub on_conflict: Option<Conflict>,
 
     /// Empty the tables of --target before the rows go in, so it ends up with only the sample.
     /// Only the tables the config samples, or pulls in, are emptied. With --output, the SQL file
@@ -190,6 +192,18 @@ pub struct RunArgs {
     /// slow the run. The log lines wait until the screen closes.
     #[arg(long)]
     pub tui: bool,
+}
+
+impl RunArgs {
+    /// What an INSERT does with a row that exists: `--on-conflict` when given, else `Skip` for a
+    /// target and `Fail` (plain INSERTs) for a SQL file.
+    pub fn conflict(&self) -> Conflict {
+        match (self.on_conflict, &self.target) {
+            (Some(conflict), _) => conflict,
+            (None, Some(_)) => Conflict::Skip,
+            (None, None) => Conflict::Fail,
+        }
+    }
 }
 
 /// The options of `tapas plan`.
@@ -604,7 +618,7 @@ mod tests {
             "committing per table is the default"
         );
         assert_eq!(
-            parsed.on_conflict,
+            parsed.conflict(),
             Conflict::Skip,
             "a re-run skips what is there"
         );
@@ -621,7 +635,7 @@ mod tests {
             panic!("run");
         };
         assert_eq!(parsed.transaction, Transaction::Table);
-        assert_eq!(parsed.on_conflict, Conflict::Update);
+        assert_eq!(parsed.conflict(), Conflict::Update);
 
         let Command::Run(parsed) = parse(&[&run[..], &["--transaction", "run"]].concat())?.command
         else {
@@ -657,11 +671,42 @@ mod tests {
     }
 
     #[test]
-    fn transaction_and_on_conflict_need_a_target() {
-        for flag in ["--transaction=table", "--on-conflict=update"] {
-            let refused = parse(&["t.yml", "-o", "out.sql", "--source", "x", flag]);
-            assert!(refused.is_err(), "{flag} means nothing for a SQL file");
+    fn transaction_needs_a_target() {
+        let refused = parse(&[
+            "t.yml",
+            "-o",
+            "out.sql",
+            "--source",
+            "x",
+            "--transaction=table",
+        ]);
+        assert!(
+            refused.is_err(),
+            "--transaction means nothing for a SQL file"
+        );
+    }
+
+    #[test]
+    fn a_sql_file_has_plain_inserts_unless_on_conflict_asks_for_more() -> Result<()> {
+        let file = ["t.yml", "-o", "out.sql", "--source", "x"];
+        let Command::Run(parsed) = parse(&file)?.command else {
+            panic!("run");
+        };
+        assert_eq!(parsed.conflict(), Conflict::Fail, "a file isn't loaded yet");
+
+        for (value, expected) in [("skip", Conflict::Skip), ("update", Conflict::Update)] {
+            let Command::Run(parsed) =
+                parse(&[&file[..], &["--on-conflict", value]].concat())?.command
+            else {
+                panic!("run");
+            };
+            assert_eq!(
+                parsed.conflict(),
+                expected,
+                "--on-conflict {value} with a file"
+            );
         }
+        Ok(())
     }
 
     #[test]

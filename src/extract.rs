@@ -41,8 +41,8 @@ pub struct Options {
     /// The run fails once it has written more rows than this, across all tables. Without one,
     /// there is no cap.
     pub max_rows: Option<u64>,
-    /// What an INSERT into a target database does with a row the table already has. A SQL file
-    /// always gets plain INSERTs, whatever this says.
+    /// What an INSERT does with a row the table already has, in a target database or in a SQL
+    /// file that is loaded later. `Fail` writes plain INSERTs.
     pub on_conflict: Conflict,
     /// When a target database commits.
     pub transaction: Transaction,

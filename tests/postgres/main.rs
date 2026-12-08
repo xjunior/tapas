@@ -1006,3 +1006,69 @@ async fn a_failed_run_keeps_the_tables_it_finished_and_a_rerun_completes_the_sam
 
     drop_databases(&admin, databases).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sql_file_with_skip_or_update_loads_onto_rows_that_exist() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_file_rerun_source", "tapas_pg_file_rerun_target"];
+    let admin = create_databases(&base, databases).await?;
+    let target = connect(&format!("{base}/{}", databases[1])).await?;
+    let file = |on_conflict: Conflict| {
+        let base = base.clone();
+        async move {
+            let path = env::temp_dir().join(format!("tapas-pg-rerun-{}.sql", process::id()));
+            let config: Config = RERUN_SAMPLERS.parse()?;
+            tapas::run(
+                Plan::try_new(config, None)?,
+                &format!("{base}/{}", databases[0]),
+                2,
+                &Output::File(path.clone()),
+                Options {
+                    on_conflict,
+                    ..Options::default()
+                },
+            )
+            .await?;
+            let sql = fs::read_to_string(&path)?;
+            fs::remove_file(&path)?;
+            anyhow::Ok(sql)
+        }
+    };
+    let code_of_country_1 = "SELECT code FROM countries WHERE id = 1";
+
+    // Plain INSERTs, as before: a second load clashes on the first row.
+    let plain = file(Conflict::Fail).await?;
+    assert!(!plain.contains("ON CONFLICT"), "{plain}");
+    target.batch_execute(&plain).await?;
+    let error = target
+        .batch_execute(&plain)
+        .await
+        .expect_err("the rows are there already");
+    assert!(format!("{error:?}").contains("duplicate key"), "{error:?}");
+
+    target
+        .batch_execute("UPDATE countries SET code = 'XX' WHERE id = 1")
+        .await?;
+    let skip = file(Conflict::Skip).await?;
+    assert!(skip.contains("ON CONFLICT DO NOTHING"), "{skip}");
+    target.batch_execute(&skip).await?;
+    assert_eq!(
+        scalar(&target, code_of_country_1).await?,
+        "XX",
+        "skip keeps the target's row"
+    );
+
+    let update = file(Conflict::Update).await?;
+    target.batch_execute(&update).await?;
+    assert_eq!(
+        scalar(&target, code_of_country_1).await?,
+        "C1",
+        "update overwrites it"
+    );
+    assert_eq!(count(&target, "countries").await?, "5");
+
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}

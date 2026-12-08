@@ -4,7 +4,7 @@
 use std::{env, fs, process};
 
 use anyhow::{Context, Result};
-use tapas::output::{Create, Transaction};
+use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
 use super::{connect, rows, scalar, url};
@@ -239,7 +239,11 @@ async fn file(base: &str, names: [&str; 2], options: Options) -> Result<String> 
         &format!("{base}/{}", names[0]),
         2,
         &Output::File(output.clone()),
-        options,
+        // Plain INSERTs, as `tapas run` writes a file without --on-conflict.
+        Options {
+            on_conflict: Conflict::Fail,
+            ..options
+        },
     )
     .await?;
     let sql = fs::read_to_string(&output)?;
