@@ -2,7 +2,7 @@
 
 use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -10,6 +10,8 @@ use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use tokio::time;
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
+
+use crate::lock::lock;
 
 /// Parses a `postgres://` URL.
 pub fn config(url: &str) -> Result<Config> {
@@ -53,11 +55,7 @@ impl Connected {
         if !error.is_closed() {
             return error;
         }
-        let ended = self
-            .ended
-            .lock()
-            .expect("no thread panics while it holds the receiver")
-            .take();
+        let ended = lock(&self.ended).take();
         let Some(ended) = ended else {
             return error;
         };
@@ -126,11 +124,6 @@ impl Pool {
     pub fn close(&self) {
         lock(&self.inner.idle).clear();
     }
-}
-
-fn lock(idle: &Mutex<Vec<Connected>>) -> MutexGuard<'_, Vec<Connected>> {
-    idle.lock()
-        .expect("no thread panics while it holds the idle connections")
 }
 
 /// A connection from a `Pool`, which goes back to it when dropped.

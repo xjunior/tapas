@@ -13,6 +13,7 @@ pub(crate) mod heartbeat;
 pub(crate) mod init;
 pub(crate) mod interrupt;
 pub(crate) mod lint;
+mod lock;
 pub mod output;
 pub(crate) mod plan;
 pub(crate) mod postgres;

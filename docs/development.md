@@ -120,6 +120,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
+| `lock` | Locks a mutex. No thread panics while it holds one, so a poisoned mutex is a bug. |
 | `endpoint` | Says which side a database is on, and where it is without the URL's user and password. |
 | `report` | Says where an error happened, prints it once with its causes, and adds the hints. See [Errors](#errors). |
 | `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row, as statements for a target database or as text for a SQL file. `source` reads the definitions, and `sql` builds the statements. |
