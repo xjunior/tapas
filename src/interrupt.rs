@@ -119,7 +119,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn pressing_ctrl_c_by_hand_counts_like_the_signal() {
         let ctrl_c = CtrlC::listen();
         let mut interrupt = ctrl_c.interrupt();
