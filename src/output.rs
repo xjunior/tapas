@@ -18,6 +18,7 @@ use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
 use crate::activity::{Activity, Commits};
+use crate::endpoint::Endpoint;
 use crate::interrupt::Interrupt;
 use crate::postgres;
 use crate::sql::{self, Dialect};
@@ -37,20 +38,7 @@ impl Display for Output {
         match self {
             Output::File(path) => write!(f, "{}", path.display()),
             Output::Database(url) => {
-                let location = match Dialect::from_url(url) {
-                    Some(Dialect::MySql) => Opts::from_url(url).ok().map(|connection_options| {
-                        format!(
-                            "{}:{}/{}",
-                            connection_options.ip_or_hostname(),
-                            connection_options.tcp_port(),
-                            connection_options.db_name().unwrap_or_default()
-                        )
-                    }),
-                    Some(Dialect::Postgres) => postgres::config(url)
-                        .ok()
-                        .map(|config| postgres::location(&config)),
-                    None => None,
-                };
+                let location = Endpoint::parse(url).map(|endpoint| endpoint.location());
                 f.write_str(location.as_deref().unwrap_or("the target database"))
             }
         }

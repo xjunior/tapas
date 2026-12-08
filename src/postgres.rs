@@ -6,31 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
 use tokio::sync::{Semaphore, SemaphorePermit};
-use tokio_postgres::config::Host;
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Parses a `postgres://` URL.
 pub fn config(url: &str) -> Result<Config> {
     Ok(Config::from_str(url)?)
-}
-
-/// Returns where `config` connects, as `host:port/database`, with Postgres's defaults filled
-/// in: port 5432, and a database named after the user.
-#[must_use]
-pub fn location(config: &Config) -> String {
-    let host = match config.get_hosts().first() {
-        Some(Host::Tcp(name)) => name.clone(),
-        #[cfg(unix)]
-        Some(Host::Unix(path)) => path.display().to_string(),
-        None => "localhost".to_string(),
-    };
-    let port = config.get_ports().first().copied().unwrap_or(5432);
-    let database = config
-        .get_dbname()
-        .or(config.get_user())
-        .unwrap_or_default();
-    format!("{host}:{port}/{database}")
 }
 
 /// Connects with `config`, over TLS if the server offers it, unless its `sslmode` says

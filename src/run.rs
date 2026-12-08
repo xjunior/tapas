@@ -11,11 +11,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use mysql_async::Opts;
 
 use crate::activity::Phase;
 use crate::board::Board;
 use crate::config::Config;
+use crate::endpoint::Endpoint;
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::init;
@@ -23,7 +23,6 @@ use crate::interrupt::CtrlC;
 use crate::lint::schema_warnings;
 use crate::output::{Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
-use crate::postgres;
 use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
@@ -777,26 +776,9 @@ fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
 /// Returns whether two URLs point at the same database on the same server.
 #[must_use]
 fn same_database(first: &str, second: &str) -> bool {
-    match (Dialect::from_url(first), Dialect::from_url(second)) {
-        (Some(Dialect::MySql), Some(Dialect::MySql)) => {
-            let (Ok(first), Ok(second)) = (Opts::from_url(first), Opts::from_url(second)) else {
-                return false;
-            };
-            first.ip_or_hostname() == second.ip_or_hostname()
-                && first.tcp_port() == second.tcp_port()
-                && first.db_name() == second.db_name()
-        }
-        (Some(Dialect::Postgres), Some(Dialect::Postgres)) => {
-            let (Ok(first), Ok(second)) = (postgres::config(first), postgres::config(second))
-            else {
-                return false;
-            };
-            postgres::location(&first) == postgres::location(&second)
-        }
-        (Some(Dialect::MySql), Some(Dialect::Postgres))
-        | (Some(Dialect::Postgres), Some(Dialect::MySql))
-        | (None, _)
-        | (_, None) => false,
+    match (Endpoint::parse(first), Endpoint::parse(second)) {
+        (Some(first), Some(second)) => first.is_same_database(&second),
+        (None, _) | (_, None) => false,
     }
 }
 

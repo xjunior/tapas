@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod board;
 pub mod config;
+pub mod endpoint;
 pub mod explain;
 pub mod extract;
 pub mod fake;
