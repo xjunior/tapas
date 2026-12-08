@@ -13,7 +13,7 @@ use super::entry::{Entry, Kind};
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
-use crate::activity::{Busy, InFlight, Phase, QueryState, Snapshot, Work};
+use crate::activity::{Busy, Commits, InFlight, Phase, QueryState, Snapshot, Work, Writer};
 use crate::board::{SamplerProgress, State, Summary};
 use crate::heartbeat::format_duration;
 use crate::plan::summarize_cycles;
@@ -23,6 +23,14 @@ const WIDE: u16 = 80;
 const TOTAL_BAR: usize = 30;
 const TABLE_BAR: usize = 22;
 const SIDEBAR_BAR: usize = 16;
+/// From this many columns, Reads and Writes sit side by side; below it, one above the other.
+const SIDE_BY_SIDE: u16 = 120;
+/// How many lines the Writes section gets when it sits below Reads.
+const WRITES_BELOW: u16 = 10;
+/// Lines Reads keeps for its title and its counts, and the blank one after them.
+const READS_SUMMARY: u16 = 4;
+/// How many queries Reads shows before it makes room for the slowest finished.
+const QUERY_ROWS: u16 = 4;
 const HELP: &str = " type to filter · tab views · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
 const HELP_FINISHED: &str =
     " done · esc esc or ctrl+c close · type to filter · tab views · ↑↓ move · enter open";
@@ -121,15 +129,17 @@ fn matching_queries<'report>(app: &App, report: &'report Report) -> Vec<&'report
         .activity
         .in_flight
         .iter()
-        .filter(|query| {
-            table_of(report, query.sampler)
-                .to_lowercase()
-                .contains(&needle)
-        })
+        .filter(|query| matches(table_of(report, query.sampler), &needle))
         .collect();
     // The snapshot is oldest first, and the sort keeps that within each group.
     queries.sort_by_key(|query| query.state == QueryState::Queued);
     queries
+}
+
+/// Returns whether `name` has `needle`, which is lowercase, in it, ignoring case.
+#[must_use]
+fn matches(name: &str, needle: &str) -> bool {
+    needle.is_empty() || name.to_lowercase().contains(needle)
 }
 
 /// Returns the name of the table sampler `sampler` reads.
@@ -163,11 +173,33 @@ fn phase_words(phase: Phase) -> &'static str {
     }
 }
 
-/// Draws what the run is doing right now: its phase, the writer, the queries in flight, and the
-/// slowest ones that finished.
+/// Draws what the run is doing right now: its phase, then what it reads and what it writes, side
+/// by side when the screen is wide enough and one above the other when it isn't.
 fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
+    let [phase, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(4)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(format!(" Phase   {}", phase_words(report.activity.phase))),
+        phase,
+    );
+    if area.width >= SIDE_BY_SIDE {
+        let [reads, writes] = Layout::horizontal([Constraint::Min(60), Constraint::Length(58)])
+            .spacing(2)
+            .areas(body);
+        draw_reads(frame, reads, app, report);
+        draw_writes(frame, writes, app, report);
+    } else {
+        let writes_height = WRITES_BELOW.min(body.height / 2);
+        let [reads, writes] =
+            Layout::vertical([Constraint::Min(4), Constraint::Length(writes_height)]).areas(body);
+        draw_reads(frame, reads, app, report);
+        draw_writes(frame, writes, app, report);
+    }
+}
+
+/// Draws the queries: how many are in each state, the ones in flight that match the filter, and
+/// the slowest that finished.
+fn draw_reads(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     let activity = report.activity;
-    let writer = &activity.writer;
     let count = |state| {
         activity
             .in_flight
@@ -175,16 +207,85 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
             .filter(|query| query.state == state)
             .count()
     };
-    let (running, queued, blocked) = (
-        count(QueryState::Running),
-        count(QueryState::Queued),
-        count(QueryState::Blocked),
-    );
-    let busy = match writer.busy {
+    let marker = |state| marker_of(state).0;
+    let lines = vec![
+        Line::styled(" Reads", Style::new().add_modifier(Modifier::BOLD)),
+        Line::from(format!(
+            " {} {} running · {} {} waiting for a connection",
+            marker(QueryState::Running),
+            count(QueryState::Running),
+            marker(QueryState::Queued),
+            count(QueryState::Queued),
+        )),
+        Line::from(format!(
+            " {} {} waiting for the writer · {} finished",
+            marker(QueryState::Blocked),
+            count(QueryState::Blocked),
+            thousands(activity.finished)
+        )),
+    ];
+    // The queries come first: the slowest finished only get what is left once they have their
+    // header and a few rows.
+    let room = area.height.saturating_sub(READS_SUMMARY + 1 + QUERY_ROWS);
+    let slowest_height = if activity.slowest.is_empty() || room < 2 {
+        0
+    } else {
+        (activity.slowest.len() as u16 + 1).min(room)
+    };
+    let [summary, queries, slowest] = Layout::vertical([
+        Constraint::Length(READS_SUMMARY),
+        Constraint::Min(2),
+        Constraint::Length(slowest_height),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(lines), summary);
+    draw_queries(frame, queries, app, report);
+    if slowest_height > 0 {
+        let mut lines = vec![Line::styled(
+            " Slowest finished",
+            Style::new().add_modifier(Modifier::BOLD),
+        )];
+        for done in &activity.slowest {
+            lines.push(Line::from(format!(
+                " {:<26} {:>3}/{:<3} {:>7}  {} rows",
+                table_of(report, done.sampler),
+                done.chunk + 1,
+                done.of,
+                format_duration(done.took),
+                thousands(done.rows)
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), slowest);
+    }
+}
+
+/// Draws the writer: what it does now, its queue, what it wrote and how its commits go, then the
+/// tables it still has rows for.
+fn draw_writes(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
+    let lines = writes_lines(report);
+    let height = lines.len() as u16 + 1;
+    let [summary, tables] =
+        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
+    frame.render_widget(Paragraph::new(lines), summary);
+    draw_backlog(frame, tables, app, report);
+}
+
+/// Returns the lines that say what the writer is doing: a title, then what it does now, how full
+/// its queue is, what it wrote, and, for a target, its commits.
+#[must_use]
+fn writes_lines(report: &Report) -> Vec<Line<'static>> {
+    let activity = report.activity;
+    let writer = &activity.writer;
+    let now = match writer.busy {
+        None => "idle".to_string(),
         Some(Busy {
-            work: Work::Statement { .. },
+            work: Work::Statement { sampler },
             running_for,
-        }) => format!("running a statement for {}", format_duration(running_for)),
+        }) => format!(
+            "{} · running a statement for {}",
+            table_of(report, sampler),
+            format_duration(running_for)
+        ),
         Some(Busy {
             work: Work::Prepare,
             running_for,
@@ -196,60 +297,182 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
             work: Work::Commit,
             running_for,
         }) => format!("committing for {}", format_duration(running_for)),
-        None => "idle".to_string(),
     };
-    let mut writer_line = format!(
-        " Writer  {}/{} queued · {busy} · {} written",
-        writer.waiting,
-        writer.capacity,
-        thousands(writer.written)
+    let full = writer.capacity > 0 && writer.waiting >= writer.capacity;
+    let mut queue = format!(
+        " Queue    {}/{} statements",
+        writer.waiting, writer.capacity
     );
-    if writer.capacity > 0 && writer.waiting >= writer.capacity {
-        writer_line.push_str(" · the queries wait for it");
+    if full {
+        queue.push_str(" · the queries wait for it");
     }
-    let queries_line = format!(
-        " Queries {} {running} running · {} {queued} waiting for a connection · {} {blocked} \
-         waiting for the writer · {} finished",
-        marker_of(QueryState::Running).0,
-        marker_of(QueryState::Queued).0,
-        marker_of(QueryState::Blocked).0,
-        thousands(activity.finished)
-    );
-    let lines = vec![
-        Line::from(format!(" Phase   {}", phase_words(activity.phase))),
-        Line::from(writer_line),
-        Line::from(queries_line),
+    let rows: u64 = activity.landed.iter().sum();
+    let mut lines = vec![
+        Line::styled(" Writes", Style::new().add_modifier(Modifier::BOLD)),
+        Line::from(format!(" Now      {now}")),
+        if full {
+            Line::styled(queue, Style::new().fg(Color::Magenta))
+        } else {
+            Line::from(queue)
+        },
+        Line::from(format!(
+            " Written  {} statements · {} rows",
+            thousands(writer.written),
+            thousands(rows)
+        )),
     ];
-    let slowest_height = if activity.slowest.is_empty() {
-        0
-    } else {
-        activity.slowest.len() as u16 + 1
-    };
-    let [summary, queries, slowest] = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Min(2),
-        Constraint::Length(slowest_height),
-    ])
-    .areas(area);
-    frame.render_widget(Paragraph::new(lines), summary);
-    draw_queries(frame, queries, app, report);
-    if !activity.slowest.is_empty() {
-        let mut lines = vec![Line::styled(
-            " Slowest finished",
-            Style::new().add_modifier(Modifier::BOLD),
-        )];
-        for done in &activity.slowest {
-            lines.push(Line::from(format!(
-                " {:<36} {:>3}/{:<3} {:>7}  {} rows",
-                table_of(report, done.sampler),
-                done.chunk + 1,
-                done.of,
-                format_duration(done.took),
-                thousands(done.rows)
-            )));
-        }
-        frame.render_widget(Paragraph::new(lines), slowest);
+    if let Some(commit) = commit_words(writer) {
+        lines.push(Line::from(format!(" Commit   {commit}")));
     }
+    if writer.commits == Commits::PerTable && writer.commits_waiting > 0 {
+        lines.push(Line::from(format!(
+            " Pending  {} commits wait for room in the queue",
+            writer.commits_waiting
+        )));
+    }
+    lines
+}
+
+/// Says how the writer's commits go, or nothing when it has none.
+#[must_use]
+fn commit_words(writer: &Writer) -> Option<String> {
+    match writer.commits {
+        Commits::Never => None,
+        Commits::AtTheEnd => Some(match writer.last_commit {
+            Some(last) => format!("done, took {}", short_time(last.took)),
+            None => "once, when the run ends".to_string(),
+        }),
+        Commits::PerTable => Some(match writer.last_commit {
+            Some(last) => format!(
+                "last one {} ago, took {}",
+                format_duration(last.ended_ago),
+                short_time(last.took)
+            ),
+            None => "none yet".to_string(),
+        }),
+    }
+}
+
+/// Writes `duration` with a tenth of a second under ten seconds, which a commit often takes, and
+/// as [`format_duration`] does after that.
+#[must_use]
+fn short_time(duration: Duration) -> String {
+    if duration < Duration::from_secs(10) {
+        format!("{:.1}s", duration.as_secs_f64())
+    } else {
+        format_duration(duration)
+    }
+}
+
+/// A table the writer still has rows for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Backlog<'report> {
+    table: &'report str,
+    /// Rows the writer ran.
+    written: u64,
+    /// Rows the queries handed over that the writer hasn't run.
+    waiting: u64,
+    /// Whether the writer runs one of its statements right now.
+    current: bool,
+}
+
+/// Returns the tables whose name has the typed filter in it and that have rows waiting for the
+/// writer, in the plan's order. A table counts only when the activity knows its samplers.
+#[must_use]
+fn backlog<'report>(app: &App, report: &'report Report) -> Vec<Backlog<'report>> {
+    let needle = app.filter().to_lowercase();
+    let writing = match report.activity.writer.busy {
+        Some(Busy {
+            work: Work::Statement { sampler },
+            ..
+        }) => Some(table_of(report, sampler)),
+        Some(Busy {
+            work: Work::Prepare | Work::Commit,
+            ..
+        })
+        | None => None,
+    };
+    let mut tables = Vec::new();
+    for table in &report.model.tables {
+        if !matches(&table.name, &needle) {
+            continue;
+        }
+        let mut handed_over = 0;
+        let mut written = 0;
+        for &sampler in &table.samplers {
+            let (Some(progress), Some(landed)) = (
+                report.progress.get(sampler),
+                report.activity.landed.get(sampler),
+            ) else {
+                continue;
+            };
+            handed_over += progress.written;
+            written += landed;
+        }
+        let waiting = handed_over.saturating_sub(written);
+        if waiting > 0 {
+            tables.push(Backlog {
+                table: &table.name,
+                written,
+                waiting,
+                current: writing == Some(table.name.as_str()),
+            });
+        }
+    }
+    tables
+}
+
+/// Draws the tables the writer still has rows for, one per line, and how many it left out when
+/// they don't fit.
+fn draw_backlog(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
+    if area.height == 0 {
+        return;
+    }
+    let tables = backlog(app, report);
+    if tables.is_empty() {
+        frame.render_widget(
+            Paragraph::new(" Nothing waits for the writer.")
+                .style(Style::new().fg(Color::DarkGray)),
+            area,
+        );
+        return;
+    }
+    let header =
+        Row::new([" Table", "Written", "Waiting"]).style(Style::new().add_modifier(Modifier::BOLD));
+    let room = usize::from(area.height.saturating_sub(1));
+    let shown = if tables.len() > room {
+        room.saturating_sub(1)
+    } else {
+        tables.len()
+    };
+    let mut rows: Vec<Row> = tables[..shown]
+        .iter()
+        .map(|entry| {
+            let style = if entry.current {
+                Style::new().add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            Row::new([
+                format!(" {}", entry.table),
+                thousands(entry.written),
+                thousands(entry.waiting),
+            ])
+            .style(style)
+        })
+        .collect();
+    if shown < tables.len() {
+        rows.push(
+            Row::new([format!(" … {} more", tables.len() - shown)])
+                .style(Style::new().fg(Color::DarkGray)),
+        );
+    }
+    let widths = [
+        Constraint::Min(12),
+        Constraint::Length(12),
+        Constraint::Length(12),
+    ];
+    frame.render_widget(Table::new(rows, widths).header(header), area);
 }
 
 /// Draws the queries in flight that match the filter, one per line.
@@ -607,7 +830,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
-    use crate::activity::{Finished, InFlight, Phase, QueryState, Writer};
+    use crate::activity::{Commits, Finished, InFlight, LastCommit, Phase, QueryState, Writer};
     use crate::board::State;
     use crate::tui::model::{SamplerInfo, TableInfo};
 
@@ -1050,9 +1273,13 @@ mod tests {
 
     /// Draws the Activity tab of the `run()` fixture, with `activity` going on.
     fn activity_screen(app: &mut App, activity: &Snapshot) -> String {
+        activity_screen_of(app, 120, 30, activity)
+    }
+
+    fn activity_screen_of(app: &mut App, width: u16, height: u16, activity: &Snapshot) -> String {
         let (model, progress) = run();
         press(app, KeyCode::BackTab, 3);
-        draw_with(app, 120, 30, false, &model, &progress, activity)
+        draw_with(app, width, height, false, &model, &progress, activity)
     }
 
     fn line_with<'text>(text: &'text str, needle: &str) -> &'text str {
@@ -1150,12 +1377,13 @@ mod tests {
         };
         let text = activity_screen(&mut App::default(), &activity);
 
-        let queries = line_with(&text, "Queries");
         assert!(
-            queries.contains(
-                "● 1 running · ○ 1 waiting for a connection · ■ 1 waiting for the writer"
-            ),
-            "{queries:?}"
+            line_with(&text, "● 1 running").contains("○ 1 waiting for a connection"),
+            "{text}"
+        );
+        assert!(
+            line_with(&text, "■ 1 waiting for the writer").contains("0 finished"),
+            "{text}"
         );
         assert!(line_with(&text, "orders").contains("■ orders"), "{text}");
     }
@@ -1208,24 +1436,27 @@ mod tests {
                 written: 1_203,
                 ..Writer::default()
             },
+            landed: vec![0, 700, 503, 0],
             finished: 12,
             ..Snapshot::default()
         };
         let text = activity_screen(&mut App::default(), &activity);
 
         assert!(line_with(&text, "Phase").contains("extracting"), "{text}");
-        let writer = line_with(&text, "Writer");
-        for expected in ["3/256 queued", "idle", "1,203 written"] {
-            assert!(writer.contains(expected), "{expected} in {writer:?}");
-        }
+        assert!(line_with(&text, "Now").contains("idle"), "{text}");
         assert!(
-            !writer.contains("the queries wait for it"),
-            "a queue with room slows nothing: {writer:?}"
-        );
-        assert!(
-            line_with(&text, "Queries").contains("12 finished"),
+            line_with(&text, "Queue").contains("3/256 statements"),
             "{text}"
         );
+        assert!(
+            !text.contains("the queries wait for it"),
+            "a queue with room slows nothing: {text}"
+        );
+        let written = line_with(&text, "Written");
+        for expected in ["1,203 statements", "1,203 rows"] {
+            assert!(written.contains(expected), "{expected} in {written:?}");
+        }
+        assert!(text.contains("12 finished"), "{text}");
     }
 
     #[test]
@@ -1236,7 +1467,7 @@ mod tests {
                 capacity: 256,
                 written: 9,
                 busy: Some(Busy {
-                    work: Work::Statement { sampler: 0 },
+                    work: Work::Statement { sampler: 1 },
                     running_for: Duration::from_secs(40),
                 }),
                 ..Writer::default()
@@ -1245,35 +1476,234 @@ mod tests {
         };
         let text = activity_screen(&mut App::default(), &activity);
 
-        let writer = line_with(&text, "Writer");
-        for expected in [
-            "256/256 queued",
-            "the queries wait for it",
-            "running a statement for 40s",
-        ] {
-            assert!(writer.contains(expected), "{expected} in {writer:?}");
+        let queue = line_with(&text, "Queue");
+        for expected in ["256/256 statements", "the queries wait for it"] {
+            assert!(queue.contains(expected), "{expected} in {queue:?}");
+        }
+        let now = line_with(&text, "Now");
+        for expected in ["orders", "running a statement for 40s"] {
+            assert!(now.contains(expected), "{expected} in {now:?}");
         }
     }
 
     #[test]
-    fn the_writer_line_says_when_the_writer_makes_the_tables_ready() {
-        let activity = Snapshot {
-            writer: Writer {
-                busy: Some(Busy {
-                    work: Work::Prepare,
-                    running_for: Duration::from_secs(4),
-                }),
-                ..Writer::default()
+    fn at_120_columns_reads_and_writes_sit_side_by_side() {
+        let text = activity_screen_of(&mut App::default(), 120, 30, &Snapshot::default());
+
+        let line = line_with(&text, "Reads");
+        assert!(
+            line.contains("Writes"),
+            "one line holds both titles: {text}"
+        );
+        assert!(line.find("Reads") < line.find("Writes"), "{line:?}");
+    }
+
+    #[test]
+    fn below_120_columns_writes_sit_below_reads() {
+        for width in [119, 100, 80] {
+            let text = activity_screen_of(&mut App::default(), width, 30, &Snapshot::default());
+
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| line.contains("Reads") && line.contains("Writes")),
+                "at {width} columns they stack: {text}"
+            );
+            let row_of = |word: &str| text.lines().position(|line| line.contains(word));
+            assert!(row_of("Reads") < row_of("Writes"), "{text}");
+            assert!(row_of("Writes") < row_of("Written"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_writes_section_says_what_the_writer_does_now() {
+        let now = |busy: Option<Busy>| {
+            let activity = Snapshot {
+                writer: Writer {
+                    busy,
+                    ..Writer::default()
+                },
+                ..Snapshot::default()
+            };
+            let text = activity_screen(&mut App::default(), &activity);
+            line_with(&text, "Now").to_string()
+        };
+        let statement = now(Some(Busy {
+            work: Work::Statement { sampler: 2 },
+            running_for: Duration::from_secs(3),
+        }));
+        assert!(
+            statement.contains("orders · running a statement for 3s"),
+            "{statement:?}"
+        );
+        let preparing = now(Some(Busy {
+            work: Work::Prepare,
+            running_for: Duration::from_secs(4),
+        }));
+        assert!(
+            preparing.contains("making the tables ready for 4s"),
+            "{preparing:?}"
+        );
+        let commit = now(Some(Busy {
+            work: Work::Commit,
+            running_for: Duration::from_secs(125),
+        }));
+        assert!(commit.contains("committing for 2m05s"), "{commit:?}");
+        assert!(now(None).contains("idle"));
+    }
+
+    #[test]
+    fn the_commit_line_says_when_a_target_commits_and_how_the_last_one_went() {
+        let commit_line = |writer: Writer| {
+            let activity = Snapshot {
+                writer,
+                ..Snapshot::default()
+            };
+            let text = activity_screen(&mut App::default(), &activity);
+            text.lines()
+                .find(|line| line.contains("Commit "))
+                .map(str::to_string)
+        };
+        assert_eq!(commit_line(Writer::default()), None, "a file has no commit");
+
+        let per_table = Writer {
+            commits: Commits::PerTable,
+            ..Writer::default()
+        };
+        assert!(commit_line(per_table).is_some_and(|line| line.contains("none yet")));
+        let committed = Writer {
+            last_commit: Some(LastCommit {
+                ended_ago: Duration::from_secs(12),
+                took: Duration::from_millis(400),
+            }),
+            commits_waiting: 2,
+            ..per_table
+        };
+        let line = commit_line(committed).expect("a commit line");
+        for expected in ["last one 12s ago", "took 0.4s"] {
+            assert!(line.contains(expected), "{expected} in {line:?}");
+        }
+        let text = activity_screen(
+            &mut App::default(),
+            &Snapshot {
+                writer: committed,
+                ..Snapshot::default()
             },
+        );
+        assert!(
+            line_with(&text, "Pending").contains("2 commits wait for room in the queue"),
+            "{text}"
+        );
+        let at_the_end = Writer {
+            commits: Commits::AtTheEnd,
+            ..Writer::default()
+        };
+        assert!(
+            commit_line(at_the_end).is_some_and(|line| line.contains("once, when the run ends"))
+        );
+    }
+
+    #[test]
+    fn the_writes_section_lists_the_tables_whose_rows_wait_for_the_writer() {
+        // Users' 1,000,000 rows all landed, and orders' 234,567 have 200,000 so far.
+        let activity = Snapshot {
+            landed: vec![1_000_000, 200_000, 0, 0],
             ..Snapshot::default()
         };
         let text = activity_screen(&mut App::default(), &activity);
 
-        let writer = line_with(&text, "Writer");
-        assert!(
-            writer.contains("making the tables ready for 4s"),
-            "{writer:?}"
-        );
+        let header = text
+            .lines()
+            .find(|line| line.contains("Table") && line.contains("Waiting"))
+            .unwrap_or_else(|| panic!("a header for the tables: {text}"));
+        assert!(header.contains("Written"), "{header:?}");
+        let orders = line_with(&text, "orders");
+        for expected in ["200,000", "34,567"] {
+            assert!(orders.contains(expected), "{expected} in {orders:?}");
+        }
+        assert!(!text.contains("users"), "users has nothing waiting: {text}");
+    }
+
+    #[test]
+    fn a_short_screen_leaves_out_the_slowest_finished_to_keep_room_for_the_queries() {
+        let activity = Snapshot {
+            in_flight: (0..8)
+                .map(|chunk| flight(1, chunk, 8, QueryState::Running, 5, 100))
+                .collect(),
+            slowest: vec![Finished {
+                sampler: 3,
+                chunk: 0,
+                of: 2,
+                took: Duration::from_secs(540),
+                rows: 12,
+            }],
+            ..Snapshot::default()
+        };
+        let short = activity_screen_of(&mut App::default(), 80, 24, &activity);
+        assert!(!short.contains("Slowest finished"), "{short}");
+        let shown = short
+            .lines()
+            .filter(|line| line.contains("orders ("))
+            .count();
+        assert!(shown >= 3, "{shown} queries fit: {short}");
+
+        let tall = activity_screen_of(&mut App::default(), 80, 50, &activity);
+        assert!(tall.contains("Slowest finished"), "{tall}");
+    }
+
+    #[test]
+    fn with_nothing_waiting_the_writes_section_says_so() {
+        let activity = Snapshot {
+            landed: vec![1_000_000, 234_567, 0, 0],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        assert!(text.contains("Nothing waits for the writer"), "{text}");
+    }
+
+    #[test]
+    fn typing_narrows_the_tables_the_writer_has_rows_for() {
+        let activity = Snapshot {
+            landed: vec![0, 0, 0, 0],
+            ..Snapshot::default()
+        };
+        let mut app = App::default();
+        for letter in "ord".chars() {
+            press(&mut app, KeyCode::Char(letter), 3);
+        }
+        let text = activity_screen(&mut app, &activity);
+
+        let orders = line_with(&text, "orders");
+        assert!(orders.contains("234,567"), "orders still waits: {orders:?}");
+        assert!(!text.contains("users"), "users doesn't match: {text}");
+    }
+
+    #[test]
+    fn a_long_list_of_waiting_tables_is_cut_to_fit_and_says_how_many_it_left_out() {
+        let tables: Vec<TableInfo> = (0..30)
+            .map(|number| table(&format!("table_{number}"), &[number], &[], &[]))
+            .collect();
+        let model = Model {
+            samplers: (0..30)
+                .map(|number| info(&format!("table_{number}"), "sampler", &[]))
+                .collect(),
+            tables,
+            cycles: Vec::new(),
+        };
+        let progress: Vec<SamplerProgress> =
+            (0..30).map(|_| sampler(State::Running, 1, 0, 10)).collect();
+        let activity = Snapshot {
+            landed: vec![0; 30],
+            ..Snapshot::default()
+        };
+        let mut app = App::default();
+        press(&mut app, KeyCode::BackTab, 30);
+        let text = draw_with(&mut app, 120, 20, false, &model, &progress, &activity);
+
+        assert!(text.contains("table_0"), "{text}");
+        assert!(text.contains("more"), "it says it left some out: {text}");
+        assert!(!text.contains("table_29"), "{text}");
     }
 
     #[test]

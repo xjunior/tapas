@@ -222,7 +222,8 @@ the statement it is running, the rows it has run for each sampler, and its commi
 and row count (`Statement`), two words that cost nothing per row. A query that finds the queue full marks its ticket as
 waiting for the writer until it gets room, and a commit that has to wait counts as one that waits. A snapshot copies the few queries in flight (at most `--connections` run, and the
 rest wait for a connection), so the screen holds the registry's lock for a moment every 100 ms and the run never
-holds it across an `.await`.
+holds it across an `.await`. The Writes section's table is the board's count of the rows a sampler handed over, less
+the rows the writer ran for it, summed per table, so it needs no state of its own.
 
 The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
 extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it

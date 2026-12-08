@@ -436,36 +436,40 @@ lines, and `--debug=full`'s, wait until the screen closes.
 
 #### The activity tab
 
-The other tabs say which tables wait and which run. `Activity` says what the run does this second: its phase, the
-writer, and every query in flight. The same run, a second later:
+The other tabs say which tables wait and which run. `Activity` says what the run does this second: its phase, what it
+reads, and what it writes. The same run, a second later:
 
 ```text
- All 9  Running 2  Waiting 1  Done 6  Cycles 5  [Activity 41]                   view: tree (ctrl+t)
+ All 9  Running 2  Waiting 1  Done 6  Cycles 0  [Activity 41]                                       view: tree (ctrl+t)
  Filter: █   41 of 41
  Phase   extracting
- Writer  255/256 queued · running a statement for 0s · 365 written
- Queries ● 8 running · ○ 33 waiting for a connection · ■ 0 waiting for the writer · 210 finished
 
- Table (chunk/of)                                            For       Rows
- ● addresses (4/45)                                          0s        1,000
- ● addresses (11/45)                                         0s        1,000
+ Reads                                                         Writes
+ ● 5 running · ○ 33 waiting for a connection                   Now      addresses · running a statement for 0s
+ ■ 3 waiting for the writer · 210 finished                     Queue    255/256 statements
+                                                               Written  365 statements · 121,000 rows
+ Table (chunk/of)                   For       Rows             Commit   last one 2s ago, took 0.1s
+ ● addresses (4/45)                 0s        1,000
+ ● addresses (11/45)                0s        1,000            Table                           Written      Waiting
+…                                                              addresses                       40,000       5,000
+ ■ addresses (5/45)                 1s        1,000            payments                        9,000        4,000
+ ■ addresses (6/45)                 1s        1,000
 …
- ○ addresses (12/45)                                         0s        —
- ○ addresses (13/45)                                         0s        —
+ ○ addresses (12/45)                0s        —
+ ○ addresses (13/45)                0s        —
 …
  Slowest finished
- payments                              49/50       0s  1,000 rows
- payments                              48/50       0s  1,000 rows
- …
+ payments                    49/50       0s  1,000 rows
+ payments                    48/50       0s  1,000 rows
 ```
+
+From 120 columns, `Reads` and `Writes` sit side by side. On a narrower screen `Writes` sits below `Reads`, and on a short
+one the slowest finished queries make room for the running ones.
 
 - Phase: `starting` while tapas opens the output and reads the sanitized columns, `reading primary keys` while it reads
   the keys of the tables that drop duplicates, `extracting`, and `finishing` while the writer empties its queue and a
   target commits. A long `finishing` means the target is still working through the rows.
-- Writer: the finished `INSERT` statements waiting for the writer, out of the queue's size, how long its current
-  statement has run, and how many it has run. A full queue adds `the queries wait for it`: the writer holds the run
-  back. An idle writer while queries run means the source is the slow side.
-- Queries: one line per query, oldest first, the running ones before the queued ones. A marker and its colour give the
+- Reads: one line per query, oldest first, the running ones before the queued ones. A marker and its colour give the
   state: `●` (yellow) is running, `○` (grey) is queued for one of the `--connections` source connections, and `■`
   (magenta) is waiting for the writer. The name is the table, then `(chunk/chunks)` of its sampler. A query stays
   running until the writer has its last rows, so the count can pass `--connections` when the writer is slow. A query
@@ -474,8 +478,20 @@ writer, and every query in flight. The same run, a second later:
   state, and `Rows` how many it has returned. A query that stays at `—` for minutes is the source scanning, often a
   filter on a column with no index.
 - Slowest finished: the five slowest queries that ended, so a table that dominates the run stands out.
+- Now: the table whose statement the writer runs and for how long, `making the tables ready for` the statements
+  `--create` and `--truncate` send, `committing for` a target's commit, or `idle`. An idle writer while queries run
+  means the source is the slow side.
+- Queue: the finished `INSERT` statements waiting for the writer, out of the queue's size. A full queue adds `the
+  queries wait for it`: the writer holds the run back.
+- Written: the statements the writer ran, and the rows in them.
+- Commit: with `--target` only. With `--transaction table`, when the last commit ended and how long it took, or `none
+  yet`. With `--transaction run`, `once, when the run ends`. A line `Pending` counts the commits that wait for room in
+  a full queue: their tables finished while the writer was behind, so the queries after them could start. A failure
+  before the writer reaches them rolls those tables back with the rest.
+- The table below lists the tables whose rows the queries handed over and the writer hasn't run yet, in the plan's
+  order: `Written` is the rows it ran, `Waiting` the rows still ahead of it. The table it runs now is bold.
 
-The tab's number counts the queries in flight. Typing filters them by table name.
+The tab's number counts the queries in flight. Typing filters the queries and the writer's tables by table name.
 
 ### The output
 

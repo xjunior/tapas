@@ -392,20 +392,27 @@ tapas tapas.yml --since '3 months' -o sample-3m.sql --tui
  All 9  Running 1  Waiting 0  Done 8  Cycles 5  [Activity 10]                   view: tree (ctrl+t)
  Filter: █   10 of 10
  Phase   extracting
- Writer  0/256 queued · idle · 1,026 written
- Queries ● 8 running · ○ 2 waiting for a connection · ■ 0 waiting for the writer · 68 finished
 
- Table (chunk/of)                                            For       Rows
- ● events (10/10)                                            0s        15,000
- ● events (5/10)                                             0s        13,500
+ Reads
+ ● 8 running · ○ 2 waiting for a connection
+ ■ 0 waiting for the writer · 68 finished
+
+ Table (chunk/of)                                                           For       Rows
+ ● events (10/10)                                                           0s        15,000
+ ● events (5/10)                                                            0s        13,500
 …
- ○ events (3/10)                                             0s        —
- ○ events (1/10)                                             0s        —
-
+ ○ events (3/10)                                                            0s        —
+ ○ events (1/10)                                                            0s        —
  Slowest finished
- payments                               9/10       0s  5,000 rows
- payments                               5/10       0s  5,000 rows
- …
+ payments                    9/10        0s  5,000 rows
+ payments                    5/10        0s  5,000 rows
+…
+ Writes
+ Now      idle
+ Queue    0/256 statements
+ Written  1,026 statements · 459,536 rows
+
+ Nothing waits for the writer.
 ```
 
 tapas runs at most `--connections` queries at once, 8 by default, and the rest wait for a connection. Slowest finished
