@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
-use super::app::{App, Outcome};
+use super::app::{App, Reaction};
 use super::model::Model;
 use super::view::{self, Report};
 use crate::board::Board;
@@ -194,10 +194,10 @@ fn handle_keys(
         pressed = true;
         let shown = app.shown(model, &board.snapshot()).len();
         match app.on_key(key, shown, Instant::now()) {
-            Outcome::Interrupt if finished => close = true,
-            Outcome::Interrupt => presses.press(),
-            Outcome::Close => close = finished,
-            Outcome::Continue => {}
+            Reaction::Interrupt if finished => close = true,
+            Reaction::Interrupt => presses.press(),
+            Reaction::Close => close = finished,
+            Reaction::Continue => {}
         }
     }
     Ok(Keys { pressed, close })

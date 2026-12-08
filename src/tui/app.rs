@@ -19,13 +19,17 @@ const DOUBLE_ESC: Duration = Duration::from_millis(500);
 
 /// What a key asks of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub enum Reaction {
     Continue,
     /// Stop the run, as Ctrl+C does.
     Interrupt,
     /// Esc pressed twice in quick succession, which closes the screen once the run is done.
     Close,
 }
+
+// The tests' name for `Reaction`, until they're fitted to it.
+#[cfg(test)]
+use Reaction as Outcome;
 
 #[derive(Debug, Default)]
 pub struct App {
@@ -81,7 +85,7 @@ impl App {
     }
 
     /// Handles a key press made at `now`, when `shown` tables are listed.
-    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Outcome {
+    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Reaction {
         let double_esc = key.code == KeyCode::Esc
             && self
                 .last_esc
@@ -90,7 +94,7 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = shown.saturating_sub(1);
         match key.code {
-            KeyCode::Char('c') if control => return Outcome::Interrupt,
+            KeyCode::Char('c') if control => return Reaction::Interrupt,
             KeyCode::Char(letter) if !control => {
                 self.filter.push(letter);
                 self.table.select(Some(0));
@@ -143,9 +147,9 @@ impl App {
             | KeyCode::Modifier(_) => {}
         }
         if double_esc {
-            Outcome::Close
+            Reaction::Close
         } else {
-            Outcome::Continue
+            Reaction::Continue
         }
     }
 }
