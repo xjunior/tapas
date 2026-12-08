@@ -1,9 +1,11 @@
-//! What a run is doing right now: its phase, the queries in flight, and how full the writer's queue
-//! is, for a display to read.
+//! What a run is doing right now: its phase, the queries in flight, and what the writer does, for
+//! a display to read.
 //!
 //! The progress board says how far each sampler got. This says what each query is up to, which is
-//! what you need when one of them seems stuck. A query registers once when it starts and once when
-//! it ends, and adds its rows once per batch, never per row.
+//! what you need when one of them seems stuck, and what the writer is up to: its queue, the
+//! statement it runs, the rows it ran for each sampler and its commits. A query registers once when
+//! it starts and once when it ends, and adds its rows once per batch, never per row. The writer
+//! reports once per statement.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -87,6 +89,7 @@ pub enum Work {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Busy {
     pub work: Work,
+    /// How long it has done that work.
     pub running_for: Duration,
 }
 
@@ -220,7 +223,8 @@ impl Activity {
         self.phase.store(phase.to_u8(), Ordering::Relaxed);
     }
 
-    /// Records how many statements wait for the writer, out of the `capacity` its queue holds.
+    /// Records how many statements wait for the writer, out of the `capacity` its queue holds. The
+    /// writer says so as it takes a statement, and a query as it adds one.
     pub fn set_writer_queue(&self, waiting: usize, capacity: usize) {
         self.waiting.store(waiting, Ordering::Relaxed);
         self.capacity.store(capacity, Ordering::Relaxed);

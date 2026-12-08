@@ -267,7 +267,7 @@ Killing a session rolls its transaction back. Only kill sessions you recognize.
 ### `--connections`
 
 How many queries tapas runs on the source at once, each on its own connection. The rest wait for a connection, which
-the [activity tab](#the-activity-tab) shows as `queued`. Lower it on a source others use; see
+the [activity tab](#the-activity-tab) shows with a `○`. Lower it on a source others use; see
 [Safe settings for a shared source](tuning.md#safe-settings-for-a-shared-source). `plan` takes it too, for its forecast
 and `--explain` queries.
 
