@@ -386,22 +386,18 @@ moment after it started:
 │ Total  █████████░░░░░░░░░░░░░░░░░░░░░  30%   3/16 samplers   175,413 rows                        │
 │        tables: 3 done · 3 running · 3 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- [All 9]  Running 3  Waiting 3  Done 3  Cycles 5  Activity 64                   view: tree (ctrl+t)
+ [All 9]  Running 3  Waiting 3  Done 3  Cycles 5  Activity 64
  Filter: █   9 of 9
 Table                                      Progress                %         Rows          Samplers
 ✓ schema_migrations                        ██████████████████████  100%      40            1/1
 ✓ products                                 ██████████████████████  100%      2,000         1/1
 ✓ countries                                ██████████████████████  100%      25            1/1
 ↻ line_items (cycle 1)                     ████████████████░░░░░░  round 1   124,136       0/1
-└─ ↻ orders (cycle 1)                      ███████░░░░░░░░░░░░░░░  round 1   49,212        0/3
-   ├─ ↻ line_items (cycle 1) ⤴ listed abov
-   ├─ ↻ payments (cycle 1)                 ░░░░░░░░░░░░░░░░░░░░░░  round 1   0             0/1
-   │  └─ ↻ orders (cycle 1) ⤴ listed above
-   ├─ · addresses (cycle 2)                ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/2
-   │  └─ · users (cycle 2)                 ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/5
-   │     ├─ · addresses (cycle 2) ⤴ listed
-   │     └─ · events                       ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/1
-   └─ · users (cycle 2) ⤴ listed above
+↻ orders (cycle 1)                         ███████░░░░░░░░░░░░░░░  round 1   49,212        0/3
+↻ payments (cycle 1)                       ░░░░░░░░░░░░░░░░░░░░░░  round 1   0             0/1
+· addresses (cycle 2)                      ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/2
+· users (cycle 2)                          ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/5
+· events                                   ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/1
 ```
 
 `✓` marks a finished table, `↻` a table in a [cycle](configuration.md#cycles), with its round, and `·` a table that
@@ -414,15 +410,11 @@ waits.
 | `↑`, `↓` | Move. |
 | `Enter` | Open a sidebar with each sampler of the table: its progress, the rows it returned and wrote, and what it waits on. |
 | `Esc` | Close the sidebar, then clear the filter. When the run is done, `Esc` twice closes the screen. |
-| `Ctrl+T` | Switch between the tree and a flat list in run order. |
 | `Ctrl+C` | Stop the run, as without `--tui`. A target rolls back what isn't committed. |
 
 - The tab row counts the tables in each state. `Running` includes the tables in a cycle, `Done` includes the ones with
   nothing to extract, and `Cycles` lists every table in a cycle, whatever its state.
-- The tree puts each table under the tables it takes rows from, so you see what it waits on and what waits on it. A
-  table with several parents is expanded under the first and marked `⤴ listed above` under the others. When a tab or
-  the filter leaves out a table's parents, the tree keeps them, dimmed. The count after the filter, such as `9 of 9`,
-  counts only the tables that match.
+- Tables are listed in run order, parents before their children. The sidebar names a table's parents and children.
 - tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler
   sits at the share of its queries that finished. With a row `limit`, it sits at the share of those rows already
   returned, if that's further along, so one long query still moves. A sampler with neither, such as `limit: all` in a
@@ -440,7 +432,7 @@ The other tabs say which tables wait and which run. `Activity` says what the run
 reads, and what it writes. The same run, a second later:
 
 ```text
- All 9  Running 2  Waiting 1  Done 6  Cycles 0  [Activity 41]                                       view: tree (ctrl+t)
+ All 9  Running 2  Waiting 1  Done 6  Cycles 0  [Activity 41]
  Filter: █   41 of 41
  Phase   extracting
 

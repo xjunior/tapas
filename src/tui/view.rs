@@ -3,13 +3,12 @@
 use std::time::Duration;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, View};
-use super::entry::{Entry, Kind};
+use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
@@ -72,7 +71,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     });
 
     draw_header(frame, header, report);
-    draw_tabs(frame, tabs, app.tab(), app.view(), report);
+    draw_tabs(frame, tabs, app.tab(), report);
     // The Activity tab filters queries, and every other tab filters tables.
     let (matched, total) = if app.tab() == Tab::Activity {
         (
@@ -80,11 +79,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
             report.activity.in_flight.len(),
         )
     } else {
-        let matched = shown
-            .iter()
-            .filter(|entry| entry.kind == Kind::Match)
-            .count();
-        (matched, model.tables.len())
+        (shown.len(), model.tables.len())
     };
     let filter_line = format!(" Filter: {}█   {matched} of {total}", app.filter());
     frame.render_widget(Paragraph::new(filter_line), filter);
@@ -98,7 +93,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
         draw_activity(frame, body, app, report);
         return;
     }
-    let chosen = shown.get(selected).map(|row| &model.tables[row.table]);
+    let chosen = shown.get(selected).map(|&at| &model.tables[at]);
     match chosen {
         Some(table) if app.is_open() && frame.area().width < WIDE => {
             draw_sidebar(frame, body, report, table);
@@ -522,9 +517,8 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     frame.render_widget(Table::new(rows, widths).header(header), area);
 }
 
-/// Draws one label per tab with the number of tables under it, the current one in brackets, and
-/// the layout on the right.
-fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, view: View, report: &Report) {
+/// Draws one label per tab with the number of tables under it, the current one in brackets.
+fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, report: &Report) {
     let mut line = String::from(" ");
     for tab in Tab::TABS {
         let count = match tab {
@@ -540,16 +534,6 @@ fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, view: View, report: &R
         }
     }
     frame.render_widget(Paragraph::new(line.trim_end().to_string()), area);
-    let layout = match view {
-        View::Tree => "view: tree (ctrl+t) ",
-        View::List => "view: list (ctrl+t) ",
-    };
-    frame.render_widget(
-        Paragraph::new(layout)
-            .alignment(Alignment::Right)
-            .style(Style::new().fg(Color::DarkGray)),
-        area,
-    );
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
@@ -584,41 +568,24 @@ fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, shown: &[Entry]) {
+fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, shown: &[usize]) {
     let header = Row::new(["Table", "Progress", "%", "Rows", "Samplers"])
         .style(Style::new().add_modifier(Modifier::BOLD));
     let mut rows: Vec<Row> = Vec::with_capacity(shown.len());
-    for entry in shown {
-        let table = &report.model.tables[entry.table];
+    for &at in shown {
+        let table = &report.model.tables[at];
         let summary = Summary::of(report.progress, &table.samplers);
         let status = Status::of(table, &summary);
         let name = match table.cycle {
-            Some(cycle) => format!(
-                "{}{} {} (cycle {})",
-                entry.prefix,
-                status.glyph(),
-                table.name,
-                cycle + 1
-            ),
-            None => format!("{}{} {}", entry.prefix, status.glyph(), table.name),
+            Some(cycle) => format!("{} {} (cycle {})", status.glyph(), table.name, cycle + 1),
+            None => format!("{} {}", status.glyph(), table.name),
         };
-        if entry.kind == Kind::Repeat {
-            rows.push(
-                Row::new([format!("{name} ⤴ listed above")])
-                    .style(Style::new().fg(Color::DarkGray)),
-            );
-            continue;
-        }
         let fraction = summary.fraction.unwrap_or(0.0);
         let measure = match (status, summary.fraction) {
             (Status::Cycling, _) => format!("round {}", round_of(report, table)),
             (_, Some(fraction)) => format!("{:>3}%", percent(fraction)),
             (_, None) => "—".to_string(),
         };
-        let mut style = Style::new().fg(status.color());
-        if entry.kind == Kind::Context {
-            style = style.add_modifier(Modifier::DIM);
-        }
         rows.push(
             Row::new([
                 Cell::from(name),
@@ -627,7 +594,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, show
                 Cell::from(thousands(summary.written)),
                 Cell::from(format!("{}/{}", summary.done, summary.samplers)),
             ])
-            .style(style),
+            .style(Style::new().fg(status.color())),
         );
     }
     let widths = [
@@ -964,17 +931,6 @@ mod tests {
         text
     }
 
-    /// An app showing the flat list, where each table is on its own line whatever its parents.
-    fn list_app() -> App {
-        let mut app = App::default();
-        app.on_key(
-            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
-            3,
-            Instant::now(),
-        );
-        app
-    }
-
     fn press(app: &mut App, code: KeyCode, shown: usize) {
         app.on_key(
             KeyEvent::new(code, KeyModifiers::NONE),
@@ -1023,7 +979,7 @@ mod tests {
 
     #[test]
     fn the_list_shows_only_the_tables_of_the_current_tab() {
-        let mut app = list_app();
+        let mut app = App::default();
         press(&mut app, KeyCode::Tab, 3);
         press(&mut app, KeyCode::Tab, 1);
         let text = screen(&mut app, 100, 24);
@@ -1046,58 +1002,18 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_draws_each_table_under_the_one_it_takes_rows_from() {
-        let text = screen(&mut App::default(), 100, 24);
-        assert!(text.contains("view: tree"), "{text}");
-        let line = |name: &str| {
-            text.lines()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
-        };
-        assert!(line("users").contains("✓ users"), "{text}");
-        assert!(line("orders").contains("└─ ▶ orders"), "{text}");
-        assert!(line("invoices").contains("   └─ · invoices"), "{text}");
-    }
-
-    #[test]
-    fn ctrl_t_swaps_the_tree_for_the_list_and_back() {
-        let mut app = list_app();
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("view: list"), "{text}");
-        assert!(!text.contains("└─ "), "no branches in the list: {text}");
-
-        app.on_key(
-            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
-            3,
-            Instant::now(),
-        );
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("view: tree"), "{text}");
-    }
-
-    #[test]
-    fn the_tree_keeps_the_parents_of_a_match_but_counts_only_the_matches() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Tab, 3);
-        press(&mut app, KeyCode::Tab, 1);
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("[Waiting 1]"), "{text}");
-        assert!(text.contains("1 of 3"), "only invoices waits: {text}");
-        for name in ["users", "orders", "invoices"] {
-            assert!(text.contains(name), "{name} is in the way to it: {text}");
-        }
-    }
-
-    #[test]
-    fn a_table_with_two_parents_points_back_to_where_it_is_listed() {
+    fn each_table_is_listed_once_without_branch_lines() {
         let (mut model, progress) = run();
         model.tables[2].parents.push("users".to_string());
         model.tables[0].children.push("invoices".to_string());
         let text = draw_text(&mut App::default(), 100, 24, false, &model, &progress);
-        let lines: Vec<&str> = text.lines().filter(|l| l.contains("invoices")).collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert!(!lines[0].contains("above"), "{text}");
-        assert!(lines[1].contains("└─ · invoices ⤴ listed above"), "{text}");
+        let invoices = text
+            .lines()
+            .filter(|line| line.contains("invoices"))
+            .count();
+        assert_eq!(invoices, 1, "two parents, one line: {text}");
+        assert!(!text.contains("└─ "), "no branches: {text}");
+        assert!(!text.contains("view:"), "no layout to switch: {text}");
     }
 
     #[test]
@@ -1172,7 +1088,7 @@ mod tests {
 
     #[test]
     fn typing_narrows_the_list_to_the_tables_that_match() {
-        let mut app = list_app();
+        let mut app = App::default();
         for letter in "ord".chars() {
             press(&mut app, KeyCode::Char(letter), 3);
         }

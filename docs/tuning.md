@@ -289,7 +289,7 @@ tapas tapas.yml --since '2 weeks' -o sample.sql --tui
 │ Total  ██████████████████████████████ 100%   15/15 samplers   108,390 rows                       │
 │        tables: 9 done · 0 running · 0 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- [All 9]  Running 0  Waiting 0  Done 9  Cycles 5  Activity 0                    view: tree (ctrl+t)
+ [All 9]  Running 0  Waiting 0  Done 9  Cycles 5  Activity 0
  Filter: █   9 of 9
 Table                                      Progress                %         Rows          Samplers
 ✓ schema_migrations                        ██████████████████████  100%      40            1/1
@@ -297,18 +297,13 @@ Table                                      Progress                %         Row
 ✓ events                                   ██████████████████████  100%      55,885        1/1
 ✓ countries                                ██████████████████████  100%      25            1/1
 ✓ line_items (cycle 1)                     ██████████████████████  100%      20,514        1/1
-└─ ✓ orders (cycle 1)                      ██████████████████████  100%      6,838         3/3
-   ├─ ✓ line_items (cycle 1) ⤴ listed abov
-   ├─ ✓ payments (cycle 1)                 ██████████████████████  100%      6,838         1/1
-   │  └─ ✓ orders (cycle 1) ⤴ listed above
-   ├─ ✓ addresses (cycle 2)                ██████████████████████  100%      8,864         2/2
-   │  └─ ✓ users (cycle 2)                 ██████████████████████  100%      7,386         4/4
-   │     └─ ✓ addresses (cycle 2) ⤴ listed
-   └─ ✓ users (cycle 2) ⤴ listed above
+✓ orders (cycle 1)                         ██████████████████████  100%      6,838         3/3
+✓ payments (cycle 1)                       ██████████████████████  100%      6,838         1/1
+✓ addresses (cycle 2)                      ██████████████████████  100%      8,864         2/2
+✓ users (cycle 2)                          ██████████████████████  100%      7,386         4/4
 ```
 
-The tree shows which table waits for which, and `⤴ listed above` marks a table already shown higher up. Tab switches
-views, such as Running or Activity. When the run is done, Esc twice closes the screen. See [`--tui`](cli.md#--tui).
+Tab switches views, such as Running or Activity. When the run is done, Esc twice closes the screen. See [`--tui`](cli.md#--tui).
 
 The sample has 108,390 rows, an 8.3 MB file. Next to the forecast:
 
@@ -389,7 +384,7 @@ tapas tapas.yml --since '3 months' -o sample-3m.sql --tui
 │ Total  ████████████████████████████░░  94%   15/16 samplers   459,536 rows                       │
 │        tables: 8 done · 1 running · 0 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- All 9  Running 1  Waiting 0  Done 8  Cycles 5  [Activity 10]                   view: tree (ctrl+t)
+ All 9  Running 1  Waiting 0  Done 8  Cycles 5  [Activity 10]
  Filter: █   10 of 10
  Phase   extracting
 
