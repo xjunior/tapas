@@ -237,7 +237,15 @@ impl Sanitizer {
         let body = match &column.action {
             Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
             Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
-            Action::Fake(fake) => sql::fake_expression(dialect, *fake, &name),
+            Action::Fake(fake) => {
+                let made = sql::fake_expression(dialect, *fake, &name);
+                // Fakes are ASCII, so this cuts between characters. A strict database refuses
+                // what is too long instead.
+                match column.max_chars {
+                    Some(max) => format!("LEFT({made}, {max})"),
+                    None => made,
+                }
+            }
             Action::Template(pieces) => {
                 let (open, separator, close) = dialect.concat();
                 let mut text = String::from_utf8_lossy(open).into_owned();
@@ -258,9 +266,9 @@ impl Sanitizer {
             }
         };
         // MySQL converts text to the column's type when it assigns. Postgres doesn't.
-        let body = match (dialect, cast_type(column)) {
-            (Dialect::Postgres, Some(target)) => format!("CAST({body} AS {target})"),
-            (Dialect::Postgres, None) | (Dialect::MySql, _) => body,
+        let body = match dialect {
+            Dialect::Postgres => postgres_cast(column, body),
+            Dialect::MySql => body,
         };
         // Comparing a number, date or UUID with '' fails or means something else.
         let blank = if is_textual(&column.data_type) {
@@ -572,16 +580,18 @@ impl Placed<'_> {
     }
 }
 
-/// Returns the type Postgres needs a text expression cast to before a column of `column`'s type
-/// takes it, or nothing for a column that takes text.
+/// Returns `body`, a text expression, as the type `column` holds, which Postgres needs before it
+/// takes text for a number, a date or bytes.
 #[must_use]
-fn cast_type(column: &Sanitized) -> Option<&str> {
+fn postgres_cast(column: &Sanitized, body: String) -> String {
     if column.numeric {
-        Some("numeric")
+        format!("CAST({body} AS numeric)")
     } else if column.data_type == "date" || column.data_type.starts_with("timestamp") {
-        Some(&column.data_type)
+        format!("CAST({body} AS {})", column.data_type)
+    } else if column.data_type == "bytea" {
+        format!("convert_to({body}, 'UTF8')")
     } else {
-        None
+        body
     }
 }
 
@@ -804,7 +814,7 @@ sanitize:
             [Assignment {
                 column: "email".to_string(),
                 expression: format!(
-                    "CASE WHEN `email` IS NULL OR `email` = '' THEN `email` ELSE {fake} END"
+                    "CASE WHEN `email` IS NULL OR `email` = '' THEN `email` ELSE LEFT({fake}, 255) END"
                 ),
             }]
         );
@@ -880,6 +890,52 @@ sanitize:
             !found[1].expression.contains("= ''"),
             "{}",
             found[1].expression
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cuts_a_fake_to_the_column_so_a_strict_database_accepts_it() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      email: {{ fake: email }}\n");
+        for dialect in [Dialect::MySql, Dialect::Postgres] {
+            let found = assignments(&yaml, dialect, vec![text("email", 20)])?;
+            let fake = crate::sql::fake_expression(
+                dialect,
+                Fake::Email,
+                &crate::sql::identifier(dialect, "email"),
+            );
+            assert!(
+                found[0]
+                    .expression
+                    .ends_with(&format!("ELSE LEFT({fake}, 20) END")),
+                "{}",
+                found[0].expression
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_turns_text_into_bytes_for_a_bytea_column() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      token: {{ fake: credit_card }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::Postgres,
+            vec![typed("token", "bytea", None)],
+        )?;
+        assert!(
+            found[0].expression.contains("ELSE convert_to("),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.ends_with(", 'UTF8') END"),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.contains("\"token\" = ''"),
+            "bytea is compared with ''"
         );
         Ok(())
     }
