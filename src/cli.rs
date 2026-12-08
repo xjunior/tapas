@@ -125,8 +125,9 @@ pub struct RunArgs {
 
     /// Database to write the sample straight into, of the same kind as the source, as
     /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
-    /// Its tables must exist. By default each table commits as it finishes, so a failure or
-    /// Ctrl+C keeps the tables already done and a re-run completes the sample. See --transaction.
+    /// Its tables must exist, unless --create or --force-create makes them. By default each table
+    /// commits as it finishes, so a failure or Ctrl+C keeps the tables already done and a re-run
+    /// completes the sample. See --transaction.
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     pub target: Option<String>,
 
@@ -145,6 +146,26 @@ pub struct RunArgs {
     /// with, so a re-run adds its rows again.
     #[arg(long, value_enum)]
     pub on_conflict: Option<Conflict>,
+
+    /// Empty the tables of --target before the rows go in, so it ends up with only the sample.
+    /// Only the tables the config samples, or pulls in, are emptied. With --output, the SQL file
+    /// gets the TRUNCATE statements, and loading the file empties those tables.
+    #[arg(long)]
+    pub truncate: bool,
+
+    /// Create the tables of --target that don't exist, as the source has them, before the rows go
+    /// in. Tables that exist are kept as they are. On Postgres a table gets its columns and primary
+    /// key, but no other index or constraint. With --output, the SQL file gets the CREATE TABLE IF
+    /// NOT EXISTS statements.
+    #[arg(long)]
+    pub create: bool,
+
+    /// Drop the tables of --target if they exist and create them again, as the source has them,
+    /// before the rows go in. Everything in those tables is lost. It needs neither --create nor
+    /// --truncate, and refuses both. With --output, the SQL file gets the DROP and CREATE
+    /// statements, and loading the file drops those tables.
+    #[arg(long, conflicts_with_all = ["create", "truncate"])]
+    pub force_create: bool,
 
     /// Values per IN (...) list.
     #[arg(long, default_value_t = 5_000)]

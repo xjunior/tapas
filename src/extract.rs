@@ -17,7 +17,7 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Conflict, Message, Transaction};
+use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -46,6 +46,11 @@ pub struct Options {
     pub on_conflict: Conflict,
     /// When a target database commits.
     pub transaction: Transaction,
+    /// Whether the output gets its tables created, or replaced, before the rows.
+    pub create: Create,
+    /// Empties each table of the output before the rows. Tables just created are empty
+    /// already.
+    pub truncate: bool,
 }
 
 impl Default for Options {
@@ -59,6 +64,8 @@ impl Default for Options {
             max_rows: None,
             on_conflict: Conflict::Skip,
             transaction: Transaction::Table,
+            create: Create::Never,
+            truncate: false,
         }
     }
 }

@@ -398,3 +398,60 @@ fn the_old_mode_flags_are_gone() {
         );
     }
 }
+
+/// Runs `tapas run` with `args` after a config and a source. Clap refuses the options before the
+/// config is read or the source is reached.
+fn run_refused(args: &[&str]) -> String {
+    let base = [
+        "run",
+        "no-such-config.yml",
+        "--source",
+        "mysql://127.0.0.1:1/shop",
+    ];
+    let (succeeded, stderr) = refused(&[&base[..], args].concat());
+    assert!(!succeeded, "a refused run fails");
+    stderr
+}
+
+#[test]
+fn force_create_refuses_create_and_truncate_since_it_already_does_both() {
+    for other in ["--create", "--truncate"] {
+        let stderr = run_refused(&[
+            "--target",
+            "mysql://127.0.0.1:1/copy",
+            "--force-create",
+            other,
+        ]);
+        assert!(
+            stderr.contains("cannot be used with")
+                && stderr.contains("--force-create")
+                && stderr.contains(other),
+            "--force-create with {other}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn the_table_options_accept_a_sql_file() {
+    // Nothing listens on the source, so any error but clap's refusal means the options got through.
+    for option in ["--truncate", "--create", "--force-create"] {
+        let stderr = run_refused(&["-o", "sample.sql", option]);
+        assert!(
+            !stderr.contains("cannot be used with"),
+            "{option} with --output: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn force_create_still_refuses_create_and_truncate_with_a_sql_file() {
+    for other in ["--create", "--truncate"] {
+        let stderr = run_refused(&["-o", "sample.sql", "--force-create", other]);
+        assert!(
+            stderr.contains("cannot be used with")
+                && stderr.contains("--force-create")
+                && stderr.contains(other),
+            "--force-create with {other}: {stderr}"
+        );
+    }
+}

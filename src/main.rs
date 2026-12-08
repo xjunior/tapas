@@ -4,6 +4,7 @@ use std::io::{self, IsTerminal};
 use std::time::Instant;
 
 use anyhow::Result;
+use tapas::output::Create;
 use tapas::{Options, Output};
 
 use crate::cli::{
@@ -92,6 +93,12 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         max_rows: args.max_rows,
         on_conflict: conflict,
         transaction: args.transaction,
+        create: match (args.force_create, args.create) {
+            (true, _) => Create::Replace,
+            (false, true) => Create::Missing,
+            (false, false) => Create::Never,
+        },
+        truncate: args.truncate,
     };
     tapas::run_command(
         prepared.plan,

@@ -14,7 +14,7 @@ use crate::plan::ForeignKey;
 use crate::postgres;
 use crate::sanitize::ColumnInfo;
 use crate::schema::{Schema, SchemaRow, SourceColumn};
-use crate::sql::{self, Dialect, Kind};
+use crate::sql::{self, ColumnDefinition, Dialect, Kind};
 
 /// Session settings for every Postgres source connection: it only reads, and writes values as
 /// text that reads back exactly the same: ISO dates, floats with every digit, and backslashes as
@@ -326,6 +326,69 @@ impl Source {
             }
         };
         Ok(group_primary_keys(rows))
+    }
+
+    /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as the source
+    /// has it. MySQL says so itself; for Postgres it is built from the catalogs and holds the
+    /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
+    /// constraint.
+    pub async fn definitions(&self, tables: &[&str]) -> Result<Vec<String>> {
+        use mysql_async::prelude::Queryable;
+
+        match self {
+            Source::MySql(pool) => {
+                let mut connection = pool.get_conn().await?;
+                let mut definitions = Vec::with_capacity(tables.len());
+                for table in tables {
+                    let query = format!(
+                        "SHOW CREATE TABLE {}",
+                        sql::identifier(Dialect::MySql, table)
+                    );
+                    let row: Option<(String, String)> = connection
+                        .query_first(query)
+                        .await
+                        .with_context(|| format!("reading the definition of {table}"))?;
+                    let (_, definition) =
+                        row.with_context(|| format!("the source has no table {table}"))?;
+                    definitions.push(definition);
+                }
+                Ok(definitions)
+            }
+            Source::Postgres(pool) => {
+                let messages = pool
+                    .get()
+                    .await?
+                    .simple_query(sql::POSTGRES_DEFINITIONS_QUERY)
+                    .await
+                    .context("reading the source's columns")?;
+                let mut columns: BTreeMap<String, Vec<ColumnDefinition>> = BTreeMap::new();
+                for message in messages {
+                    // Every value comes as text.
+                    let SimpleQueryMessage::Row(row) = message else {
+                        continue;
+                    };
+                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
+                    columns.entry(text(0)).or_default().push(ColumnDefinition {
+                        name: text(1),
+                        data_type: text(2),
+                        not_null: row.get(3) == Some("1"),
+                        default: row.get(4).map(str::to_string),
+                        identity: row.get(5) == Some("1"),
+                    });
+                }
+                let primary_keys = self.primary_keys().await?;
+                tables
+                    .iter()
+                    .map(|table| {
+                        let columns = columns
+                            .get(*table)
+                            .with_context(|| format!("the source has no table {table}"))?;
+                        let key = primary_keys.get(*table).map_or(&[][..], Vec::as_slice);
+                        Ok(sql::postgres_definition(table, columns, key))
+                    })
+                    .collect()
+            }
+        }
     }
 
     /// Closes every connection.

@@ -5,6 +5,7 @@ mod insert;
 mod kind;
 pub mod mysql;
 mod postgres;
+mod prepare;
 mod select;
 #[cfg(test)]
 mod tests;
@@ -15,4 +16,8 @@ pub use dialect::{
 };
 pub use insert::{OnConflict, insert};
 pub use kind::Kind;
+pub use prepare::{
+    ColumnDefinition, POSTGRES_DEFINITIONS_QUERY, create_if_missing, drop_tables,
+    postgres_definition, truncate_tables,
+};
 pub use select::{Allowed, Dep, sampler_queries};

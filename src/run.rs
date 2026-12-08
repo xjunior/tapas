@@ -26,6 +26,7 @@ use crate::sanitize::{Sanitizer, Seed};
 use crate::since::Since;
 use crate::source::Source;
 use crate::sql::Dialect;
+use crate::target_tables::{self, Destination};
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -290,9 +291,27 @@ async fn run_on(
             return Err(error);
         }
     };
-    let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
+    let destination = match output {
+        Output::File(_) => Destination::File,
+        Output::Database(_) => Destination::Database,
+    };
+    // Before the first row, so every table is ready for it.
+    let prepared = tokio::select! {
+        prepared = target_tables::prepare(
+            &source, &tables, options.create, options.truncate, destination, &sender,
+        ) => prepared,
         () = interrupt.first() => Err(anyhow!("interrupted")),
+    };
+    let extracted = match prepared {
+        Ok(()) => tokio::select! {
+            extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
+            () = interrupt.first() => Err(anyhow!("interrupted")),
+        },
+        Err(error) => {
+            // `finish` waits for every sender to drop.
+            drop(sender);
+            Err(error)
+        }
     };
     if let Some(board) = &board {
         board.activity().set_phase(Phase::Finishing);
