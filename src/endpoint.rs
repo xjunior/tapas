@@ -121,6 +121,15 @@ impl Endpoint {
         Some(format!("{}:{}", address.host, address.port))
     }
 
+    /// Returns whether the URL names a database. A URL whose password needs percent-encoding
+    /// counts as naming one, since what it names can't be told.
+    #[must_use]
+    pub fn names_database(&self) -> bool {
+        self.address
+            .as_ref()
+            .is_none_or(|address| address.database.is_some())
+    }
+
     /// Returns the SQL the database speaks.
     #[must_use]
     pub fn dialect(&self) -> Dialect {

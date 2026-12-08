@@ -733,6 +733,18 @@ sanitized 3 tables in 41.20s
   table.
 - Stopping tapas, or losing the connection, rolls back what isn't committed. With `--transaction run` that is
   everything.
+- A failed statement names its table and its slice, but not the rules' expressions, and the hint says what was
+  committed:
+
+  ```text
+  Error: sanitizing b_unique on the target (mysql://qa-db:3306/shop)
+
+  Caused by:
+      0: running statement 2 of 2: UPDATE `b_unique` SET … WHERE `id` > 50000
+      1: ERROR 1062 (23000): Duplicate entry 'same' for key 'b_unique.email'
+
+  hint: a_first was committed and noted in _tapas_sanitized; a re-run skips it
+  ```
 
 ## `tapas init`
 
@@ -758,7 +770,8 @@ Each choice in the draft has a comment saying why, such as
 [the tuning guide](tuning.md#2-edit-the-draft) what to review.
 
 - An existing `<FILE>` stops tapas before it connects, with `tapas.yml already exists; pass --force to overwrite it`.
-- A source with no tables is an error.
+- A source with no tables is an error. On Postgres, check that the URL picks the schema you mean (see
+  [`--source`](#--source)).
 - Views, and on Postgres partitions, aren't tables, so the draft leaves them out and says so.
 
 ## Environment variables

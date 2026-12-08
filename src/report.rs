@@ -10,7 +10,7 @@ use std::io;
 use std::time::Duration;
 
 use crate::endpoint::{Endpoint, Side};
-use crate::sql::Dialect;
+use crate::sql::{self, Dialect};
 
 /// Where a failure happened: which side of the run, which database, and what tapas was doing.
 #[must_use]
@@ -60,6 +60,22 @@ pub enum Step {
     CommittingRun,
     /// Moving the sequences of a Postgres target past the copied rows.
     MovingSequences,
+    /// Creating the table where `tapas sanitize` notes the tables it finished.
+    CreatingDoneTable,
+    /// Reading which tables a past `tapas sanitize` finished.
+    ReadingDone,
+    /// Setting the secret `tapas sanitize` makes its fakes from.
+    SettingSecret,
+    /// Finding where the slices of a table end, for `tapas sanitize`.
+    Slicing {
+        /// The table.
+        table: String,
+    },
+    /// Running the `UPDATE`s that sanitize a table.
+    Sanitizing {
+        /// The table.
+        table: String,
+    },
 }
 
 /// Why tapas opens a connection.
@@ -76,6 +92,8 @@ pub enum Purpose {
     },
     /// To write the sample.
     Writing,
+    /// To sanitize it in place.
+    Sanitizing,
 }
 
 /// A catalog tapas reads.
@@ -116,6 +134,7 @@ impl Display for Purpose {
             Purpose::Explaining => f.write_str("to explain a query"),
             Purpose::Reading { table } => write!(f, "to read {table}"),
             Purpose::Writing => f.write_str("to write the sample"),
+            Purpose::Sanitizing => f.write_str("to sanitize it"),
         }
     }
 }
@@ -157,6 +176,44 @@ impl Step {
                 "moving the sequences past the copied rows".to_string(),
                 "on",
             ),
+            Step::CreatingDoneTable => phrase(format!("creating {}", sql::DONE_TABLE), "on"),
+            Step::ReadingDone => phrase(
+                "reading which tables a past run sanitized".to_string(),
+                "on",
+            ),
+            Step::SettingSecret => phrase("setting the secret".to_string(), "on"),
+            Step::Slicing { table } => phrase(format!("cutting {table} into slices"), "on"),
+            Step::Sanitizing { table } => phrase(format!("sanitizing {table}"), "on"),
+        }
+    }
+
+    /// Returns whether the step belongs to `tapas sanitize`, whose statements need other
+    /// privileges than a run's.
+    fn sanitizes(&self) -> bool {
+        match self {
+            Step::Connecting(Purpose::Sanitizing)
+            | Step::CreatingDoneTable
+            | Step::ReadingDone
+            | Step::SettingSecret
+            | Step::Slicing { .. }
+            | Step::Sanitizing { .. } => true,
+            Step::Connecting(
+                Purpose::Catalog(_)
+                | Purpose::Explaining
+                | Purpose::Reading { .. }
+                | Purpose::Writing,
+            )
+            | Step::Catalog(_)
+            | Step::Explaining
+            | Step::Reading { .. }
+            | Step::SettingUp
+            | Step::StartingTransaction
+            | Step::Preparing
+            | Step::Writing { .. }
+            | Step::Committing { .. }
+            | Step::CommittingPrepared
+            | Step::CommittingRun
+            | Step::MovingSequences => false,
         }
     }
 }
@@ -276,7 +333,67 @@ pub enum Note {
     Waited(Duration),
     /// How long a target connection sat idle, waiting for statements, before what failed.
     Idle(Duration),
+    /// What a failed `tapas sanitize` had committed.
+    Sanitize(SanitizeProgress),
 }
+
+/// What a `tapas sanitize` that failed had committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SanitizeProgress {
+    /// The tables it committed, in order.
+    pub committed: Vec<String>,
+    /// Whether each table commits on its own, or all of them at the end.
+    pub each_table: bool,
+}
+
+impl Display for SanitizeProgress {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let done = sql::DONE_TABLE;
+        match (self.each_table, self.committed.as_slice()) {
+            (false, _) => {
+                f.write_str("nothing was changed: --transaction run rolls back every table")
+            }
+            (true, []) => f.write_str(
+                "no table was committed: the target rolled back the one it was sanitizing",
+            ),
+            (true, [table]) => {
+                write!(
+                    f,
+                    "{table} was committed and noted in {done}; a re-run skips it"
+                )
+            }
+            (true, tables) => write!(
+                f,
+                "{} were committed and noted in {done}; a re-run skips them",
+                tables.join(", ")
+            ),
+        }
+    }
+}
+
+/// The error of a database with no tables to work on.
+#[must_use]
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoTables {
+    /// The side the database is on.
+    pub side: Side,
+    /// Where the database is.
+    pub endpoint: Endpoint,
+    /// What tapas came to do: `sample` or `sanitize`.
+    pub task: &'static str,
+}
+
+impl Display for NoTables {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} ({}) has no tables, so there is nothing to {}",
+            self.side, self.endpoint, self.task
+        )
+    }
+}
+
+impl StdError for NoTables {}
 
 /// How long a wait or an idle spell must be before a hint blames it.
 const NOTABLE_WAIT: Duration = Duration::from_secs(10);
@@ -355,6 +472,13 @@ pub fn has<E: StdError + 'static>(error: &anyhow::Error) -> bool {
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cause {
+    /// The database has no tables.
+    NoTables {
+        /// The SQL it speaks.
+        dialect: Dialect,
+        /// Whether its URL names a database.
+        names_database: bool,
+    },
     /// The server, or something between, closed the connection.
     ConnectionLost,
     /// Nothing accepted the connection.
@@ -402,7 +526,8 @@ impl Cause {
     fn lost(self) -> bool {
         match self {
             Cause::ConnectionLost | Cause::IdleTimeout => true,
-            Cause::Refused
+            Cause::NoTables { .. }
+            | Cause::Refused
             | Cause::TimedOut
             | Cause::UnknownHost
             | Cause::UntrustedCertificate
@@ -496,6 +621,14 @@ enum Hint {
     PermissionDenied,
     /// The folder doesn't exist.
     NotFound,
+    /// A MySQL URL that names no database.
+    NameTheDatabase,
+    /// Postgres reads the tables of `current_schema()`.
+    CurrentSchema,
+    /// What a failed sanitize had committed.
+    SanitizeProgress(SanitizeProgress),
+    /// The target's user lacks a privilege sanitize needs.
+    SanitizePrivilege,
 }
 
 impl Display for Hint {
@@ -678,6 +811,20 @@ impl Display for Hint {
             Hint::NotFound => {
                 f.write_str("that folder doesn't exist; create it, or pick another path with -o")
             }
+            Hint::NameTheDatabase => {
+                f.write_str("the URL names no database; add it, as in mysql://user@host:3306/shop")
+            }
+            Hint::CurrentSchema => f.write_str(
+                "tapas reads the tables of current_schema(); for another schema, add \
+                 ?options=-c%20search_path%3Dapp to the URL",
+            ),
+            Hint::SanitizeProgress(progress) => progress.fmt(f),
+            Hint::SanitizePrivilege => write!(
+                f,
+                "tapas sanitize needs UPDATE on the tables it sanitizes, and CREATE, SELECT and \
+                 INSERT on {}",
+                sql::DONE_TABLE
+            ),
         }
     }
 }
@@ -696,6 +843,27 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     let step = at.map(|at| &at.step);
     match (cause, side) {
         (None, _) => {}
+        (
+            Some(Cause::NoTables {
+                dialect: Dialect::MySql,
+                names_database: false,
+            }),
+            _,
+        ) => hints.push(Hint::NameTheDatabase),
+        (
+            Some(Cause::NoTables {
+                dialect: Dialect::Postgres,
+                ..
+            }),
+            _,
+        ) => hints.push(Hint::CurrentSchema),
+        (
+            Some(Cause::NoTables {
+                dialect: Dialect::MySql,
+                names_database: true,
+            }),
+            _,
+        ) => {}
         (Some(Cause::ConnectionLost), Some(side)) => {
             hints.push(lost(side, dialect, notes));
             if matches!(
@@ -751,6 +919,9 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
         {
             hints.push(Hint::ReplicationRolePrivilege);
         }
+        (Some(Cause::Privilege), Some(Side::Target)) if step.is_some_and(Step::sanitizes) => {
+            hints.push(Hint::SanitizePrivilege);
+        }
         (Some(Cause::Privilege), Some(side)) => hints.push(Hint::Privilege(side)),
         (Some(Cause::PoolerRefusedOptions), Some(Side::Source)) => {
             hints.push(Hint::PoolerRefusedOptions);
@@ -785,6 +956,7 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     for note in notes {
         match note {
             Note::Kept(kept) if side == Some(Side::Target) => hints.push(Hint::Kept(kept.clone())),
+            Note::Sanitize(progress) => hints.push(Hint::SanitizeProgress(progress.clone())),
             Note::Kept(_) | Note::Waited(_) | Note::Idle(_) => {}
         }
     }
@@ -937,7 +1109,7 @@ fn hidden(link: &(dyn StdError + 'static)) -> bool {
 fn lost(side: Side, dialect: Option<Dialect>, notes: &[&Note]) -> Hint {
     let idle = notes.iter().find_map(|note| match note {
         Note::Idle(idle) => Some(*idle),
-        Note::Kept(_) | Note::Waited(_) => None,
+        Note::Kept(_) | Note::Waited(_) | Note::Sanitize(_) => None,
     });
     match (side, dialect) {
         (Side::Source, Some(Dialect::MySql)) => match waited(notes) {
@@ -956,7 +1128,7 @@ fn lost(side: Side, dialect: Option<Dialect>, notes: &[&Note]) -> Hint {
 fn waited(notes: &[&Note]) -> Option<Duration> {
     notes.iter().find_map(|note| match note {
         Note::Waited(waited) => Some(*waited),
-        Note::Kept(_) | Note::Idle(_) => None,
+        Note::Kept(_) | Note::Idle(_) | Note::Sanitize(_) => None,
     })
 }
 
@@ -977,6 +1149,12 @@ fn cause_of(links: &[&(dyn StdError + 'static)], step: Option<&Step>) -> Option<
         }
         if text.contains("unsupported startup parameter") {
             return Some(Cause::PoolerRefusedOptions);
+        }
+        if let Some(no_tables) = link.downcast_ref::<NoTables>() {
+            return Some(Cause::NoTables {
+                dialect: no_tables.endpoint.dialect(),
+                names_database: no_tables.endpoint.names_database(),
+            });
         }
         // tokio-util's codec, when the connection ends in the middle of a packet.
         if text == "bytes remaining on stream" {
@@ -1580,6 +1758,63 @@ mod tests {
         assert!(
             has::<io::Error>(&error),
             "the first failure's cause is found"
+        );
+    }
+
+    #[test]
+    fn a_failed_sanitize_says_what_it_committed() {
+        let hint = |committed: &[&str], each_table| {
+            let progress = SanitizeProgress {
+                committed: committed.iter().map(ToString::to_string).collect(),
+                each_table,
+            };
+            hinted(
+                Cause::Deadlock,
+                Side::Target,
+                Step::Sanitizing {
+                    table: "accounts".to_string(),
+                },
+                &[&Note::Sanitize(progress)],
+            )
+            .remove(1)
+        };
+        let nothing = "nothing was changed: --transaction run rolls back every table";
+        assert_eq!(hint(&[], false), nothing);
+        assert_eq!(
+            hint(&["users"], false),
+            nothing,
+            "with --transaction run the commit comes only at the end"
+        );
+        assert_eq!(
+            hint(&[], true),
+            "no table was committed: the target rolled back the one it was sanitizing"
+        );
+        assert_eq!(
+            hint(&["users"], true),
+            "users was committed and noted in _tapas_sanitized; a re-run skips it"
+        );
+        assert_eq!(
+            hint(&["users", "orders"], true),
+            "users, orders were committed and noted in _tapas_sanitized; a re-run skips them"
+        );
+    }
+
+    #[test]
+    fn a_missing_privilege_names_what_the_command_needs() {
+        let sanitizing = Step::Sanitizing {
+            table: "users".to_string(),
+        };
+        assert_eq!(
+            hinted(Cause::Privilege, Side::Target, sanitizing, &[]),
+            [
+                "tapas sanitize needs UPDATE on the tables it sanitizes, and CREATE, SELECT and \
+              INSERT on _tapas_sanitized"
+            ]
+        );
+        assert!(
+            hinted(Cause::Privilege, Side::Target, writing(), &[])[0]
+                .contains("INSERT on the tables"),
+            "a run writes rows"
         );
     }
 

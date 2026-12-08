@@ -15,7 +15,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use crate::activity::Phase;
 use crate::board::Board;
 use crate::config::Config;
-use crate::endpoint::Endpoint;
+use crate::endpoint::{Endpoint, Side};
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::init;
@@ -23,8 +23,8 @@ use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
 use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
-use crate::report::{self, Kept, Note, TwoFailures};
-use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
+use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
+use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
 use crate::source::Source;
@@ -484,9 +484,18 @@ pub async fn init_config(
     }
     let dialect = dialect_of(source_url, "source")?;
     let source = Source::try_new(dialect, source_url, 1)?;
+    let endpoint = source.endpoint().clone();
     let schema = source.schema().await;
     source.disconnect().await;
     let schema = schema?;
+    if schema.tables.is_empty() {
+        return Err(NoTables {
+            side: Side::Source,
+            endpoint,
+            task: "sample",
+        }
+        .into());
+    }
     let text = init::draft(&schema, dialect)?;
     match output {
         Some(path) => {
@@ -708,7 +717,9 @@ pub async fn sanitize_command(
         bail!("no sanitize rules: add a `sanitize:` section to a config file");
     }
     let dialect = dialect_of(target, "--target")?;
-    let source = Source::try_new(dialect, target, 1)?;
+    // Read like a source, but it is the target: its errors say so.
+    let source = Source::try_new_with_side(Side::Target, dialect, target, 1)?;
+    let endpoint = source.endpoint().clone();
     let schema = source.schema().await?;
     let names: Vec<&str> = schema
         .tables
@@ -716,6 +727,15 @@ pub async fn sanitize_command(
         .map(String::as_str)
         .filter(|name| *name != sql::DONE_TABLE)
         .collect();
+    if names.is_empty() {
+        source.disconnect().await;
+        return Err(NoTables {
+            side: Side::Target,
+            endpoint,
+            task: "sanitize",
+        }
+        .into());
+    }
     let columns = source.columns(&names).await?;
     source.disconnect().await;
 
@@ -725,7 +745,7 @@ pub async fn sanitize_command(
             && !columns.contains_key(table)
         {
             bail!(
-                "{}: sanitize.tables.{table}: the database has no table {table}",
+                "{}: sanitize.tables.{table}: the target ({endpoint}) has no table {table}",
                 rule.file
             );
         }
@@ -748,8 +768,12 @@ pub async fn sanitize_command(
     let mut session = Session::connect(dialect, target).await?;
     let mut done = BTreeSet::new();
     if matches!(mode, Mode::Apply { .. }) {
-        session.execute(&sql::create_done_table(dialect)).await?;
-        let found = session.column_of(&sql::done_tables_query(dialect)).await?;
+        session
+            .execute(&sql::create_done_table(dialect), Step::CreatingDoneTable)
+            .await?;
+        let found = session
+            .column_of(&sql::done_tables_query(dialect), Step::ReadingDone)
+            .await?;
         done.extend(found);
     }
     let mut work = Vec::new();
@@ -775,9 +799,20 @@ pub async fn sanitize_command(
 
     match mode {
         Mode::Apply { secret } => {
-            session.execute(&sql::set_secret(dialect, secret)).await?;
-            for group in transactions(&work, commit_each_table) {
-                session.transaction(dialect, &group).await?;
+            // The step, not the statement, names what failed: the statement holds the secret.
+            session
+                .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
+                .await?;
+            let mut committed = Vec::new();
+            for group in groups(&work, commit_each_table) {
+                if let Err(error) = session.transaction(dialect, &group).await {
+                    let progress = SanitizeProgress {
+                        committed,
+                        each_table: commit_each_table,
+                    };
+                    return Err(report::note(error, Note::Sanitize(progress)));
+                }
+                committed.extend(group.iter().map(|table| table.table.clone()));
             }
         }
         Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
