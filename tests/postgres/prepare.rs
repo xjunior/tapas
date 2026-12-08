@@ -1,7 +1,9 @@
 //! `--truncate`, `--create` and `--force-create` make a Postgres target's tables ready before the
 //! rows go in.
 
-use anyhow::Result;
+use std::{env, fs, process};
+
+use anyhow::{Context, Result};
 use tapas::output::{Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
@@ -225,5 +227,162 @@ async fn a_failed_run_in_one_transaction_puts_the_old_tables_back() -> Result<()
         .expect_err("the cap stops the run");
 
     assert_eq!(scalar(&target, "SELECT name FROM users").await?, "keep me");
+    finish(admin, names).await
+}
+
+/// Samples the source into a SQL file, and returns what the file holds.
+async fn file(base: &str, names: [&str; 2], options: Options) -> Result<String> {
+    let config: Config = SAMPLERS.parse()?;
+    let output = env::temp_dir().join(format!("tapas-{}-{}.sql", names[0], process::id()));
+    tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/{}", names[0]),
+        2,
+        &Output::File(output.clone()),
+        options,
+    )
+    .await?;
+    let sql = fs::read_to_string(&output)?;
+    fs::remove_file(&output)?;
+    Ok(sql)
+}
+
+async fn load(target: &tokio_postgres::Client, sql: &str) -> Result<()> {
+    target
+        .batch_execute(sql)
+        .await
+        .context("loading the SQL file")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_truncate_loads_into_empty_tables_and_into_ones_with_stale_rows() -> Result<()>
+{
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let names = ["tapas_pg_pfile_trunc_source", "tapas_pg_pfile_trunc_target"];
+    let (admin, target) = databases(&base, names, SCHEMA).await?;
+    let options = Options {
+        truncate: true,
+        ..Options::default()
+    };
+    let sql = file(&base, names, options).await?;
+    assert!(
+        sql.contains(r#"TRUNCATE TABLE "orders", "users";"#),
+        "{sql}"
+    );
+
+    load(&target, &sql).await?;
+    assert_eq!(count(&target, "users").await?, "2");
+    assert_eq!(count(&target, "orders").await?, "2");
+
+    // Stale rows, among them one that clashes with the sample.
+    target
+        .batch_execute(
+            "INSERT INTO users (id, name) OVERRIDING SYSTEM VALUE VALUES (99, 'old');
+             INSERT INTO orders (id, user_id) VALUES (98, 99);",
+        )
+        .await?;
+    load(&target, &sql).await?;
+    assert_eq!(count(&target, "users").await?, "2", "no user 99");
+    assert_eq!(count(&target, "orders").await?, "2", "no order 98");
+    finish(admin, names).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_create_makes_the_missing_tables_and_keeps_the_existing_ones() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let names = [
+        "tapas_pg_pfile_create_source",
+        "tapas_pg_pfile_create_target",
+    ];
+    let options = Options {
+        create: Create::Missing,
+        ..Options::default()
+    };
+
+    // An empty database: both tables are made, with their identities and keys.
+    let (admin, target) = databases(&base, names, "").await?;
+    let sql = file(&base, names, options).await?;
+    assert!(
+        sql.contains("CREATE TABLE IF NOT EXISTS \"users\""),
+        "{sql}"
+    );
+    load(&target, &sql).await?;
+    assert_eq!(count(&target, "users").await?, "2");
+    assert_eq!(count(&target, "orders").await?, "2");
+    target
+        .batch_execute("INSERT INTO orders (user_id, total) VALUES (1, 1)")
+        .await
+        .context("the sequence moved past the copied rows")?;
+
+    // A database with users and a row the sample lacks, and no orders: users keeps its row.
+    let (_, target) = databases(
+        &base,
+        names,
+        "CREATE TABLE users (id bigint PRIMARY KEY, name varchar(100) NOT NULL);
+         INSERT INTO users VALUES (99, 'old');",
+    )
+    .await?;
+    load(&target, &sql).await?;
+    assert_eq!(count(&target, "users").await?, "3");
+    assert_eq!(count(&target, "orders").await?, "2");
+
+    // Without --truncate the file ends in plain INSERTs, so rows the target holds clash.
+    let error = load(&target, &sql)
+        .await
+        .expect_err("the rows are loaded twice");
+    assert!(
+        format!("{error:#}").contains("duplicate key"),
+        "unexpected error: {error:#}"
+    );
+    finish(admin, names).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_alone() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let names = ["tapas_pg_pfile_force_source", "tapas_pg_pfile_force_target"];
+    let options = Options {
+        create: Create::Replace,
+        ..Options::default()
+    };
+
+    // An empty database: nothing to drop, both tables are made.
+    let (admin, target) = databases(&base, names, "").await?;
+    let sql = file(&base, names, options).await?;
+    assert!(
+        sql.contains(r#"DROP TABLE IF EXISTS "orders", "users";"#),
+        "{sql}"
+    );
+    load(&target, &sql).await?;
+    assert_eq!(count(&target, "users").await?, "2");
+
+    // A users table of another shape with stale rows, and a table the plan lacks.
+    let (_, target) = databases(
+        &base,
+        names,
+        "CREATE TABLE users (id bigint PRIMARY KEY, nickname text);
+         INSERT INTO users VALUES (1, 'clash'), (99, 'old');
+         CREATE TABLE orders (id serial PRIMARY KEY, user_id bigint NOT NULL REFERENCES users (id));
+         CREATE TABLE unrelated (id int);
+         INSERT INTO unrelated VALUES (1);",
+    )
+    .await?;
+    load(&target, &sql).await?;
+    let columns = scalar(
+        &target,
+        "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) \
+         FROM information_schema.columns WHERE table_name = 'users'",
+    )
+    .await?;
+    assert_eq!(columns, "id,name", "users has the source's shape");
+    assert_eq!(count(&target, "users").await?, "2");
+    assert_eq!(count(&target, "orders").await?, "2");
+    assert_eq!(count(&target, "unrelated").await?, "1");
     finish(admin, names).await
 }
