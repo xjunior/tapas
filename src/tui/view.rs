@@ -158,12 +158,18 @@ fn phase_words(phase: Phase) -> &'static str {
 fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     let activity = report.activity;
     let writer = &activity.writer;
-    let running = activity
-        .in_flight
-        .iter()
-        .filter(|query| query.state == QueryState::Running)
-        .count();
-    let waiting = activity.in_flight.len() - running;
+    let count = |state| {
+        activity
+            .in_flight
+            .iter()
+            .filter(|query| query.state == state)
+            .count()
+    };
+    let (running, queued, blocked) = (
+        count(QueryState::Running),
+        count(QueryState::Queued),
+        count(QueryState::Blocked),
+    );
     let busy = match writer.busy {
         Some(Busy {
             work: Work::Statement { .. },
@@ -191,13 +197,16 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     if writer.capacity > 0 && writer.waiting >= writer.capacity {
         writer_line.push_str(" · the queries wait for it");
     }
+    let mut queries_line =
+        format!(" Queries {running} running · {queued} waiting for a connection");
+    if blocked > 0 {
+        queries_line.push_str(&format!(" · {blocked} waiting for the writer"));
+    }
+    queries_line.push_str(&format!(" · {} finished", thousands(activity.finished)));
     let lines = vec![
         Line::from(format!(" Phase   {}", phase_words(activity.phase))),
         Line::from(writer_line),
-        Line::from(format!(
-            " Queries {running} running · {waiting} waiting for a connection · {} finished",
-            thousands(activity.finished)
-        )),
+        Line::from(queries_line),
     ];
     let slowest_height = if activity.slowest.is_empty() {
         0
@@ -253,6 +262,7 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
         let (state, color) = match query.state {
             QueryState::Running => ("running", Color::Yellow),
             QueryState::Queued => ("queued", Color::DarkGray),
+            QueryState::Blocked => ("blocked", Color::Magenta),
         };
         let received = if query.rows == 0 {
             "—".to_string()
@@ -1114,6 +1124,26 @@ mod tests {
             text.find("users") < text.find("invoices"),
             "what runs comes before what waits: {text}"
         );
+    }
+
+    #[test]
+    fn queries_that_wait_for_the_writer_are_counted_apart_from_those_that_wait_for_a_connection() {
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(1, 0, 2, QueryState::Blocked, 90, 500),
+                flight(0, 0, 1, QueryState::Running, 5, 0),
+                flight(3, 0, 1, QueryState::Queued, 3, 0),
+            ],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        let queries = line_with(&text, "Queries");
+        assert!(
+            queries.contains("1 running · 1 waiting for a connection · 1 waiting for the writer"),
+            "{queries:?}"
+        );
+        assert!(line_with(&text, "orders").contains("blocked"), "{text}");
     }
 
     #[test]

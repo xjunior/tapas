@@ -55,6 +55,9 @@ pub enum QueryState {
     /// Sent to the source. It is either still working on it or sending rows back, and the rows
     /// that arrived say which.
     Running,
+    /// Holds a batch of rows that waits for room in the writer's full queue, so the source's
+    /// rows stop until the writer catches up.
+    Blocked,
 }
 
 /// When a target commits.
@@ -111,6 +114,9 @@ pub struct Writer {
     pub commits: Commits,
     /// The last commit that finished, or nothing before the first.
     pub last_commit: Option<LastCommit>,
+    /// Commits that wait for room in the full queue, because their tables finished while it was
+    /// full. A target commits them once the writer reaches them.
+    pub commits_waiting: usize,
 }
 
 /// A query that has not finished.
@@ -163,6 +169,8 @@ struct Flight {
     of: usize,
     started: Instant,
     connected: AtomicBool,
+    /// Whether it waits for room in the writer's queue.
+    blocked: AtomicBool,
     rows: AtomicU64,
 }
 
@@ -178,6 +186,8 @@ pub struct Activity {
     commits: AtomicU8,
     /// When the last commit ended, and how long it took.
     last_commit: Mutex<Option<(Instant, Duration)>>,
+    /// Commits that wait for room in the writer's queue.
+    commits_waiting: AtomicUsize,
     /// Rows the writer has run, by sampler.
     landed: Vec<AtomicU64>,
     next_id: AtomicU64,
@@ -226,6 +236,7 @@ impl Activity {
             of,
             started: Instant::now(),
             connected: AtomicBool::new(false),
+            blocked: AtomicBool::new(false),
             rows: AtomicU64::new(0),
         });
         self.flights
@@ -269,6 +280,16 @@ impl Activity {
         if let Some(landed) = landed {
             landed.fetch_add(rows as u64, Ordering::Relaxed);
         }
+    }
+
+    /// Notes that a commit has to wait for room in the writer's queue.
+    pub fn commit_waiting(&self) {
+        self.commits_waiting.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Notes that a commit that waited got its place in the writer's queue.
+    pub fn commit_queued(&self) {
+        self.commits_waiting.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Notes that the writer started a commit.
@@ -344,7 +365,9 @@ impl Activity {
                 sampler: flight.sampler,
                 chunk: flight.chunk,
                 of: flight.of,
-                state: if flight.connected.load(Ordering::Relaxed) {
+                state: if flight.blocked.load(Ordering::Relaxed) {
+                    QueryState::Blocked
+                } else if flight.connected.load(Ordering::Relaxed) {
                     QueryState::Running
                 } else {
                     QueryState::Queued
@@ -376,6 +399,7 @@ impl Activity {
                         ended_ago: now.saturating_duration_since(ended),
                         took,
                     }),
+                commits_waiting: self.commits_waiting.load(Ordering::Relaxed),
             },
             landed: self
                 .landed
@@ -397,6 +421,11 @@ impl QueryTicket<'_> {
     /// Notes that the query got a connection and went to the source.
     pub fn connected(&self) {
         self.flight.connected.store(true, Ordering::Relaxed);
+    }
+
+    /// Notes that the query waits for room in the writer's queue, or that it stopped waiting.
+    pub fn waits_for_writer(&self, waits: bool) {
+        self.flight.blocked.store(waits, Ordering::Relaxed);
     }
 
     /// Adds `rows` to those the query received.
@@ -439,6 +468,32 @@ mod tests {
 
         ticket.connected();
         assert_eq!(flight_of(&activity).state, QueryState::Running);
+    }
+
+    #[test]
+    fn a_query_that_waits_for_the_writer_says_so_until_the_queue_has_room() {
+        let activity = Activity::default();
+        let ticket = activity.begin_query(0, 0, 1);
+        ticket.connected();
+
+        ticket.waits_for_writer(true);
+        assert_eq!(flight_of(&activity).state, QueryState::Blocked);
+
+        ticket.waits_for_writer(false);
+        assert_eq!(flight_of(&activity).state, QueryState::Running);
+    }
+
+    #[test]
+    fn commits_that_wait_for_room_in_the_queue_are_counted_until_they_get_it() {
+        let activity = Activity::default();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 0);
+
+        activity.commit_waiting();
+        activity.commit_waiting();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 2);
+
+        activity.commit_queued();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 1);
     }
 
     #[test]
@@ -492,6 +547,7 @@ mod tests {
                     of: 1,
                     started: Instant::now(),
                     connected: AtomicBool::new(true),
+                    blocked: AtomicBool::new(false),
                     rows: AtomicU64::new(0),
                 },
                 Duration::from_secs(seconds),

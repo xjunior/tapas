@@ -276,6 +276,18 @@ struct Shared {
 }
 
 impl Shared {
+    /// Tells the activity, when there is one, how full the writer's queue is. The writer reports
+    /// it as it takes a statement, which a long statement leaves stale, so a query that adds one
+    /// does too.
+    fn report_queue(&self) {
+        if let Some(board) = &self.board {
+            let capacity = self.output.max_capacity();
+            board
+                .activity()
+                .set_writer_queue(capacity - self.output.capacity(), capacity);
+        }
+    }
+
     /// Starts a run with no rows written.
     fn new(
         plan: Plan,
@@ -398,7 +410,7 @@ pub async fn extract(
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
-        send_checkpoint(&context.output, &mut running)?;
+        send_checkpoint(&context, &mut running)?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -430,22 +442,30 @@ async fn primary_keys(
         .collect())
 }
 
-/// Sends a checkpoint to `output`. When the writer's queue is full, a task in `running` waits for
-/// room in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps
-/// the checkpoint's turn in the queue, and `extract` waits for it before it returns.
-fn send_checkpoint(
-    output: &mpsc::Sender<Message>,
-    running: &mut JoinSet<Result<Unit>>,
-) -> Result<()> {
-    match output.try_send(Message::Checkpoint) {
-        Ok(()) => Ok(()),
+/// Sends a checkpoint to the writer. When its queue is full, a task in `running` waits for room
+/// in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps the
+/// checkpoint's turn in the queue, and `extract` waits for it before it returns.
+fn send_checkpoint(context: &Shared, running: &mut JoinSet<Result<Unit>>) -> Result<()> {
+    match context.output.try_send(Message::Checkpoint) {
+        Ok(()) => {
+            context.report_queue();
+            Ok(())
+        }
         Err(TrySendError::Full(checkpoint)) => {
-            let output = output.clone();
+            let output = context.output.clone();
+            let activity = context
+                .board
+                .as_ref()
+                .map(|board| Arc::clone(board.activity()));
+            if let Some(activity) = &activity {
+                activity.commit_waiting();
+            }
             running.spawn(async move {
-                output
-                    .send(checkpoint)
-                    .await
-                    .map_err(|_| output_stopped())?;
+                let sent = output.send(checkpoint).await;
+                if let Some(activity) = &activity {
+                    activity.commit_queued();
+                }
+                sent.map_err(|_| output_stopped())?;
                 Ok(Unit::Checkpoint)
             });
             Ok(())
@@ -985,14 +1005,35 @@ impl<'query> Batcher<'query> {
             &self.sanitize,
             batch,
         )?;
-        let Some(statement) = statement else {
-            return Ok(());
+        match statement {
+            Some(statement) => self.queue(statement).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Hands `statement` to the writer. When its queue is full, the query waits for room, and
+    /// says so while it does.
+    async fn queue(&self, statement: Statement) -> Result<()> {
+        let context = self.context;
+        let message = match context.output.try_send(Message::Statement(statement)) {
+            Ok(()) => {
+                context.report_queue();
+                return Ok(());
+            }
+            Err(TrySendError::Full(message)) => message,
+            Err(TrySendError::Closed(_)) => return Err(output_stopped()),
         };
-        self.context
-            .output
-            .send(Message::Statement(statement))
-            .await
-            .map_err(|_| output_stopped())
+        if let Some(ticket) = self.ticket {
+            ticket.waits_for_writer(true);
+        }
+        context.report_queue();
+        let sent = context.output.send(message).await;
+        if let Some(ticket) = self.ticket {
+            ticket.waits_for_writer(false);
+        }
+        sent.map_err(|_| output_stopped())?;
+        context.report_queue();
+        Ok(())
     }
 }
 

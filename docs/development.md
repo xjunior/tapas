@@ -219,7 +219,8 @@ atomic adds that take no lock. Without `--tui` there is no board, so a run pays 
 marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
 removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length,
 the statement it is running, the rows it has run for each sampler, and its commits. Each statement carries its sampler
-and row count (`Statement`), two words that cost nothing per row. A snapshot copies the few queries in flight (at most `--connections` run, and the
+and row count (`Statement`), two words that cost nothing per row. A query that finds the queue full marks its ticket as
+waiting for the writer until it gets room, and a commit that has to wait counts as one that waits. A snapshot copies the few queries in flight (at most `--connections` run, and the
 rest wait for a connection), so the screen holds the registry's lock for a moment every 100 ms and the run never
 holds it across an `.await`.
 

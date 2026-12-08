@@ -467,9 +467,10 @@ addresses                                               13/45     queued    0s  
   back. An idle writer while queries run means the source is the slow side.
 - Queries: one line per query, oldest first, the running ones before the queued ones. `Query` is `chunk/chunks` of its
   sampler. `queued` waits for one of the `--connections` source connections. A query stays `running` until the writer
-  has its last rows, so the count can pass `--connections` when the writer is slow. `For` is how long it has been in
-  that state, and `Rows` how many it has returned. A query that stays at `—` for minutes is the source scanning, often
-  a filter on a column with no index.
+  has its last rows, so the count can pass `--connections` when the writer is slow. `blocked` holds a batch that waits
+  for room in the writer's full queue, so the source's rows stop until the writer catches up. A MySQL source shows such
+  a query as `Sending to client`. `For` is how long it has been in that state, and `Rows` how many it has returned. A
+  query that stays at `—` for minutes is the source scanning, often a filter on a column with no index.
 - Slowest finished: the five slowest queries that ended, so a table that dominates the run stands out.
 
 The tab's number counts the queries in flight. Typing filters them by table name.

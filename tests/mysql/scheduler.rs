@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::activity::{QueryState, Snapshot};
 use tapas::board::{Board, State};
 use tapas::extract::{self, Options};
 use tapas::output::Message;
@@ -148,6 +149,49 @@ async fn a_checkpoint_that_waited_for_the_writer_still_arrives_after_its_stateme
     connect(&base)
         .await?
         .query_drop("DROP DATABASE tapas_scheduler_arrive")
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_and_a_commit_that_wait_for_the_writer_say_so_until_it_catches_up() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    // Users' statement fills the queue. Its commit then waits for room, and so does the
+    // statement of orders, which starts anyway.
+    let mut run = start(&base, "waits").await?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = run.board.activity().snapshot(Instant::now());
+    let blocked = |seen: &Snapshot| {
+        seen.in_flight
+            .iter()
+            .any(|query| query.sampler == 1 && query.state == QueryState::Blocked)
+    };
+    while !(blocked(&seen) && seen.writer.commits_waiting == 1) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        seen = run.board.activity().snapshot(Instant::now());
+    }
+    assert!(blocked(&seen), "orders waits for the writer: {seen:?}");
+    assert_eq!(
+        seen.writer.commits_waiting, 1,
+        "users' commit waits: {seen:?}"
+    );
+    assert_eq!(
+        (seen.writer.waiting, seen.writer.capacity),
+        (1, 1),
+        "the queue says it is full even though no writer reports it: {seen:?}"
+    );
+
+    while run.writer.recv().await.is_some() {}
+    run.extraction.await??;
+    let done = run.board.activity().snapshot(Instant::now());
+    assert!(done.in_flight.is_empty(), "{done:?}");
+    assert_eq!(done.writer.commits_waiting, 0, "{done:?}");
+    connect(&base)
+        .await?
+        .query_drop("DROP DATABASE tapas_scheduler_waits")
         .await?;
     Ok(())
 }
