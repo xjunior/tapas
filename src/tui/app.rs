@@ -9,7 +9,7 @@ use ratatui::widgets::TableState;
 use super::model::Model;
 use super::status::Status;
 use super::tab::Tab;
-use crate::board::{SamplerProgress, Summary};
+use crate::progress::board::{SamplerProgress, Summary};
 
 /// How many tables Page Up and Page Down move by.
 const PAGE: usize = 10;

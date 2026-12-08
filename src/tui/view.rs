@@ -12,10 +12,12 @@ use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
-use crate::activity::{Busy, Commits, InFlight, Phase, QueryState, Snapshot, Work, Writer};
-use crate::board::{SamplerProgress, State, Summary};
-use crate::heartbeat::format_duration;
 use crate::plan::summarize_cycles;
+use crate::progress::activity::{
+    Busy, Commits, InFlight, Phase, QueryState, Snapshot, Work, Writer,
+};
+use crate::progress::board::{SamplerProgress, State, Summary};
+use crate::progress::heartbeat::format_duration;
 
 /// Below this many columns the sidebar replaces the list instead of sitting beside it.
 const WIDE: u16 = 80;

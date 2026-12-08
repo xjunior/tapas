@@ -3,7 +3,7 @@
 
 use super::model::Model;
 use super::status::Status;
-use crate::board::{SamplerProgress, Summary};
+use crate::progress::board::{SamplerProgress, Summary};
 
 /// What the body shows: the run's activity, or the tables in one state, before the typed filter
 /// narrows it further. The display opens on the first.

@@ -1,15 +1,12 @@
 //! Pulls a sample out of a MySQL or Postgres database into a SQL file or another database of the
 //! same kind, keeping every reference intact.
 
-pub mod activity;
-pub mod board;
 pub(crate) mod config;
 pub(crate) mod endpoint;
 pub(crate) mod explain;
 pub mod extract;
 pub mod fake;
 pub(crate) mod forecast;
-pub(crate) mod heartbeat;
 pub(crate) mod init;
 pub(crate) mod interrupt;
 pub(crate) mod lint;
@@ -17,6 +14,7 @@ mod lock;
 pub mod output;
 pub(crate) mod plan;
 pub(crate) mod postgres;
+pub mod progress;
 pub mod report;
 pub mod rewrite;
 mod run;
@@ -39,6 +37,9 @@ pub use run::{
 };
 pub use schema::ForeignKey;
 pub use since::Since;
+
+// The old paths, until the tests use `progress`.
+pub use progress::{activity, board};
 
 #[cfg(test)]
 mod tests {
@@ -67,10 +68,10 @@ mod tests {
         "crate::activity",
         "crate::board",
         "crate::extract",
-        "crate::heartbeat",
         "crate::interrupt",
         "crate::output",
         "crate::postgres",
+        "crate::progress",
         "crate::rewrite",
         "crate::run",
         "crate::source",

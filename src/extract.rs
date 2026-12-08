@@ -14,13 +14,13 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
-use crate::activity::{Phase, QueryTicket};
-use crate::board::Board;
 use crate::config::{Columns, Sampler};
-use crate::heartbeat::{self, Heartbeat, Progress};
 use crate::lock::lock;
 use crate::output::{Checkpoint, Conflict, Create, Message, OutputStopped, Statement, Transaction};
 use crate::plan::Plan;
+use crate::progress::activity::{Phase, QueryTicket};
+use crate::progress::board::Board;
+use crate::progress::heartbeat::{self, Heartbeat, Progress};
 use crate::report::{self, Note};
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};

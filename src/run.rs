@@ -10,8 +10,6 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
-use crate::activity::Phase;
-use crate::board::Board;
 use crate::config::Config;
 use crate::endpoint::{Endpoint, Side};
 use crate::explain::{Scan, report};
@@ -23,6 +21,8 @@ use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
 use crate::plan::Plan;
+use crate::progress::activity::Phase;
+use crate::progress::board::Board;
 use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
 use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};

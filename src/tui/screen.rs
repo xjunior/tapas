@@ -18,9 +18,9 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use super::app::{App, Reaction};
 use super::model::Model;
 use super::view::{self, Report};
-use crate::board::Board;
 use crate::interrupt::Presses;
 use crate::plan::Plan;
+use crate::progress::board::Board;
 
 /// How often the screen is redrawn when no key is pressed.
 const REDRAW: Duration = Duration::from_millis(100);

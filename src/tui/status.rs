@@ -3,7 +3,7 @@
 use ratatui::style::Color;
 
 use super::model::TableInfo;
-use crate::board::Summary;
+use crate::progress::board::Summary;
 
 /// How a table is doing, from its samplers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
