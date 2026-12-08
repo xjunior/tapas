@@ -544,3 +544,30 @@ fn a_refused_source_is_named_with_its_side_endpoint_and_step() {
         );
     }
 }
+
+#[test]
+fn a_refused_target_is_named_with_its_side_endpoint_and_step() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("target-refused.yml");
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    // Without sanitize rules or foreign keys to read, the target is reached before the source.
+    let output = tapas(&[
+        "run",
+        config.to_str().expect("the path is UTF-8"),
+        "--disable-foreign-keys",
+        "--source",
+        "mysql://127.0.0.1:1/shop",
+        "--target",
+        "mysql://u:s3ntinel@127.0.0.1:1/t",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(
+            "Error: connecting to the target (mysql://127.0.0.1:1/t) to write the sample\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("s3ntinel"), "{stderr}");
+}

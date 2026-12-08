@@ -766,7 +766,7 @@ A target run commits per table by default, and a re-run must fake each value the
 ### Cannot be null
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES …
@@ -778,7 +778,7 @@ A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`
 ### Unknown column
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`, `recovery_email`) VALUES …
@@ -790,7 +790,7 @@ The target's schema is behind the source's. Run the migrations on the target, th
 ### Packet is larger than max_allowed_packet
 
 ```text
-Error: writing to the target
+Error: writing events to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `events` (`id`, `user_id`, `name`, `payload`, `created_at`) VALUES …

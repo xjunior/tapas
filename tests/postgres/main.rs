@@ -730,8 +730,11 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         "tapas exits with an error instead of dying to the signal: {stderr}"
     );
     assert!(
-        stderr.contains("interrupted"),
-        "says why it stopped: {stderr}"
+        stderr.contains(
+            "Error: interrupted by Ctrl+C; the target rolled back what it hadn't committed, and \
+             the tables committed before stay"
+        ),
+        "says why it stopped and what was kept: {stderr}"
     );
 
     let target = connect(&format!("{base}/{}", databases[1])).await?;
@@ -1117,8 +1120,8 @@ async fn names_the_source_and_table_when_the_source_ends_the_connection() -> Res
     let message = tapas::report::render(&finished.expect_err("the source went away"));
     assert!(
         message.starts_with(&format!(
-            "Error: lost the connection to the source (postgres://127.0.0.1:5499/{}) while \
-             reading users\n",
+            "Error: lost the connection to the source (postgres://{}/{}) while reading users\n",
+            base.rsplit('@').next().expect("the URL has a host"),
             databases[0]
         )),
         "{message}"

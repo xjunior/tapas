@@ -7,6 +7,7 @@ use std::{env, fs, process};
 use anyhow::{Context, Result, bail};
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
+use tapas::report::render;
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, recreate, scalar, url};
@@ -296,8 +297,15 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         "tapas exits with an error instead of dying to the signal: {stderr}"
     );
     assert!(
-        stderr.contains("interrupted"),
-        "says why it stopped: {stderr}"
+        stderr.contains(
+            "Error: interrupted by Ctrl+C; the target rolled back what it hadn't committed, and \
+             the tables committed before stay"
+        ),
+        "says why it stopped and what was kept: {stderr}"
+    );
+    assert!(
+        !stderr.contains("writing to the target"),
+        "Ctrl+C isn't a write that failed: {stderr}"
     );
 
     assert_eq!(
@@ -378,11 +386,16 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
     let finished = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .context("tapas hung after the target closed its connection")??;
-    let message = format!("{:#}", finished.expect_err("the target went away"));
+    let message = render(&finished.expect_err("the target went away"));
     assert!(
-        message.contains("writing to the target") && message.contains("connection closed"),
+        message.starts_with(&format!(
+            "Error: lost the connection to the target (mysql://{}/tapas_dropped_target) while \
+             writing users\n",
+            base.rsplit('@').next().expect("the URL has a host")
+        )),
         "says the target's connection closed: {message}"
     );
+    assert!(!message.contains(&base), "no user or password: {message}");
 
     // The source still sends the rest of the cut-off query, which would hold up the DROP.
     let ids: Vec<u64> = connection

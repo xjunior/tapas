@@ -18,7 +18,7 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Conflict, Create, Message, Statement, Transaction};
+use crate::output::{Checkpoint, Conflict, Create, Message, Statement, Transaction};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -404,13 +404,14 @@ pub async fn extract(
                 .collect(),
             Unit::Checkpoint => continue,
         };
-        for table in finished_tables {
+        for &table in &finished_tables {
             let rows = lock(&context.tables[table]).rows;
             log(&context, &format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
-        send_checkpoint(&context, &mut running)?;
+        let finished = finished_tables.iter().map(ToString::to_string).collect();
+        send_checkpoint(&context, &mut running, finished)?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -442,11 +443,19 @@ async fn primary_keys(
         .collect())
 }
 
-/// Sends a checkpoint to the writer. When its queue is full, a task in `running` waits for room
-/// in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps the
-/// checkpoint's turn in the queue, and `extract` waits for it before it returns.
-fn send_checkpoint(context: &Shared, running: &mut JoinSet<Result<Unit>>) -> Result<()> {
-    match context.output.try_send(Message::Checkpoint) {
+/// Sends a checkpoint for the `finished` tables to the writer. When its queue is full, a task in
+/// `running` waits for room in its place, so a slow writer doesn't stop waiting tables from
+/// starting. The task keeps the checkpoint's turn in the queue, and `extract` waits for it before
+/// it returns.
+fn send_checkpoint(
+    context: &Shared,
+    running: &mut JoinSet<Result<Unit>>,
+    finished: Vec<String>,
+) -> Result<()> {
+    match context
+        .output
+        .try_send(Message::Checkpoint(Checkpoint::Tables(finished)))
+    {
         Ok(()) => {
             context.report_queue();
             Ok(())

@@ -19,9 +19,9 @@ use crate::endpoint::Endpoint;
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::init;
-use crate::interrupt::CtrlC;
+use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
-use crate::output::{Outcome, Output, Sink, Transaction};
+use crate::output::{Create, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
@@ -253,6 +253,11 @@ async fn run_on(
         }
     };
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
+    let sampler_tables: Vec<&str> = plan
+        .samplers
+        .iter()
+        .map(|sampler| sampler.table.as_str())
+        .collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
     let board = match (board, screen) {
@@ -280,6 +285,7 @@ async fn run_on(
         output,
         dialect,
         &tables,
+        &sampler_tables,
         options.debug,
         options.transaction,
         ctrl_c.interrupt(),
@@ -302,12 +308,12 @@ async fn run_on(
         prepared = target_tables::prepare(
             &source, &tables, options.create, options.truncate, destination, &sender,
         ) => prepared,
-        () = interrupt.first() => Err(anyhow!("interrupted")),
+        () = interrupt.first() => Err(Interrupted.into()),
     };
     let extracted = match prepared {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
-            () = interrupt.first() => Err(anyhow!("interrupted")),
+            () = interrupt.first() => Err(Interrupted.into()),
         },
         Err(error) => {
             // `finish` waits for every sender to drop.
@@ -348,8 +354,33 @@ async fn run_on(
 
     // A writer that fails stops taking statements, which fails the extraction too. Its own error
     // says why, so it comes first.
-    written?;
-    extracted
+    let finished = written.and(extracted);
+    // `main` prints the error after `close_display` gave the terminal back.
+    finished.map_err(|error| match error.downcast_ref::<Interrupted>() {
+        Some(Interrupted) => anyhow!(interrupted(output, dialect, &options)),
+        None => error,
+    })
+}
+
+/// What a run that Ctrl+C stopped says, with what it kept of what it wrote to `output`.
+#[must_use]
+fn interrupted(output: &Output, dialect: Dialect, options: &Options) -> String {
+    let made_tables = options.create != Create::Never || options.truncate;
+    let kept = match (output, options.transaction, dialect) {
+        (Output::File(path), _, _) => format!("{} wasn't written", path.display()),
+        (Output::Database(_), Transaction::Table, _) => "the target rolled back what it hadn't \
+             committed, and the tables committed before stay"
+            .to_string(),
+        // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
+        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => "the target \
+             rolled back the rows, but MySQL had already committed the tables that --create, \
+             --force-create or --truncate changed"
+            .to_string(),
+        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
+            "the target rolled back the whole run".to_string()
+        }
+    };
+    format!("interrupted by Ctrl+C; {kept}")
 }
 
 /// Gives the terminal back, if a display took it, and prints the log lines kept while it had
@@ -809,6 +840,70 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_c_says_what_the_output_kept() {
+        let said = |output: &Output, dialect, transaction, create, truncate| {
+            let options = Options {
+                transaction,
+                create,
+                truncate,
+                ..Options::default()
+            };
+            interrupted(output, dialect, &options)
+        };
+        let file = Output::File(PathBuf::from("sample.sql"));
+        let target = Output::Database("mysql://db/copy".to_string());
+        assert_eq!(
+            said(
+                &file,
+                Dialect::MySql,
+                Transaction::Run,
+                Create::Never,
+                false
+            ),
+            "interrupted by Ctrl+C; sample.sql wasn't written"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::MySql,
+                Transaction::Table,
+                Create::Missing,
+                false
+            ),
+            "interrupted by Ctrl+C; the target rolled back what it hadn't committed, and the \
+             tables committed before stay"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::Postgres,
+                Transaction::Run,
+                Create::Replace,
+                true
+            ),
+            "interrupted by Ctrl+C; the target rolled back the whole run",
+            "Postgres rolls back DDL too"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::MySql,
+                Transaction::Run,
+                Create::Never,
+                false
+            ),
+            "interrupted by Ctrl+C; the target rolled back the whole run"
+        );
+        for (create, truncate) in [(Create::Missing, false), (Create::Never, true)] {
+            assert_eq!(
+                said(&target, Dialect::MySql, Transaction::Run, create, truncate),
+                "interrupted by Ctrl+C; the target rolled back the rows, but MySQL had already \
+                 committed the tables that --create, --force-create or --truncate changed"
+            );
+        }
+    }
+
+    #[test]
     fn strict_counts_the_warnings() {
         assert_eq!(strict_error(0), None);
         assert_eq!(
@@ -961,7 +1056,12 @@ mod tests {
                 None,
                 "connecting to the source (mysql://127.0.0.1:1/shop)",
             ),
-            ("no rules", plan("")?, None, ""),
+            (
+                "no rules",
+                plan("")?,
+                None,
+                "connecting to the target (mysql://127.0.0.1:1/copy) to write the sample",
+            ),
         ] {
             let error = run(plan, seed).await.expect_err("nothing listens");
             let shown = render(&error);

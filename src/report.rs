@@ -219,11 +219,16 @@ pub trait AtExt<T> {
 
 impl<T, E: Into<anyhow::Error>> AtExt<T> for Result<T, E> {
     fn at(self, at: impl FnOnce() -> At) -> anyhow::Result<T> {
-        self.map_err(|error| {
-            anyhow::Error::new(Located {
-                at: at(),
-                error: error.into(),
-            })
+        self.map_err(|error| at().wrap(error))
+    }
+}
+
+impl At {
+    /// Wraps `error` with this place.
+    pub fn wrap(self, error: impl Into<anyhow::Error>) -> anyhow::Error {
+        anyhow::Error::new(Located {
+            at: self,
+            error: error.into(),
         })
     }
 }

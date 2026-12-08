@@ -114,12 +114,12 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
   sample. [`--transaction run`](#--transaction) commits once instead.
 - A target that has some of the sample already takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
-- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error. tapas first lets the
-  statement it's running finish, which can take a while if that statement waits on a lock. A second Ctrl+C stops
-  waiting and exits, and the target rolls back once it notices the closed connection.
+- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error that says what was
+  kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
+  A second Ctrl+C stops waiting and exits, and the target rolls back once it notices the closed connection.
 - If the target closes the connection during a run (a `KILL`, a restart, a network drop), tapas notices at the next
-  statement it sends, fails with `writing to the target`, and exits with an error. It doesn't wait for the source to
-  finish the queries the failure cut off.
+  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with an
+  error. It doesn't wait for the source to finish the queries the failure cut off.
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 
@@ -349,7 +349,7 @@ With `--debug`, a failed query shows its values. When the target refuses a state
 a time, and shows the first row the target refuses, with the target's reason:
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES

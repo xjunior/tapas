@@ -183,8 +183,8 @@ async fn names_the_source_and_table_when_the_source_drops_the_connection() -> Re
     let message = render(&finished.expect_err("the source went away"));
     assert!(
         message.starts_with(&format!(
-            "Error: lost the connection to the source (mysql://127.0.0.1:3399/{name}) while \
-             reading users\n"
+            "Error: lost the connection to the source (mysql://{}/{name}) while reading users\n",
+            base.rsplit('@').next().expect("the URL has a host")
         )),
         "{message}"
     );

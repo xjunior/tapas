@@ -3,7 +3,7 @@
 use anyhow::{Result, anyhow};
 use tokio::sync::mpsc;
 
-use crate::output::{Create, Message, Statement};
+use crate::output::{Checkpoint, Create, Message, Statement};
 use crate::source::Source;
 use crate::sql::{self, Dialect};
 
@@ -127,7 +127,7 @@ pub async fn prepare(
                     .map_err(|_| stopped())?;
             }
             sender
-                .send(Message::Checkpoint)
+                .send(Message::Checkpoint(Checkpoint::Prepared))
                 .await
                 .map_err(|_| stopped())
         }
