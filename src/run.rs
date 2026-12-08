@@ -10,13 +10,13 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
+use crate::advice::explain::{Scan, report};
+use crate::advice::init;
+use crate::advice::lint::schema_warnings;
 use crate::config::Config;
 use crate::endpoint::{Endpoint, Side};
-use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
-use crate::init;
 use crate::interrupt::{CtrlC, Interrupted};
-use crate::lint::schema_warnings;
 use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
@@ -114,8 +114,8 @@ pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Resu
         (Ok(_), Dialect::Postgres) | (Err(_), _) => Ok(BTreeMap::new()),
     };
     source.disconnect().await;
-    let estimated = crate::forecast::estimate(plan, &schema?, &optimizer?);
-    Ok(crate::forecast::report(&estimated))
+    let estimated = crate::advice::forecast::estimate(plan, &schema?, &optimizer?);
+    Ok(crate::advice::forecast::report(&estimated))
 }
 
 /// Asks the MySQL `source` how many rows each `since` query of `plan` that needs no values from

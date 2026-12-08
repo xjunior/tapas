@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use super::sensitive;
 use crate::config::{Columns, Rule, Sampler};
 use crate::plan::Plan;
 use crate::schema::{ForeignKey, Schema};
-use crate::sensitive;
 
 /// The estimated rows from which a table is large, and a `limit: all` on it is worth a warning.
 pub const LARGE_TABLE_ROWS: u64 = 1_000_000;

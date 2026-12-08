@@ -6,8 +6,8 @@ use std::fmt::Write;
 
 use anyhow::{Result, bail};
 
+use super::sensitive::{self, Sensitive};
 use crate::schema::{self, ForeignKey, Schema, SourceTable};
-use crate::sensitive::{self, Sensitive};
 use crate::sql::{self, Dialect};
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.

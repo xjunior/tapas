@@ -1,15 +1,12 @@
 //! Pulls a sample out of a MySQL or Postgres database into a SQL file or another database of the
 //! same kind, keeping every reference intact.
 
+pub(crate) mod advice;
 pub(crate) mod config;
 pub(crate) mod endpoint;
-pub(crate) mod explain;
 pub mod extract;
 pub mod fake;
-pub(crate) mod forecast;
-pub(crate) mod init;
 pub(crate) mod interrupt;
-pub(crate) mod lint;
 mod lock;
 pub mod output;
 pub(crate) mod plan;
@@ -20,7 +17,6 @@ pub mod rewrite;
 mod run;
 pub mod sanitize;
 pub(crate) mod schema;
-pub(crate) mod sensitive;
 pub(crate) mod since;
 pub mod source;
 pub mod sql;
@@ -41,6 +37,10 @@ pub use since::Since;
 // The old paths, until the tests use `progress`.
 pub use progress::{activity, board};
 
+// The old path a unit test uses, until it uses `advice`.
+#[cfg(test)]
+use advice::lint;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -55,11 +55,7 @@ mod tests {
         "sql",
         "fake.rs",
         "since.rs",
-        "lint.rs",
-        "forecast.rs",
-        "explain.rs",
-        "init.rs",
-        "sensitive.rs",
+        "advice",
     ];
 
     /// What only code that does I/O names: the modules that talk to a database, a file, the
