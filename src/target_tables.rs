@@ -89,7 +89,7 @@ fn ready(
 /// Sends the output the statements that make `tables` ready. A database also gets a checkpoint,
 /// so a target that commits per table keeps them. Reads each table's definition from `source`
 /// when `create` asks for tables to be made. Sends nothing when there is nothing to do.
-pub async fn prepare(
+pub async fn make_ready(
     source: &Source,
     tables: &[&str],
     create: Create,

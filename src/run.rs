@@ -309,14 +309,14 @@ async fn run_on(
     // every query is still busy on the source and has nothing to send yet.
     let watch = sender.clone();
     // Before the first row, so every table is ready for it.
-    let prepared = tokio::select! {
-        prepared = target_tables::prepare(
+    let ready = tokio::select! {
+        ready = target_tables::make_ready(
             &source, &tables, options.create, options.truncate, destination, &sender,
-        ) => prepared,
+        ) => ready,
         () = interrupt.first() => Err(Interrupted.into()),
         () = watch.closed() => Err(OutputStopped.into()),
     };
-    let extracted = match prepared {
+    let extracted = match ready {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
             () = interrupt.first() => Err(Interrupted.into()),
