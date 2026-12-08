@@ -16,10 +16,11 @@ pub use crate::db::{
     Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
     literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
 };
-pub use ddl::{
-    ColumnDefinition, POSTGRES_DEFINITIONS_QUERY, create_if_missing, drop_tables,
-    postgres_definition, truncate_tables,
-};
+// Postgres's `CREATE TABLE` moved to `db`; this keeps its old path until the tests move.
+#[cfg(test)]
+use crate::db::postgres::catalog::{ColumnDefinition, postgres_definition};
+pub(crate) use ddl::identifiers;
+pub use ddl::{create_if_missing, drop_tables, truncate_tables};
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};
 pub use kind::Kind;

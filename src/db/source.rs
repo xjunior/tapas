@@ -1,13 +1,9 @@
 //! The database a sample is read from.
 
 use std::collections::BTreeMap;
-
-use std::pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use mysql_async::consts::ColumnType;
-use mysql_async::{Row, Value};
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
@@ -15,7 +11,7 @@ use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::schema::{ColumnInfo, ForeignKey, Schema, SchemaRow, SourceColumn};
-use crate::sql::{self, ColumnDefinition, Dialect, Kind};
+use crate::sql::{self, Dialect, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
 pub trait RowSink {
@@ -94,15 +90,17 @@ impl Source {
         start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
     ) -> Result<Queried<S>> {
         match &self.pools {
-            Pools::MySql(pool) => mysql_rows(self, pool, table, query, connected, start).await,
+            Pools::MySql(pool) => {
+                mysql::rows::mysql_rows(self, pool, table, query, connected, start).await
+            }
             Pools::Postgres(pool) => {
-                postgres_rows(self, pool, table, query, connected, start).await
+                postgres::rows::postgres_rows(self, pool, table, query, connected, start).await
             }
         }
     }
 
     /// Says where a failure of `step` happened: on this database.
-    fn at(&self, step: Step) -> At {
+    pub(super) fn at(&self, step: Step) -> At {
         At {
             side: self.side,
             endpoint: self.endpoint.clone(),
@@ -111,12 +109,12 @@ impl Source {
     }
 
     /// Says where a failure to connect to read `catalog` happened.
-    fn connecting_for(&self, catalog: Catalog) -> At {
+    pub(super) fn connecting_for(&self, catalog: Catalog) -> At {
         self.at(Step::Connecting(Purpose::Catalog(catalog)))
     }
 
     /// Says the database has no table `table`.
-    fn missing(&self, table: &str) -> String {
+    pub(super) fn missing(&self, table: &str) -> String {
         format!("{} ({}) has no table {table}", self.side, self.endpoint)
     }
 
@@ -145,58 +143,20 @@ impl Source {
     /// the most rows the optimizer expects to read in a whole-table scan, or nothing when the
     /// plan has none. The number is an estimate. Only MySQL is supported.
     pub async fn explain(&self, query: &[u8]) -> Result<Option<u64>> {
-        use mysql_async::prelude::Queryable;
-
         let Pools::MySql(pool) = &self.pools else {
             bail!("explaining queries works with a MySQL source only, not Postgres");
         };
-        let mut explained = b"EXPLAIN ".to_vec();
-        explained.extend_from_slice(query);
-        let plan: Vec<Row> = pool
-            .get_conn()
-            .await
-            .at(|| self.at(Step::Connecting(Purpose::Explaining)))?
-            .query(explained)
-            .await
-            .at(|| self.at(Step::Explaining))?;
-        let mut largest: Option<u64> = None;
-        for row in plan {
-            let access: Option<String> = row.get_opt("type").and_then(Result::ok).flatten();
-            if access.as_deref() != Some("ALL") {
-                continue;
-            }
-            let rows: Option<u64> = row.get_opt("rows").and_then(Result::ok).flatten();
-            largest = largest.max(Some(rows.unwrap_or(0)));
-        }
-        Ok(largest)
+        mysql::catalog::explain(self, pool, query).await
     }
 
     /// Asks the source how many rows it expects `query` to return, which it only plans and never
     /// runs: the optimizer's rows to read, cut to the share it expects to pass the filter. Only
     /// MySQL is supported. The number is an estimate, and nothing when the plan has no table.
     pub async fn estimated_rows(&self, query: &[u8]) -> Result<Option<u64>> {
-        use mysql_async::prelude::Queryable;
-
         let Pools::MySql(pool) = &self.pools else {
             bail!("estimating a query's rows works with a MySQL source only, not Postgres");
         };
-        let mut explained = b"EXPLAIN ".to_vec();
-        explained.extend_from_slice(query);
-        let plan: Vec<Row> = pool
-            .get_conn()
-            .await
-            .at(|| self.at(Step::Connecting(Purpose::Explaining)))?
-            .query(explained)
-            .await
-            .at(|| self.at(Step::Explaining))?;
-        let Some(row) = plan.first() else {
-            return Ok(None);
-        };
-        let rows: Option<u64> = row.get_opt("rows").and_then(Result::ok).flatten();
-        let filtered: Option<f64> = row.get_opt("filtered").and_then(Result::ok).flatten();
-        // Rounded up, so a query that matches something never reads as none.
-        let share = filtered.unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
-        Ok(rows.map(|rows| (rows as f64 * share).ceil() as u64))
+        mysql::catalog::estimated_rows(self, pool, query).await
     }
 
     /// Returns the columns of `tables` in the current database, per table, in their order.
@@ -393,62 +353,9 @@ impl Source {
     /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
     /// constraint.
     pub async fn definitions(&self, tables: &[&str]) -> Result<Vec<String>> {
-        use mysql_async::prelude::Queryable;
-
         match &self.pools {
-            Pools::MySql(pool) => {
-                let mut connection = pool
-                    .get_conn()
-                    .await
-                    .at(|| self.connecting_for(Catalog::Definitions))?;
-                let mut definitions = Vec::with_capacity(tables.len());
-                for table in tables {
-                    let query = format!(
-                        "SHOW CREATE TABLE {}",
-                        sql::identifier(Dialect::MySql, table)
-                    );
-                    let row: Option<(String, String)> = connection
-                        .query_first(query)
-                        .await
-                        .at(|| self.at(Step::Catalog(Catalog::Definitions)))?;
-                    let (_, definition) = row.with_context(|| self.missing(table))?;
-                    definitions.push(definition);
-                }
-                Ok(definitions)
-            }
-            Pools::Postgres(pool) => {
-                let messages = pool
-                    .get()
-                    .await
-                    .at(|| self.connecting_for(Catalog::Definitions))?
-                    .simple_query(sql::POSTGRES_DEFINITIONS_QUERY)
-                    .await
-                    .at(|| self.at(Step::Catalog(Catalog::Definitions)))?;
-                let mut columns: BTreeMap<String, Vec<ColumnDefinition>> = BTreeMap::new();
-                for message in messages {
-                    // Every value comes as text.
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    let text = |index: usize| row.get(index).unwrap_or_default().to_string();
-                    columns.entry(text(0)).or_default().push(ColumnDefinition {
-                        name: text(1),
-                        data_type: text(2),
-                        not_null: row.get(3) == Some("1"),
-                        default: row.get(4).map(str::to_string),
-                        identity: row.get(5) == Some("1"),
-                    });
-                }
-                let primary_keys = self.primary_keys().await?;
-                tables
-                    .iter()
-                    .map(|table| {
-                        let columns = columns.get(*table).with_context(|| self.missing(table))?;
-                        let key = primary_keys.get(*table).map_or(&[][..], Vec::as_slice);
-                        Ok(sql::postgres_definition(table, columns, key))
-                    })
-                    .collect()
-            }
+            Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables).await,
+            Pools::Postgres(pool) => postgres::catalog::definitions(self, pool, tables).await,
         }
     }
 
@@ -512,196 +419,6 @@ fn group_foreign_keys(rows: Vec<(String, String, String, String, String)>) -> Ve
         .collect()
 }
 
-async fn mysql_rows<S: RowSink>(
-    source: &Source,
-    pool: &mysql_async::Pool,
-    table: &str,
-    query: &[u8],
-    connected: impl FnOnce(),
-    start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
-) -> Result<Queried<S>> {
-    use futures_util::StreamExt;
-    use mysql_async::prelude::Queryable;
-
-    let asked = Instant::now();
-    let mut connection = pool.get_conn().await.at(|| {
-        source.at(Step::Connecting(Purpose::Reading {
-            table: table.to_string(),
-        }))
-    })?;
-    let waited = asked.elapsed();
-    connected();
-    let reading = || {
-        source.at(Step::Reading {
-            table: table.to_string(),
-        })
-    };
-    let mut result = connection.query_iter(query).await.at(reading)?;
-    let Some(mut stream) = result.stream::<Row>().await.at(reading)? else {
-        return Ok(Queried { sink: None, waited });
-    };
-
-    let columns = stream.columns();
-    let names: Vec<String> = columns
-        .iter()
-        .map(|column| column.name_str().into_owned())
-        .collect();
-    let kinds: Vec<Kind> = columns
-        .iter()
-        .map(|column| column_kind(column.column_type(), column.character_set()))
-        .collect();
-    let mut sink = start(&names, &kinds)?;
-
-    while let Some(row) = stream.next().await {
-        let row = row.at(reading)?;
-        let mut literals = Vec::with_capacity(kinds.len());
-        for (index, kind) in kinds.iter().enumerate() {
-            let value = match row.as_ref(index) {
-                Some(Value::NULL) | None => None,
-                Some(Value::Bytes(bytes)) => Some(bytes.as_slice()),
-                Some(
-                    other @ (Value::Int(_)
-                    | Value::UInt(_)
-                    | Value::Float(_)
-                    | Value::Double(_)
-                    | Value::Date(..)
-                    | Value::Time(..)),
-                ) => bail!("unexpected value {other:?} in {table}.{}", names[index]),
-            };
-            literals.push(sql::literal(Dialect::MySql, *kind, value));
-        }
-        sink.push(literals).await?;
-    }
-    Ok(Queried {
-        sink: Some(sink),
-        waited,
-    })
-}
-
-/// Runs a query on Postgres with the simple query protocol, which sends every value as text that
-/// reads back as the same value, whatever its type. So every value is written as a quoted literal,
-/// and Postgres turns it back into the column's type.
-async fn postgres_rows<S: RowSink>(
-    source: &Source,
-    pool: &postgres::Pool,
-    table: &str,
-    query: &[u8],
-    connected: impl FnOnce(),
-    start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
-) -> Result<Queried<S>> {
-    use futures_util::StreamExt;
-
-    // Built from the config and from values Postgres sent as text, so always UTF-8.
-    let query = str::from_utf8(query)?;
-    let asked = Instant::now();
-    let connection = pool.get().await.at(|| {
-        source.at(Step::Connecting(Purpose::Reading {
-            table: table.to_string(),
-        }))
-    })?;
-    let waited = asked.elapsed();
-    connected();
-    let reading = || {
-        source.at(Step::Reading {
-            table: table.to_string(),
-        })
-    };
-    let messages = connection.simple_query_raw(query).await.at(reading)?;
-    let mut messages = pin::pin!(messages);
-
-    let columns = loop {
-        match messages.next().await {
-            Some(message) => {
-                let message = match message {
-                    Ok(message) => message,
-                    Err(error) => return Err(reading().wrap(connection.why_closed(error).await)),
-                };
-                if let SimpleQueryMessage::RowDescription(columns) = message {
-                    break columns;
-                }
-            }
-            None => return Ok(Queried { sink: None, waited }),
-        }
-    };
-    let names: Vec<String> = columns
-        .iter()
-        .map(|column| column.name().to_string())
-        .collect();
-    let kinds = vec![Kind::Text; names.len()];
-    let mut sink = start(&names, &kinds)?;
-
-    while let Some(message) = messages.next().await {
-        let message = match message {
-            Ok(message) => message,
-            Err(error) => return Err(reading().wrap(connection.why_closed(error).await)),
-        };
-        let SimpleQueryMessage::Row(row) = message else {
-            continue;
-        };
-        let mut literals = Vec::with_capacity(names.len());
-        for column in 0..names.len() {
-            let value = row.try_get(column).at(reading)?.map(str::as_bytes);
-            literals.push(sql::literal(Dialect::Postgres, Kind::Text, value));
-        }
-        sink.push(literals).await?;
-    }
-    Ok(Queried {
-        sink: Some(sink),
-        waited,
-    })
-}
-
-/// The binary character set id, used by BLOB, BINARY and VARBINARY columns.
-const BINARY_CHARSET: u16 = 63;
-
-/// Picks how to write the values of a MySQL column with this type and character set.
-#[must_use]
-fn column_kind(column_type: ColumnType, charset: u16) -> Kind {
-    use ColumnType::*;
-    match column_type {
-        MYSQL_TYPE_TINY
-        | MYSQL_TYPE_SHORT
-        | MYSQL_TYPE_LONG
-        | MYSQL_TYPE_INT24
-        | MYSQL_TYPE_LONGLONG
-        | MYSQL_TYPE_FLOAT
-        | MYSQL_TYPE_DOUBLE
-        | MYSQL_TYPE_DECIMAL
-        | MYSQL_TYPE_NEWDECIMAL
-        | MYSQL_TYPE_YEAR => Kind::Number,
-        MYSQL_TYPE_BIT | MYSQL_TYPE_GEOMETRY => Kind::Binary,
-        // These report the binary charset but are written as text.
-        MYSQL_TYPE_DATE
-        | MYSQL_TYPE_NEWDATE
-        | MYSQL_TYPE_TIME
-        | MYSQL_TYPE_TIME2
-        | MYSQL_TYPE_DATETIME
-        | MYSQL_TYPE_DATETIME2
-        | MYSQL_TYPE_TIMESTAMP
-        | MYSQL_TYPE_TIMESTAMP2
-        | MYSQL_TYPE_JSON => Kind::Text,
-        MYSQL_TYPE_VARCHAR
-        | MYSQL_TYPE_VAR_STRING
-        | MYSQL_TYPE_STRING
-        | MYSQL_TYPE_ENUM
-        | MYSQL_TYPE_SET
-        | MYSQL_TYPE_TINY_BLOB
-        | MYSQL_TYPE_MEDIUM_BLOB
-        | MYSQL_TYPE_LONG_BLOB
-        | MYSQL_TYPE_BLOB
-        | MYSQL_TYPE_VECTOR
-        | MYSQL_TYPE_TYPED_ARRAY
-        | MYSQL_TYPE_NULL
-        | MYSQL_TYPE_UNKNOWN => {
-            if charset == BINARY_CHARSET {
-                Kind::Binary
-            } else {
-                Kind::Text
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -760,29 +477,5 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert_eq!(keys["memberships"], ["tenant_id", "user_id"]);
         assert_eq!(keys["users"], ["id"]);
-    }
-
-    #[test]
-    fn picks_kinds() {
-        assert_eq!(
-            column_kind(ColumnType::MYSQL_TYPE_LONGLONG, 63),
-            Kind::Number
-        );
-        assert_eq!(
-            column_kind(ColumnType::MYSQL_TYPE_NEWDECIMAL, 63),
-            Kind::Number
-        );
-        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_DATETIME, 63), Kind::Text);
-        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_JSON, 63), Kind::Text);
-        assert_eq!(
-            column_kind(ColumnType::MYSQL_TYPE_VAR_STRING, 255),
-            Kind::Text
-        );
-        assert_eq!(
-            column_kind(ColumnType::MYSQL_TYPE_VAR_STRING, 63),
-            Kind::Binary
-        );
-        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_BLOB, 63), Kind::Binary);
-        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_BIT, 63), Kind::Binary);
     }
 }
