@@ -6,8 +6,8 @@ use std::fmt::{self, Display, Formatter};
 use mysql_async::Opts;
 use tokio_postgres::config::Host;
 
-use crate::postgres;
-use crate::sql::Dialect;
+use super::Dialect;
+use super::postgres;
 
 /// Which side of a run a database is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

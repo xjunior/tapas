@@ -14,7 +14,7 @@ use crate::advice::explain::{Scan, report};
 use crate::advice::init;
 use crate::advice::lint::schema_warnings;
 use crate::config::Config;
-use crate::endpoint::{Endpoint, Side};
+use crate::db::{Endpoint, Side};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::output::{

@@ -11,8 +11,8 @@ use mysql_async::{Opts, OptsBuilder, PoolConstraints, PoolOpts, Row, Value};
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
-use crate::endpoint::{Endpoint, Side};
-use crate::postgres;
+use crate::db::postgres;
+use crate::db::{Endpoint, Side};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::schema::{ColumnInfo, ForeignKey, Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, ColumnDefinition, Dialect, Kind};

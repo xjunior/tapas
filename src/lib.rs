@@ -4,14 +4,12 @@
 pub(crate) mod advice;
 pub(crate) mod config;
 pub mod db;
-pub(crate) mod endpoint;
 pub mod extract;
 pub mod fake;
 pub(crate) mod interrupt;
 mod lock;
 pub mod output;
 pub(crate) mod plan;
-pub(crate) mod postgres;
 pub mod progress;
 pub mod report;
 pub mod rewrite;

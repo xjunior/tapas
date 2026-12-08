@@ -8,8 +8,8 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
 use tokio_postgres::SimpleQueryMessage;
 
-use crate::endpoint::{Endpoint, Side};
-use crate::postgres::{self, Connected};
+use crate::db::postgres::{self, Connected};
+use crate::db::{Endpoint, Side};
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
 use crate::schema::SourceColumn;
 use crate::sql::{self, Dialect, KeyRange};

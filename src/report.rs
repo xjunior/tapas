@@ -9,7 +9,7 @@ use std::fmt::{self, Display, Formatter, Write};
 use std::io;
 use std::time::Duration;
 
-use crate::endpoint::{Endpoint, Side};
+use crate::db::{Endpoint, Side};
 use crate::sql::{self, Dialect};
 
 /// Where a failure happened: which side of the run, which database, and what tapas was doing.
