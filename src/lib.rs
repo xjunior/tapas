@@ -22,6 +22,7 @@ pub mod sensitive;
 pub mod since;
 pub mod source;
 pub mod sql;
+pub mod target_tables;
 pub mod tui;
 
 pub use config::Config;

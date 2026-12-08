@@ -71,6 +71,17 @@ pub enum Conflict {
     Update,
 }
 
+/// What a run does about the tables of a target database before it writes any row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Create {
+    /// Nothing: the tables must exist.
+    Never,
+    /// Creates each table that doesn't exist, as the source has it, and keeps the others.
+    Missing,
+    /// Drops each table and creates it again, as the source has it.
+    Replace,
+}
+
 /// When a target database commits what it was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Transaction {

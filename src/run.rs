@@ -19,13 +19,14 @@ use crate::extract::{self, Options};
 use crate::init;
 use crate::interrupt::CtrlC;
 use crate::lint::schema_warnings;
-use crate::output::{Conflict, Outcome, Output, Sink, Transaction};
+use crate::output::{Conflict, Create, Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
 use crate::sanitize::{Sanitizer, Seed};
 use crate::since::Since;
 use crate::source::Source;
 use crate::sql::Dialect;
+use crate::target_tables;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -243,6 +244,8 @@ async fn run_on(
     let options = match output {
         Output::File(_) => Options {
             on_conflict: Conflict::Fail,
+            create: Create::Never,
+            truncate: false,
             ..options
         },
         Output::Database(_) => options,
@@ -299,9 +302,23 @@ async fn run_on(
             return Err(error);
         }
     };
-    let extracted = tokio::select! {
-        extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
+    // Before the first row, so every table is ready for it.
+    let prepared = tokio::select! {
+        prepared = target_tables::prepare(
+            &source, &tables, options.create, options.truncate, &sender,
+        ) => prepared,
         () = interrupt.first() => Err(anyhow!("interrupted")),
+    };
+    let extracted = match prepared {
+        Ok(()) => tokio::select! {
+            extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
+            () = interrupt.first() => Err(anyhow!("interrupted")),
+        },
+        Err(error) => {
+            // `finish` waits for every sender to drop.
+            drop(sender);
+            Err(error)
+        }
     };
     if let Some(board) = &board {
         board.activity().set_phase(Phase::Finishing);
