@@ -10,6 +10,7 @@ use mysql_async::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, Value
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
+use crate::endpoint::{Endpoint, Side};
 use crate::plan::ForeignKey;
 use crate::postgres;
 use crate::sanitize::ColumnInfo;
@@ -42,10 +43,16 @@ pub struct Queried<S> {
 /// The source database, with at most a set number of connections open at once. Clones share
 /// the connections.
 #[derive(Clone)]
-pub enum Source {
-    /// A MySQL server.
+pub struct Source {
+    pools: Pools,
+    side: Side,
+    endpoint: Endpoint,
+}
+
+/// The connections of a `Source`, by the kind of server.
+#[derive(Clone)]
+enum Pools {
     MySql(Pool),
-    /// A Postgres server.
     Postgres(postgres::Pool),
 }
 
@@ -53,6 +60,27 @@ impl Source {
     /// Prepares connections to the `dialect` database at `url`, at most `connections` at once,
     /// each only allowed to read. Nothing connects until the first query.
     pub fn try_new(dialect: Dialect, url: &str, connections: usize) -> Result<Self> {
+        Self::try_new_with_side(Side::Source, dialect, url, connections)
+    }
+
+    /// Like [`Source::try_new`], for a database on `side` of the run: `tapas sanitize` reads its
+    /// target's catalogs through a `Source`.
+    pub fn try_new_with_side(
+        side: Side,
+        dialect: Dialect,
+        url: &str,
+        connections: usize,
+    ) -> Result<Self> {
+        let pools = Self::pools(dialect, url, connections)?;
+        let endpoint = Endpoint::parse(url).context("parsing the source URL")?;
+        Ok(Self {
+            pools,
+            side,
+            endpoint,
+        })
+    }
+
+    fn pools(dialect: Dialect, url: &str, connections: usize) -> Result<Pools> {
         match dialect {
             Dialect::MySql => {
                 let connection_options = Opts::from_url(url).context("parsing the source URL")?;
@@ -62,7 +90,7 @@ impl Source {
                     .pool_opts(PoolOpts::default().with_constraints(constraints))
                     // tapas only reads; make sure of it.
                     .setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
-                Ok(Source::MySql(Pool::new(connection_options)))
+                Ok(Pools::MySql(Pool::new(connection_options)))
             }
             Dialect::Postgres => {
                 let mut config = postgres::config(url).context("parsing the source URL")?;
@@ -71,7 +99,7 @@ impl Source {
                     None => POSTGRES_SETTINGS.to_string(),
                 };
                 config.options(settings);
-                Ok(Source::Postgres(postgres::Pool::new(config, connections)))
+                Ok(Pools::Postgres(postgres::Pool::new(config, connections)))
             }
         }
     }
@@ -88,18 +116,30 @@ impl Source {
         connected: impl FnOnce(),
         start: impl FnOnce(&[String], &[Kind]) -> Result<S>,
     ) -> Result<Queried<S>> {
-        match self {
-            Source::MySql(pool) => mysql_rows(pool, table, query, connected, start).await,
-            Source::Postgres(pool) => postgres_rows(pool, query, connected, start).await,
+        match &self.pools {
+            Pools::MySql(pool) => mysql_rows(pool, table, query, connected, start).await,
+            Pools::Postgres(pool) => postgres_rows(pool, query, connected, start).await,
         }
+    }
+
+    /// Returns which side of the run the database is on.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        self.side
+    }
+
+    /// Returns where the database is.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     /// Returns the SQL the source speaks.
     #[must_use]
     pub fn dialect(&self) -> Dialect {
-        match self {
-            Source::MySql(_) => Dialect::MySql,
-            Source::Postgres(_) => Dialect::Postgres,
+        match &self.pools {
+            Pools::MySql(_) => Dialect::MySql,
+            Pools::Postgres(_) => Dialect::Postgres,
         }
     }
 
@@ -109,7 +149,7 @@ impl Source {
     pub async fn explain(&self, query: &[u8]) -> Result<Option<u64>> {
         use mysql_async::prelude::Queryable;
 
-        let Source::MySql(pool) = self else {
+        let Pools::MySql(pool) = &self.pools else {
             bail!("explaining queries works with a MySQL source only, not Postgres");
         };
         let mut explained = b"EXPLAIN ".to_vec();
@@ -133,7 +173,7 @@ impl Source {
     pub async fn estimated_rows(&self, query: &[u8]) -> Result<Option<u64>> {
         use mysql_async::prelude::Queryable;
 
-        let Source::MySql(pool) = self else {
+        let Pools::MySql(pool) = &self.pools else {
             bail!("estimating a query's rows works with a MySQL source only, not Postgres");
         };
         let mut explained = b"EXPLAIN ".to_vec();
@@ -161,8 +201,8 @@ impl Source {
                 .or_default()
                 .push(ColumnInfo::new(name, data_type, max_chars));
         };
-        match self {
-            Source::MySql(pool) => {
+        match &self.pools {
+            Pools::MySql(pool) => {
                 let mut connection = pool.get_conn().await?;
                 let rows: Vec<(String, String, String, Option<u64>)> = connection
                     .query(query.as_slice())
@@ -172,7 +212,7 @@ impl Source {
                     add(table, name, &data_type, max_chars);
                 }
             }
-            Source::Postgres(pool) => {
+            Pools::Postgres(pool) => {
                 let query = str::from_utf8(&query).context("table names are UTF-8")?;
                 let messages = pool
                     .get()
@@ -205,14 +245,14 @@ impl Source {
         use mysql_async::prelude::Queryable;
 
         let query = sql::schema_query(self.dialect());
-        let rows: Vec<SchemaQueryRow> = match self {
-            Source::MySql(pool) => pool
+        let rows: Vec<SchemaQueryRow> = match &self.pools {
+            Pools::MySql(pool) => pool
                 .get_conn()
                 .await?
                 .query(query)
                 .await
                 .context("reading the source's tables")?,
-            Source::Postgres(pool) => {
+            Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
                     .await?
@@ -264,14 +304,14 @@ impl Source {
         use mysql_async::prelude::Queryable;
 
         let query = sql::foreign_keys_query(self.dialect());
-        let rows: Vec<(String, String, String, String, String)> = match self {
-            Source::MySql(pool) => pool
+        let rows: Vec<(String, String, String, String, String)> = match &self.pools {
+            Pools::MySql(pool) => pool
                 .get_conn()
                 .await?
                 .query(query)
                 .await
                 .context("reading the source's foreign keys")?,
-            Source::Postgres(pool) => {
+            Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
                     .await?
@@ -299,14 +339,14 @@ impl Source {
         use mysql_async::prelude::Queryable;
 
         let query = sql::primary_keys_query(self.dialect());
-        let rows: Vec<(String, String)> = match self {
-            Source::MySql(pool) => pool
+        let rows: Vec<(String, String)> = match &self.pools {
+            Pools::MySql(pool) => pool
                 .get_conn()
                 .await?
                 .query(query)
                 .await
                 .context("reading the source's primary keys")?,
-            Source::Postgres(pool) => {
+            Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
                     .await?
@@ -335,8 +375,8 @@ impl Source {
     pub async fn definitions(&self, tables: &[&str]) -> Result<Vec<String>> {
         use mysql_async::prelude::Queryable;
 
-        match self {
-            Source::MySql(pool) => {
+        match &self.pools {
+            Pools::MySql(pool) => {
                 let mut connection = pool.get_conn().await?;
                 let mut definitions = Vec::with_capacity(tables.len());
                 for table in tables {
@@ -354,7 +394,7 @@ impl Source {
                 }
                 Ok(definitions)
             }
-            Source::Postgres(pool) => {
+            Pools::Postgres(pool) => {
                 let messages = pool
                     .get()
                     .await?
@@ -393,11 +433,11 @@ impl Source {
 
     /// Closes every connection.
     pub async fn disconnect(self) {
-        match self {
-            Source::MySql(pool) => {
+        match self.pools {
+            Pools::MySql(pool) => {
                 pool.disconnect().await.ok();
             }
-            Source::Postgres(pool) => pool.close(),
+            Pools::Postgres(pool) => pool.close(),
         }
     }
 }
