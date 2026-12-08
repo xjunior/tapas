@@ -1,13 +1,12 @@
 //! `plan --source` forecasts the sample's size from the source's statistics.
 
-use std::process::Command;
 use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
 use tapas::{Config, Plan};
 
-use super::support::{connect, recreate, url};
+use super::support::{connect, recreate, tapas_command, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(40));
@@ -135,14 +134,11 @@ async fn plan_with_a_source_prints_the_forecast_after_the_plan_and_without_one_p
     let (mut connection, source) = seeded(&base, "forecast_cli").await?;
     let path = env::temp_dir().join(format!("tapas-forecast-{}.yml", process::id()));
     fs::write(&path, "samplers:\n  - table: events\n    limit: 100\n")?;
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
     let run = |args: &[&str]| {
-        let output = Command::new(&binary)
+        let output = tapas_command()
             .arg("plan")
             .arg(&path)
             .args(args)
-            .env_remove("TAPAS_SOURCE_URL")
             .output()
             .expect("the tapas binary runs");
         assert!(output.status.success(), "{output:?}");

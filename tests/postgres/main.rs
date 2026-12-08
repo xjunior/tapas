@@ -3,6 +3,7 @@
 //! Without it the tests skip themselves, unless CI is set, where a missing URL is a failure.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, process};
@@ -93,6 +94,28 @@ fn url() -> Option<String> {
         eprintln!("{URL} not set, skipping");
     }
     url
+}
+
+/// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
+/// so a developer's shell can't change what a test sees. A test that needs one sets it.
+///
+/// nextest sets `CARGO_BIN_EXE_tapas` at run time, remapped to where an unpacked archive put the
+/// binary; `env!` is fixed at build time and points at the machine that built the archive.
+fn tapas_command() -> Command {
+    let binary = match env::var_os("CARGO_BIN_EXE_tapas") {
+        Some(path) => PathBuf::from(path),
+        None => PathBuf::from(env!("CARGO_BIN_EXE_tapas")),
+    };
+    let mut command = Command::new(binary);
+    for name in [
+        "TAPAS_SOURCE_URL",
+        "TAPAS_TARGET_URL",
+        "TAPAS_SANITIZE_SECRET",
+        "TAPAS_SANITIZE_SEED",
+    ] {
+        command.env_remove(name);
+    }
+    command
 }
 
 async fn connect(url: &str) -> Result<Client> {
@@ -706,10 +729,7 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
 
     let config = env::temp_dir().join(format!("tapas-pg-interrupt-{}.yml", process::id()));
     fs::write(&config, "samplers:\n  - table: countries\n    limit: all\n")?;
-    // nextest sets the variable to wherever it unpacked the binary.
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
-    let tapas = Command::new(binary)
+    let tapas = tapas_command()
         .arg(&config)
         .args(["--source", &format!("{base}/{}", databases[0])])
         .args(["--target", &format!("{base}/{}", databases[1])])

@@ -10,7 +10,7 @@ use mysql_async::prelude::Queryable;
 use tapas::report::render;
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, recreate, scalar, url};
+use super::support::{connect, recreate, scalar, tapas_command, url};
 
 const SCHEMA: &str = r#"
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100));
@@ -264,10 +264,7 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
 
     let config = env::temp_dir().join(format!("tapas-interrupt-{}.yml", process::id()));
     fs::write(&config, "samplers:\n  - table: users\n    limit: all\n")?;
-    // nextest sets the variable to wherever it unpacked the binary.
-    let binary =
-        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
-    let tapas = Command::new(binary)
+    let tapas = tapas_command()
         .arg(&config)
         .args(["--source", &format!("{base}/tapas_interrupt_source")])
         .args(["--target", &format!("{base}/tapas_interrupt_target")])
