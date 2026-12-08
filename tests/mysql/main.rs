@@ -22,5 +22,6 @@ mod references;
 mod repeated_requests;
 mod rerun;
 mod sanitize;
+mod sanitize_fakes;
 mod support;
 mod target;
