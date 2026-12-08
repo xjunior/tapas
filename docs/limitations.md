@@ -17,12 +17,17 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 
 ## Output
 
-- tapas doesn't create a schema, and writes only `INSERT`s. The target, or the database you load a file into, needs
-  every table already, with every column the source has. A target that is behind on migrations refuses the rows: see
+- A SQL file holds only `INSERT`s, so the database you load it into needs every table already. A `--target` needs them
+  too, unless you pass [`--create` or `--force-create`](cli.md#preparing-the-tables). Either way, each table needs every
+  column the source has. A target that is behind on migrations refuses the rows: see
   [Unknown column](tuning.md#unknown-column).
 - A table with no unique key, such as a log table with no primary key, can't clash, so each re-run onto a target adds
   its rows again. [`--on-conflict`](cli.md#--on-conflict) can only skip or overwrite a row that clashes on a key. Empty
   those tables first.
+- `--create` and `--force-create` on Postgres make tables with columns and a primary key only. Add the other indexes,
+  foreign keys, constraints and triggers with your own migrations. A column of a type the
+  target lacks, such as an enum or an extension's type, makes the `CREATE TABLE` fail. A partitioned table is created
+  as a plain table.
 - A SQL file always has plain `INSERT`s, whatever `--on-conflict` says, so loading it onto rows that exist fails on the
   first duplicate.
 - A failed `--target` run isn't all or nothing: the tables it finished stay. Run it again, with the same

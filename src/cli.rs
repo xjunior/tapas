@@ -125,8 +125,9 @@ pub struct RunArgs {
 
     /// Database to write the sample straight into, of the same kind as the source, as
     /// mysql://user:password@host:port/database or postgres://user:password@host:port/database.
-    /// Its tables must exist, unless --create or --force-create makes them. By default each table commits as it finishes, so a failure or
-    /// Ctrl+C keeps the tables already done and a re-run completes the sample. See --transaction.
+    /// Its tables must exist, unless --create or --force-create makes them. By default each table
+    /// commits as it finishes, so a failure or Ctrl+C keeps the tables already done and a re-run
+    /// completes the sample. See --transaction.
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     pub target: Option<String>,
 
