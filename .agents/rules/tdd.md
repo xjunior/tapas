@@ -7,10 +7,17 @@ Every change to behaviour starts with a test that fails without it.
 2. Write the least code that makes it pass.
 3. Refactor with the tests green, then run the whole suite.
 
+## Where tests go
+Follow the Rust convention from [The Rust Book, "Test Organization"](https://doc.rust-lang.org/book/ch11-03-test-organization.html). There are two kinds of tests.
+
+- **Unit tests** "are small and more focused, testing one module in isolation at a time, and can test private interfaces." They go in the file with the code they test, in a module named `tests` annotated with `#[cfg(test)]`.
+- **Integration tests** "are entirely external to your library and use your code in the same way any other external code would, using only the public interface and potentially exercising multiple modules per test." They go in `tests/`. Each file directly in `tests/` is a separate crate, so a suite of several files gets its own directory with a `main.rs`, and the helpers it shares go in a module of that directory (`tests/mysql/support.rs`), not in a top-level `tests/*.rs`.
+
+Tests that need a database are integration tests: MySQL ones go in `tests/mysql/`, Postgres ones in `tests/postgres/`. Tests that run the built `tapas` binary go in `tests/cli.rs`. Each database suite skips itself when its URL isn't set and fails under CI when it's missing; `docs/development.md` says how to run them. Run both against MySQL 8.4 and Postgres 18 before saying a change works. CI does the same.
+
 ## Rules
 - Bug fixes start with a test that reproduces the bug.
 - New config keys, CLI flags, SQL shapes and error messages each get a test that pins them down. Error tests assert on the message that users see.
-- Unit tests go in the module's `#[cfg(test)] mod tests`. Anything that needs MySQL goes in `tests/*.rs` and runs only when `TAPAS_TEST_DATABASE_URL` is set. Run those tests locally against a MySQL 8.4 before saying a change works. CI does the same.
 - Test through the public behaviour (what a plan contains, the SQL produced, the rows that land in the target), not through private details that a refactor would break.
 - Refactors that don't change behaviour need no new test, but the existing tests must pass before and after without being edited to fit.
 - Never delete or weaken an assertion to make a change pass. If an expectation really changed, say so in the commit message.
