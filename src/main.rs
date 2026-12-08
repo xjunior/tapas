@@ -4,12 +4,13 @@ use std::io::{self, IsTerminal};
 use std::time::Instant;
 
 use anyhow::Result;
-use tapas::output::Create;
+use tapas::output::{Create, Transaction};
+use tapas::rewrite::Mode;
 use tapas::{Options, Output};
 
 use crate::cli::{
-    Cli, Command, DebugLevel, InitArgs, PlanArgs, RunArgs, ValidateArgs, check_explain,
-    check_terminal,
+    Cli, Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs,
+    check_explain, check_terminal,
 };
 
 mod cli;
@@ -112,6 +113,41 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
     .await
 }
 
+/// Sanitizes the database in place, or prints or writes the SQL that does.
+async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
+    let mode = match (args.output, args.yes) {
+        (Some(path), _) => Mode::File(path),
+        (None, true) => {
+            let Some(secret) = args.secret else {
+                unreachable!("clap requires --secret with --yes");
+            };
+            Mode::Apply { secret }
+        }
+        (None, false) => Mode::DryRun,
+    };
+    let sanitized = tapas::sanitize_command(
+        &args.configs,
+        &args.target,
+        &mode,
+        args.transaction == Transaction::Table,
+        args.slice_rows.max(1),
+    )
+    .await?;
+    for table in &sanitized.already_done {
+        eprintln!("skipped {table}: a past run already sanitized it");
+    }
+    let verb = match mode {
+        Mode::Apply { .. } => "sanitized",
+        Mode::DryRun | Mode::File(_) => "wrote the SQL for",
+    };
+    eprintln!(
+        "{verb} {} tables in {:.2}s",
+        sanitized.tables.len(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let started = Instant::now();
@@ -119,6 +155,7 @@ async fn main() -> Result<()> {
         Command::Run(args) => run(args, started).await,
         Command::Plan(args) => plan(args).await,
         Command::Validate(args) => validate(args).await,
+        Command::Sanitize(args) => sanitize(args, started).await,
         Command::Init(args) => init(args).await,
     }
 }

@@ -790,8 +790,22 @@ fn references<'de, D: Deserializer<'de>>(
 
 impl Config {
     /// Loads and merges every file the paths or glob patterns name. A pattern must match at least
-    /// one file; a file named twice is loaded once.
+    /// one file; a file named twice is loaded once. Fails when no file has a sampler.
     pub fn load(patterns: &[String]) -> Result<Self> {
+        let merged = Self::load_files(patterns)?;
+        if merged.samplers.is_empty() {
+            bail!("no samplers defined");
+        }
+        Ok(merged)
+    }
+
+    /// Like [`Config::load`], and a config with no sampler is fine, since sanitizing in place
+    /// reads only the rules.
+    pub fn load_rules(patterns: &[String]) -> Result<Self> {
+        Self::load_files(patterns)
+    }
+
+    fn load_files(patterns: &[String]) -> Result<Self> {
         let mut merged = Self::default();
         // The file that set `foreign_keys` first, so a file that disagrees can name it.
         let mut foreign_keys_file: Option<String> = None;
@@ -815,9 +829,6 @@ impl Config {
                     }
                 }
             }
-        }
-        if merged.samplers.is_empty() {
-            bail!("no samplers defined");
         }
         Ok(merged)
     }
@@ -1630,6 +1641,33 @@ sanitize:
             uses_fakes("  tables:\n    users:\n      email: { fake: email }\n")?,
             "a rule for one table counts too"
         );
+        Ok(())
+    }
+
+    fn write_config(name: &str, yaml: &str) -> Result<String> {
+        let dir = std::env::temp_dir().join(format!("tapas-config-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("tapas.yml");
+        fs::write(&path, yaml)?;
+        Ok(path.display().to_string())
+    }
+
+    const RULES_ONLY: &str = "sanitize:\n  columns:\n    \"*email*\": { fake: email }\n";
+
+    #[test]
+    fn loads_rules_without_samplers() -> Result<()> {
+        let path = write_config("rules", RULES_ONLY)?;
+        let config = Config::load_rules(&[path])?;
+        assert!(config.samplers.is_empty());
+        assert!(!config.sanitize.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_still_needs_samplers() -> Result<()> {
+        let path = write_config("samplers", RULES_ONLY)?;
+        let error = Config::load(&[path]).expect_err("no samplers");
+        assert_eq!(error.to_string(), "no samplers defined");
         Ok(())
     }
 }

@@ -1,13 +1,15 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
-use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use mysql_async::Opts;
 
@@ -22,10 +24,11 @@ use crate::lint::schema_warnings;
 use crate::output::{Outcome, Output, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
 use crate::postgres;
-use crate::sanitize::{Sanitizer, Seed};
+use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
+use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
 use crate::source::Source;
-use crate::sql::Dialect;
+use crate::sql::{self, Dialect};
 use crate::target_tables::{self, Destination};
 use crate::tui::Tui;
 
@@ -614,6 +617,133 @@ pub async fn run_command(
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// What `sanitize_command` did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sanitized {
+    /// The tables it sanitized, or wrote the statements for.
+    pub tables: Vec<String>,
+    /// The tables a past run already sanitized, which this one left alone.
+    pub already_done: Vec<String>,
+}
+
+/// Sanitizes the database at `target` with the rules of `configs`: every table they cover, whole,
+/// with no sampling. `mode` says whether to run the `UPDATE`s, print them, or write them to a
+/// script. With `commit_each_table` each table commits as it finishes, and a re-run skips the
+/// tables already done; otherwise nothing commits until every table worked. Cuts a table with a
+/// whole-number primary key into slices of `slice_rows` rows.
+///
+/// # Errors
+///
+/// Fails when a config is invalid, the rules don't fit the database's columns, a statement fails,
+/// or the file can't be written.
+pub async fn sanitize_command(
+    configs: &[String],
+    target: &str,
+    mode: &Mode,
+    commit_each_table: bool,
+    slice_rows: u64,
+) -> Result<Sanitized> {
+    let config = Config::load_rules(configs)?;
+    if config.sanitize.is_empty() {
+        bail!("no sanitize rules: add a `sanitize:` section to a config file");
+    }
+    let dialect = dialect_of(target, "--target")?;
+    let source = Source::try_new(dialect, target, 1)?;
+    let schema = source.schema().await?;
+    let names: Vec<&str> = schema
+        .tables
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != sql::DONE_TABLE)
+        .collect();
+    let columns = source.columns(&names).await?;
+    source.disconnect().await;
+
+    // A typo in a table's name would leave its columns unsanitized, so it stops the run.
+    for (table, rules) in &config.sanitize.tables {
+        if let Some(rule) = rules.first()
+            && !columns.contains_key(table)
+        {
+            bail!(
+                "{}: sanitize.tables.{table}: the database has no table {table}",
+                rule.file
+            );
+        }
+    }
+    let followed = followed_columns(&config.samplers, &schema.foreign_keys);
+    let sanitizer = Sanitizer::try_new_for(
+        &config.sanitize,
+        names.iter().copied(),
+        |table| {
+            followed
+                .get(table)
+                .map(|columns| columns.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        },
+        &columns,
+        dialect,
+        Seed::random(),
+    )?;
+
+    let mut session = Session::connect(dialect, target).await?;
+    let mut done = BTreeSet::new();
+    if matches!(mode, Mode::Apply { .. }) {
+        session.execute(&sql::create_done_table(dialect)).await?;
+        let found = session.column_of(&sql::done_tables_query(dialect)).await?;
+        done.extend(found);
+    }
+    let mut work = Vec::new();
+    let mut already_done = Vec::new();
+    for table in sanitizer.tables() {
+        if done.contains(table) {
+            already_done.push(table.to_string());
+            continue;
+        }
+        let assignments = sanitizer.assignments(table);
+        let sets: Vec<(&str, &str)> = assignments
+            .iter()
+            .map(|assignment| (assignment.column.as_str(), assignment.expression.as_str()))
+            .collect();
+        let source_table = &schema.tables[table];
+        let key = slicing_key(&source_table.primary_key, &source_table.columns);
+        let ends = match key {
+            Some(key) => slice_ends(&mut session, dialect, table, key, slice_rows).await?,
+            None => Vec::new(),
+        };
+        work.push(table_work(dialect, table, &sets, key, &ends));
+    }
+
+    match mode {
+        Mode::Apply { secret } => {
+            session.execute(&sql::set_secret(dialect, secret)).await?;
+            for group in transactions(&work, commit_each_table) {
+                session.transaction(dialect, &group).await?;
+            }
+        }
+        Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
+        Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
+    }
+    Ok(Sanitized {
+        tables: work.into_iter().map(|table| table.table).collect(),
+        already_done,
+    })
+}
+
+/// Writes `text` to `path`, gzipped when it ends in `.gz`.
+fn write_script(path: &Path, text: &str) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let written = if path.extension().is_some_and(|extension| extension == "gz") {
+        let mut encoder = GzEncoder::new(file, Compression::default());
+        encoder
+            .write_all(text.as_bytes())
+            .and_then(|()| encoder.finish().map(drop))
+    } else {
+        let mut file = file;
+        file.write_all(text.as_bytes())
+    };
+    written.with_context(|| format!("writing {}", path.display()))
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads

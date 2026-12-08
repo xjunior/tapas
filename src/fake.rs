@@ -314,21 +314,21 @@ fn luhn_check_digit(payload: &[u8]) -> u8 {
     ((10 - sum % 10) % 10) as u8
 }
 
-const FIRST_NAMES: &[&str] = &[
+pub(crate) const FIRST_NAMES: &[&str] = &[
     "Ada", "Alex", "Amara", "Ana", "Ben", "Bianca", "Carlos", "Chen", "Chloe", "Daniel", "Diego",
     "Elena", "Emma", "Farah", "Grace", "Hana", "Ivan", "Jamal", "Jane", "Jonas", "Kai", "Lena",
     "Leo", "Lucia", "Maria", "Mateo", "Maya", "Nia", "Noah", "Omar", "Priya", "Rafael", "Rosa",
     "Sam", "Sofia", "Tariq", "Uma", "Victor", "Wei", "Yara", "Zoe",
 ];
 
-const LAST_NAMES: &[&str] = &[
+pub(crate) const LAST_NAMES: &[&str] = &[
     "Adams", "Baker", "Carter", "Chen", "Costa", "Diaz", "Evans", "Fischer", "Garcia", "Hall",
     "Hughes", "Ito", "Jensen", "Kim", "Kowalski", "Lee", "Lopez", "Martin", "Meyer", "Moreau",
     "Nakamura", "Nguyen", "Novak", "Okafor", "Patel", "Perez", "Quinn", "Reyes", "Rossi", "Santos",
     "Schmidt", "Silva", "Singh", "Smith", "Tanaka", "Torres", "Walker", "Weber", "Young", "Zhang",
 ];
 
-const STREETS: &[&str] = &[
+pub(crate) const STREETS: &[&str] = &[
     "Maple",
     "Oak",
     "Pine",
@@ -361,9 +361,10 @@ const STREETS: &[&str] = &[
     "Market",
 ];
 
-const STREET_SUFFIXES: &[&str] = &["St", "Ave", "Rd", "Ln", "Dr", "Ct", "Blvd", "Way", "Pl"];
+pub(crate) const STREET_SUFFIXES: &[&str] =
+    &["St", "Ave", "Rd", "Ln", "Dr", "Ct", "Blvd", "Way", "Pl"];
 
-const CITIES: &[&str] = &[
+pub(crate) const CITIES: &[&str] = &[
     "Springfield",
     "Riverside",
     "Fairview",
@@ -393,18 +394,18 @@ const CITIES: &[&str] = &[
     "Winchester",
 ];
 
-const STATES: &[&str] = &[
+pub(crate) const STATES: &[&str] = &[
     "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS",
     "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
     "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
     "WI", "WY",
 ];
 
-const COMPANY_SUFFIXES: &[&str] = &[
+pub(crate) const COMPANY_SUFFIXES: &[&str] = &[
     "Group", "Partners", "Labs", "Works", "Holdings", "Supply", "Services", "Studio",
 ];
 
-const LOREM: &[&str] = &[
+pub(crate) const LOREM: &[&str] = &[
     "lorem",
     "ipsum",
     "dolor",

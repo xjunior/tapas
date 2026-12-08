@@ -16,6 +16,8 @@ mod forecast;
 mod init;
 mod lint;
 mod prepare;
+mod sanitize_command;
+mod sanitize_fakes;
 
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');

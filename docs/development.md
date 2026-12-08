@@ -55,6 +55,8 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/explain.rs` | `plan --explain`: how the source says it would run each query. |
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
+| `mysql/sanitize_fakes.rs` | The SQL a fake becomes: same value in any case, same secret, shapes such as a Luhn-valid card. `postgres/sanitize_fakes.rs` does the same on Postgres. |
+| `mysql/sanitize_command.rs` | `tapas sanitize`: in place with joins intact, the same secret, a script that makes what running in place makes, a dry run that changes nothing, a second run refused, one transaction against one per table, and refusing a reference or a missing table. `postgres/sanitize_command.rs` covers Postgres. |
 | `mysql/init.rs` | `tapas init`: the draft passes `validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
 | `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. |
 | `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
@@ -103,13 +105,14 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. |
 | `since` | Parses `--since` and turns a `limit`'s `since` into a SQL condition. |
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
-| `sql` | Builds the queries, the `INSERT`s and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
+| `sql` | Builds the queries, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
 | `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so the lint and `init` both use it. |
 | `schema` | The source's base tables, with their columns and types, primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
 | `init` | Turns a `schema` into the commented starter config `tapas init` writes. Pure: it does no I/O. |
 | `lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. Pure: it does no I/O. |
-| `fake` | Makes fake values from a seed. |
+| `fake` | Makes fake values from a seed, and holds the word lists that `sql` also writes as SQL. |
+| `rewrite` | Sanitizes a database in place: the connection that runs the statements, where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
 | `explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
 | `forecast` | Works out the size forecast `plan --source` prints, from the source's catalog statistics alone. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
@@ -122,7 +125,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
-| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, and `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
+| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
 | `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
 ### From config to plan

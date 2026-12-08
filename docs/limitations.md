@@ -42,6 +42,22 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 - A Postgres target needs to set `session_replication_role`, which takes a superuser or a grant. See
   [`--target`](cli.md#--target).
 
+## Sanitizing in place
+
+- `tapas sanitize` makes fakes in SQL, so they differ from the ones `tapas run` makes for the same value. A sample and
+  a database sanitized in place don't match each other, even with the same secret and seed.
+- Sanitizing isn't idempotent: it replaces values with hashes, and hashing hashes gives other values. tapas notes each
+  finished table in `_tapas_sanitized` and skips it next time. A database restored from a backup has no such note, and
+  a table you empty or restore alone must be taken out of it by hand.
+- Only a table with a one-column, whole-number primary key is cut into slices. Any other table is one `UPDATE`, which
+  holds its locks and undo log until it ends. `--transaction run` holds them for the whole run.
+- It reads the keys of the tables it slices, but no other column. Slices are read first and updated after, so a row
+  inserted in between is still covered: the first and last slice have no outer bound.
+- It does nothing for a table without a rule, and doesn't scan free text. Rules are the only definition of what to
+  clean. The [checks](sanitization.md#checks) can't see a column that its name doesn't give away.
+- A fake that needs more characters than its column holds is cut to fit, so a short column can end up with the same
+  fake for two values.
+
 ## Connections
 
 - Postgres TLS only trusts public certificate authorities. A server with a certificate from a private authority, such

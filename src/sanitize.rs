@@ -13,9 +13,10 @@ use std::time::SystemTime;
 use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
-use crate::config::{Replacement, Rule, TemplatePart};
+use crate::config::{Columns, Sampler};
+use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
 use crate::fake::Fake;
-use crate::plan::Plan;
+use crate::plan::{ForeignKey, Plan};
 use crate::sql::{self, Dialect, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
@@ -52,6 +53,8 @@ pub struct ColumnInfo {
     pub numeric: bool,
     /// The most characters a value holds, for text and binary columns.
     pub max_chars: Option<usize>,
+    /// The column's `DATA_TYPE`, in lowercase.
+    pub data_type: String,
 }
 
 impl ColumnInfo {
@@ -81,8 +84,18 @@ impl ColumnInfo {
             name,
             numeric,
             max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            data_type: data_type.to_ascii_lowercase(),
         }
     }
+}
+
+/// A column an in-place sanitize rewrites, and the SQL expression that makes its new value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    /// The column's name.
+    pub column: String,
+    /// The new value, which can read the row's current values.
+    pub expression: String,
 }
 
 /// What a sanitized column's values become.
@@ -109,6 +122,8 @@ struct Sanitized {
     column: String,
     action: Action,
     max_chars: Option<usize>,
+    numeric: bool,
+    data_type: String,
 }
 
 /// Every table's sanitized columns, and the seed fakes start from.
@@ -140,10 +155,31 @@ impl Sanitizer {
         dialect: Dialect,
         seed: Seed,
     ) -> Result<Self> {
-        let mut tables = BTreeMap::new();
-        for table in plan.tables.keys() {
-            let own: &[Rule] = plan.sanitize.tables.get(table).map_or(&[], Vec::as_slice);
-            if own.is_empty() && plan.sanitize.columns.is_empty() {
+        let tables = plan.tables.keys().map(String::as_str);
+        Self::try_new_for(
+            &plan.sanitize,
+            tables,
+            |table| plan.references(table),
+            columns,
+            dialect,
+            seed,
+        )
+    }
+
+    /// Like [`Sanitizer::try_new`], for any `tables`, with `references` saying which columns of
+    /// a table a reference follows.
+    pub fn try_new_for<'tables, 'refs>(
+        rules: &Sanitize,
+        tables: impl IntoIterator<Item = &'tables str>,
+        references: impl Fn(&str) -> BTreeSet<&'refs str>,
+        columns: &BTreeMap<String, Vec<ColumnInfo>>,
+        dialect: Dialect,
+        seed: Seed,
+    ) -> Result<Self> {
+        let mut sanitized_tables = BTreeMap::new();
+        for table in tables {
+            let own: &[Rule] = rules.tables.get(table).map_or(&[], Vec::as_slice);
+            if own.is_empty() && rules.columns.is_empty() {
                 continue;
             }
             let Some(table_columns) = columns.get(table) else {
@@ -159,19 +195,88 @@ impl Sanitizer {
                 dialect,
                 table,
                 own,
-                &plan.sanitize.columns,
-                &plan.references(table),
+                &rules.columns,
+                &references(table),
                 table_columns,
             )?;
             if !sanitized.is_empty() {
-                tables.insert(table.clone(), sanitized);
+                sanitized_tables.insert(table.to_string(), sanitized);
             }
         }
         Ok(Self {
             seed,
             dialect,
-            tables,
+            tables: sanitized_tables,
         })
+    }
+
+    /// Returns the tables that have a sanitized column, in name order.
+    pub fn tables(&self) -> impl Iterator<Item = &str> {
+        self.tables.keys().map(String::as_str)
+    }
+
+    /// Returns what each sanitized column of `table` becomes, as SQL expressions over the row's
+    /// current values, for an `UPDATE` that sanitizes in place. NULL and empty values stay as
+    /// they are.
+    #[must_use]
+    pub fn assignments(&self, table: &str) -> Vec<Assignment> {
+        let sanitized = self.tables.get(table).map_or(&[][..], Vec::as_slice);
+        sanitized
+            .iter()
+            .map(|column| Assignment {
+                column: column.column.clone(),
+                expression: self.expression(column),
+            })
+            .collect()
+    }
+
+    /// Writes what `column`'s values become as an expression.
+    fn expression(&self, column: &Sanitized) -> String {
+        let dialect = self.dialect;
+        let name = sql::identifier(dialect, &column.column);
+        let body = match &column.action {
+            Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
+            Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
+            Action::Fake(fake) => {
+                let made = sql::fake_expression(dialect, *fake, &name);
+                // Fakes are ASCII, so this cuts between characters. A strict database refuses
+                // what is too long instead.
+                match column.max_chars {
+                    Some(max) => format!("LEFT({made}, {max})"),
+                    None => made,
+                }
+            }
+            Action::Template(pieces) => {
+                let (open, separator, close) = dialect.concat();
+                let mut text = String::from_utf8_lossy(open).into_owned();
+                for (index, piece) in pieces.iter().enumerate() {
+                    if index > 0 {
+                        text.push_str(&String::from_utf8_lossy(separator));
+                    }
+                    match piece {
+                        Piece::Literal(literal) => text.push_str(&String::from_utf8_lossy(literal)),
+                        Piece::Column(other) => text.push_str(&sql::identifier(dialect, other)),
+                    }
+                }
+                text.push_str(&String::from_utf8_lossy(close));
+                match column.max_chars {
+                    Some(max) => format!("LEFT({text}, {max})"),
+                    None => text,
+                }
+            }
+        };
+        // MySQL converts text to the column's type when it assigns. Postgres doesn't.
+        let body = match dialect {
+            Dialect::Postgres => postgres_cast(column, body),
+            Dialect::MySql => body,
+        };
+        // Comparing a number, date or UUID with '' fails or means something else.
+        let blank = if is_textual(&column.data_type) {
+            format!("{name} IS NULL OR {name} = ''")
+        } else {
+            format!("{name} IS NULL")
+        };
+        format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
     }
 
     /// Finds `table`'s sanitized columns among a query's column `names`, whose values are
@@ -219,6 +324,40 @@ impl Sanitizer {
             columns,
         })
     }
+}
+
+/// Returns the columns each table has that a reference follows, from either side: the source's
+/// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
+/// A reference to a named sampler is to the table that sampler takes rows from.
+#[must_use]
+pub fn followed_columns(
+    samplers: &[Sampler],
+    foreign_keys: &[ForeignKey],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut followed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |table: &str, columns: &Columns| {
+        followed
+            .entry(table.to_string())
+            .or_default()
+            .extend(columns.iter().cloned());
+    };
+    for key in foreign_keys {
+        add(&key.table, &key.columns);
+        add(&key.parent.table, &key.parent.columns);
+    }
+    for sampler in samplers {
+        for (columns, parent) in sampler.of.iter().chain(&sampler.deps) {
+            add(&sampler.table, columns);
+            let named = samplers
+                .iter()
+                .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
+            add(
+                named.map_or(parent.table.as_str(), |other| &other.table),
+                &parent.columns,
+            );
+        }
+    }
+    followed
 }
 
 /// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
@@ -333,6 +472,8 @@ fn resolve(
             column: name.clone(),
             action,
             max_chars: column.max_chars,
+            numeric: column.numeric,
+            data_type: column.data_type.clone(),
         });
     }
     Ok(sanitized)
@@ -437,6 +578,46 @@ impl Placed<'_> {
             row[column.position] = value;
         }
     }
+}
+
+/// Returns `body`, a text expression, as the type `column` holds, which Postgres needs before it
+/// takes text for a number, a date or bytes.
+#[must_use]
+fn postgres_cast(column: &Sanitized, body: String) -> String {
+    if column.numeric {
+        format!("CAST({body} AS numeric)")
+    } else if column.data_type == "date" || column.data_type.starts_with("timestamp") {
+        format!("CAST({body} AS {})", column.data_type)
+    } else if column.data_type == "bytea" {
+        format!("convert_to({body}, 'UTF8')")
+    } else {
+        body
+    }
+}
+
+/// Returns whether a column of this `DATA_TYPE` holds text or bytes, so it can be compared with an
+/// empty string.
+#[must_use]
+fn is_textual(data_type: &str) -> bool {
+    matches!(
+        data_type,
+        "char"
+            | "varchar"
+            | "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "binary"
+            | "varbinary"
+            | "tinyblob"
+            | "blob"
+            | "mediumblob"
+            | "longblob"
+            // Postgres's names that MySQL doesn't share.
+            | "character"
+            | "character varying"
+            | "bytea"
+    )
 }
 
 /// Returns whether a literal is NULL or empty.
@@ -600,6 +781,210 @@ sanitize:
             ),
         ]);
         Sanitizer::try_new(&plan(PEOPLE)?, &columns, Dialect::MySql, seed)
+    }
+
+    fn typed(name: &str, data_type: &str, max_chars: Option<u64>) -> ColumnInfo {
+        ColumnInfo::new(name.to_string(), data_type, max_chars)
+    }
+
+    fn assignments(
+        yaml: &str,
+        dialect: Dialect,
+        columns: Vec<ColumnInfo>,
+    ) -> Result<Vec<Assignment>> {
+        let columns = BTreeMap::from([("users".to_string(), columns)]);
+        let sanitizer = Sanitizer::try_new(&plan(yaml)?, &columns, dialect, seed())?;
+        Ok(sanitizer.assignments("users"))
+    }
+
+    const UPDATE_USERS: &str =
+        "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n";
+
+    #[test]
+    fn assigns_a_fake_unless_the_value_is_blank() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      email: {{ fake: email }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::MySql,
+            vec![number("id"), text("email", 255)],
+        )?;
+        let fake = crate::sql::fake_expression(Dialect::MySql, Fake::Email, "`email`");
+        assert_eq!(
+            found,
+            [Assignment {
+                column: "email".to_string(),
+                expression: format!(
+                    "CASE WHEN `email` IS NULL OR `email` = '' THEN `email` ELSE LEFT({fake}, 255) END"
+                ),
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assigns_null_without_a_guard() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      birthday: null\n");
+        let found = assignments(&yaml, Dialect::MySql, vec![typed("birthday", "date", None)])?;
+        assert_eq!(found[0].expression, "NULL");
+        Ok(())
+    }
+
+    #[test]
+    fn only_text_columns_are_compared_with_an_empty_string() -> Result<()> {
+        let yaml =
+            format!("{UPDATE_USERS}      score: {{ value: 7 }}\n      born: {{ value: x }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::MySql,
+            vec![number("score"), typed("born", "date", None)],
+        )?;
+        assert_eq!(
+            found[0].expression,
+            "CASE WHEN `score` IS NULL THEN `score` ELSE '7' END"
+        );
+        assert!(
+            !found[1].expression.contains("= ''"),
+            "{}",
+            found[1].expression
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assigns_a_template_cut_to_the_column() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      login: {{ template: \"user_{{id}}\" }}\n");
+        let found = assignments(&yaml, Dialect::MySql, vec![number("id"), text("login", 20)])?;
+        assert_eq!(
+            found[0].expression,
+            "CASE WHEN `login` IS NULL OR `login` = '' THEN `login` ELSE LEFT(CONCAT('user_', `id`), 20) END"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_casts_what_a_text_expression_makes_to_the_column_type() -> Result<()> {
+        let yaml = format!(
+            "{UPDATE_USERS}      ssn: {{ fake: ssn }}\n      born: {{ fake: date_of_birth }}\n"
+        );
+        let found = assignments(
+            &yaml,
+            Dialect::Postgres,
+            vec![typed("ssn", "integer", None), typed("born", "date", None)],
+        )?;
+        assert!(
+            found[0].expression.contains("ELSE CAST(CAST("),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.ends_with(" AS numeric) END"),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[1].expression.ends_with(" AS date) END"),
+            "{}",
+            found[1].expression
+        );
+        assert!(
+            !found[1].expression.contains("= ''"),
+            "{}",
+            found[1].expression
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cuts_a_fake_to_the_column_so_a_strict_database_accepts_it() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      email: {{ fake: email }}\n");
+        for dialect in [Dialect::MySql, Dialect::Postgres] {
+            let found = assignments(&yaml, dialect, vec![text("email", 20)])?;
+            let fake = crate::sql::fake_expression(
+                dialect,
+                Fake::Email,
+                &crate::sql::identifier(dialect, "email"),
+            );
+            assert!(
+                found[0]
+                    .expression
+                    .ends_with(&format!("ELSE LEFT({fake}, 20) END")),
+                "{}",
+                found[0].expression
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_turns_text_into_bytes_for_a_bytea_column() -> Result<()> {
+        let yaml = format!("{UPDATE_USERS}      token: {{ fake: credit_card }}\n");
+        let found = assignments(
+            &yaml,
+            Dialect::Postgres,
+            vec![typed("token", "bytea", None)],
+        )?;
+        assert!(
+            found[0].expression.contains("ELSE convert_to("),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.ends_with(", 'UTF8') END"),
+            "{}",
+            found[0].expression
+        );
+        assert!(
+            found[0].expression.contains("\"token\" = ''"),
+            "bytea is compared with ''"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_tables_that_have_something_to_sanitize() -> Result<()> {
+        let sanitizer = people()?;
+        assert_eq!(
+            sanitizer.tables().collect::<Vec<_>>(),
+            ["contacts", "users"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_columns_that_references_follow_on_both_sides() -> Result<()> {
+        let config: Config = "samplers:
+  - table: orders
+    limit: all
+    deps:
+      user_id: users.id
+  - table: line_items
+    name: items
+    of:
+      order_id: orders.id
+  - table: notes
+    limit: all
+    deps:
+      item_id: items.id
+"
+        .parse()?;
+        let foreign_keys = [ForeignKey {
+            name: "orders_shop".to_string(),
+            table: "orders".to_string(),
+            columns: crate::config::Columns::new(vec!["shop_id".to_string()]),
+            parent: crate::config::ColumnRef {
+                table: "shops".to_string(),
+                columns: crate::config::Columns::new(vec!["id".to_string()]),
+            },
+        }];
+        let found = followed_columns(&config.samplers, &foreign_keys);
+        let columns =
+            |table: &str| -> Vec<&str> { found[table].iter().map(String::as_str).collect() };
+        assert_eq!(columns("orders"), ["id", "shop_id", "user_id"]);
+        assert_eq!(columns("users"), ["id"]);
+        assert_eq!(columns("shops"), ["id"]);
+        assert_eq!(columns("line_items"), ["id", "order_id"]);
+        assert_eq!(columns("notes"), ["item_id"]);
+        Ok(())
     }
 
     #[test]
