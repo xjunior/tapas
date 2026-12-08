@@ -35,6 +35,35 @@ pub struct SourceColumn {
     pub data_type: String,
 }
 
+/// The types that hold numbers, in either database, so a text value can't fill them.
+const NUMERIC_TYPES: &[&str] = &[
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "int",
+    "integer",
+    "bigint",
+    "decimal",
+    "numeric",
+    "float",
+    "double",
+    "year",
+    "bit",
+    // Postgres's names that MySQL doesn't share.
+    "real",
+    "double precision",
+];
+
+/// Returns whether `data_type` holds numbers. It's a type as either catalog names it, in any
+/// case, with or without a size: `YEAR`, `int(11)`, `double precision`.
+#[must_use]
+pub fn is_numeric(data_type: &str) -> bool {
+    let name = data_type.split('(').next().unwrap_or_default().trim();
+    NUMERIC_TYPES
+        .iter()
+        .any(|numeric| name.eq_ignore_ascii_case(numeric))
+}
+
 /// One row of a schema query: a column of a table, and the table's estimated rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaRow {

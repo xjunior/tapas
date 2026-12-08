@@ -7,7 +7,7 @@ use std::fmt::Write;
 use anyhow::{Result, bail};
 
 use crate::plan::ForeignKey;
-use crate::schema::{Schema, SourceTable};
+use crate::schema::{self, Schema, SourceTable};
 use crate::sensitive::{self, Sensitive};
 use crate::sql::{self, Dialect};
 
@@ -367,7 +367,7 @@ impl Rule {
 
 /// Returns the rule for a column that looks like `what`.
 fn rule_for(what: Sensitive, column: &str, data_type: &str) -> Rule {
-    let numeric = is_numeric(data_type);
+    let numeric = schema::is_numeric(data_type);
     let text = |kind: &'static str| {
         if numeric {
             Rule::NullNumeric
@@ -529,26 +529,6 @@ fn is_temporal(data_type: &str) -> bool {
         && (data_type.starts_with("timestamp")
             || data_type.starts_with("datetime")
             || data_type == "date")
-}
-
-/// Returns whether `data_type` is a number, which a text value can't fill.
-fn is_numeric(data_type: &str) -> bool {
-    let name = data_type.split('(').next().unwrap_or_default().trim();
-    matches!(
-        name,
-        "tinyint"
-            | "smallint"
-            | "mediumint"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "decimal"
-            | "numeric"
-            | "float"
-            | "double"
-            | "double precision"
-            | "real"
-    )
 }
 
 /// Writes a row estimate as a reader would say it: `~240`, `~12k`, `~2.4M`.
