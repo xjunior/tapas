@@ -3,7 +3,13 @@
 tapas streams millions of rows through a few hot paths. Be conservative: a change must not make them slower or hungrier without a measured reason.
 
 ## Hot paths
-Anything that runs per row or per value. That's `extract::run_query`, `write_batch`, `row_hash`, `KeySet::insert`, `sql::literal`, `sql::insert`, and the output writers. Code that runs once per sampler, query or table is cold by comparison.
+Anything that runs per row or per value. Today that's:
+- reading: the row loops in `source.rs` (`mysql_rows`, `postgres_rows`) and `extract::run_query`;
+- batching: `Batcher::push_row`, `Batcher::write`, `build_statement`, `remember`, `identity_hash`, `row_hash` and `KeySet::insert`;
+- values: `sql::literal`, `sql::insert` and the sanitizer's `Placed::apply`;
+- writing: the output writers.
+
+Code that runs once per sampler, query or table is cold by comparison. When a hot function moves or is renamed, update this list in the same PR.
 
 ## Rules
 - Stream. Never collect a whole result set or table in memory. Keep channels bounded, so a slow writer slows the readers instead of filling memory.
@@ -12,5 +18,5 @@ Anything that runs per row or per value. That's `extract::run_query`, `write_bat
 - Don't add round trips to MySQL. Batch them (`IN` chunks, multi-row INSERTs) and keep queries using indexes: no functions on filtered columns, no `OFFSET` paging.
 - Hold locks briefly: never across an `.await`, a query or a channel send.
 - Prefer plain data and generics over `dyn`, `Arc`, boxing and extra tasks unless they pay for themselves.
-- When a change touches a hot path, measure before and after on a realistic sample, and put the numbers (time and peak memory) in the PR. If you can't measure, say so and keep the change minimal.
+- When a change touches a hot path, measure before and after on a realistic sample, as [`docs/development.md`](../../docs/development.md#benchmark) describes, and put the numbers (CPU time and peak memory) in the PR. If you can't measure, say so and keep the change minimal.
 - Don't trade correctness for speed. Every reference stays intact and every value round-trips exactly.
