@@ -1,46 +1,35 @@
-//! The tabs of the screen: five narrow the table list by how far each table got, and one shows what
-//! the run is doing right now.
+//! The tabs of the screen: the first shows what the run is doing right now, and the others narrow
+//! the table list by how far each table got.
 
-use super::model::{Model, TableInfo};
+use super::model::Model;
 use super::status::Status;
 use crate::board::{SamplerProgress, Summary};
 
-/// Which tables the list shows, before the typed filter narrows it further.
+/// What the body shows: the run's activity, or the tables in one state, before the typed filter
+/// narrows it further. The display opens on the first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
+    /// Not a list of tables: the queries in flight, and what the writer is doing.
     #[default]
-    All,
+    Activity,
     /// Tables being extracted, including the ones in a cycle.
     Running,
     Waiting,
     /// Tables that finished, and the ones with nothing to extract.
     Done,
-    /// Tables that depend on themselves or each other, in whatever state.
-    Cycles,
-    /// Not a list of tables: the queries in flight, and what the writer is doing.
-    Activity,
 }
 
 impl Tab {
     /// Every tab, in the order they are drawn and switched through.
-    pub const TABS: [Self; 6] = [
-        Self::All,
-        Self::Running,
-        Self::Waiting,
-        Self::Done,
-        Self::Cycles,
-        Self::Activity,
-    ];
+    pub const TABS: [Self; 4] = [Self::Activity, Self::Running, Self::Waiting, Self::Done];
 
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
+            Self::Activity => "Activity",
             Self::Running => "Running",
             Self::Waiting => "Waiting",
             Self::Done => "Done",
-            Self::Cycles => "Cycles",
-            Self::Activity => "Activity",
         }
     }
 
@@ -58,17 +47,15 @@ impl Tab {
         Self::TABS[position.map_or(0, |at| (at + Self::TABS.len() - 1) % Self::TABS.len())]
     }
 
-    /// Returns whether `table`, in `status`, is listed under this tab.
+    /// Returns whether a table in `status` is listed under this tab.
     #[must_use]
-    pub fn includes(self, table: &TableInfo, status: Status) -> bool {
+    pub fn includes(self, status: Status) -> bool {
         match self {
-            Self::All => true,
+            // It lists queries, not tables.
+            Self::Activity => false,
             Self::Running => matches!(status, Status::Running | Status::Cycling),
             Self::Waiting => status == Status::Waiting,
             Self::Done => matches!(status, Status::Done | Status::Empty),
-            Self::Cycles => table.cycle.is_some(),
-            // It lists queries, not tables.
-            Self::Activity => false,
         }
     }
 
@@ -78,7 +65,7 @@ impl Tab {
         let mut count = 0;
         for table in &model.tables {
             let status = Status::of(table, &Summary::of(progress, &table.samplers));
-            if self.includes(table, status) {
+            if self.includes(status) {
                 count += 1;
             }
         }
