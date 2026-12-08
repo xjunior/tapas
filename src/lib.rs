@@ -17,12 +17,13 @@ mod run;
 pub mod sanitize;
 pub(crate) mod schema;
 pub(crate) mod since;
-pub mod source;
 pub mod sql;
 pub(crate) mod target_tables;
 pub(crate) mod tui;
 
 pub use config::Config;
+// `tapas::source` moved to `tapas::db`; this keeps the old path until the tests move.
+pub use db::source;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::Plan;

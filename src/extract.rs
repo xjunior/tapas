@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
 use crate::config::{Columns, Sampler};
+use crate::db::source::{Queried, RowSink, Source};
 use crate::lock::lock;
 use crate::output::{Checkpoint, Conflict, Create, Message, OutputStopped, Statement, Transaction};
 use crate::plan::Plan;
@@ -23,7 +24,6 @@ use crate::progress::board::Board;
 use crate::progress::heartbeat::{self, Heartbeat, Progress};
 use crate::report::{self, Note};
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
-use crate::source::{Queried, RowSink, Source};
 use crate::sql::{self, Allowed, Dep, Kind, OnConflict};
 
 /// How a run goes: how it splits its queries and statements, where fake values start from, and

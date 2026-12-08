@@ -3,8 +3,8 @@
 use anyhow::Result;
 use tokio::sync::mpsc;
 
+use crate::db::Source;
 use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
-use crate::source::Source;
 use crate::sql::{self, Dialect};
 
 /// The line that opens the statements in a SQL file, since loading the file runs them.

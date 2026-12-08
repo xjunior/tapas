@@ -15,6 +15,7 @@ use crate::advice::init;
 use crate::advice::lint::schema_warnings;
 use crate::config::Config;
 use crate::db::Side;
+use crate::db::Source;
 use crate::db::endpoint::{dialect_of, same_database};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
@@ -29,7 +30,6 @@ use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, tab
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::schema::ForeignKey;
 use crate::since::Since;
-use crate::source::Source;
 use crate::sql::{self, Dialect};
 use crate::target_tables;
 use crate::tui::Tui;
