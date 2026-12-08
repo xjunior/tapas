@@ -60,6 +60,9 @@ impl Syntax for Postgres {
     // Postgres refuses to truncate a table another one references unless both go in the same
     // statement.
     const TRUNCATES_TOGETHER: bool = true;
+    // The footer moves the sequences past the copied rows, so rows the target numbers itself don't
+    // clash with them.
+    const RUNS_FOOTER: bool = true;
     const DONE_TABLE_KEY: &'static str = "text PRIMARY KEY";
 
     // Only quotes need escaping: tapas sets standard_conforming_strings, so a backslash is a

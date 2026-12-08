@@ -7,8 +7,10 @@ use crate::db::mysql;
 use crate::db::postgres::{self, Connected};
 use crate::db::{Dialect, Endpoint, Side};
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
+use crate::sql;
 
-/// One connection to the database being sanitized, the target.
+/// One connection that runs statements on the target: a database being written, or one
+/// sanitized in place.
 pub struct Session {
     connection: Connection,
     endpoint: Endpoint,
@@ -23,16 +25,16 @@ enum Connection {
 }
 
 impl Session {
-    /// Connects to the `dialect` database at `url`.
-    pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
+    /// Connects to the `dialect` database at `url`, for `purpose`.
+    pub async fn connect(dialect: Dialect, url: &str, purpose: Purpose) -> Result<Self> {
         let endpoint = Endpoint::parse(url).context(ParsingUrl(Side::Target))?;
+        let side = Side::Target;
         let connection = match dialect {
-            Dialect::MySql => Connection::MySql(
-                mysql::connect::connect(url, Side::Target, &endpoint, Purpose::Sanitizing).await?,
-            ),
+            Dialect::MySql => {
+                Connection::MySql(mysql::connect::connect(url, side, &endpoint, purpose).await?)
+            }
             Dialect::Postgres => Connection::Postgres(
-                postgres::connect::connect(url, Side::Target, &endpoint, Purpose::Sanitizing)
-                    .await?,
+                postgres::connect::connect(url, side, &endpoint, purpose).await?,
             ),
         };
         Ok(Self {
@@ -43,11 +45,7 @@ impl Session {
 
     /// Says where a failure at `step` happened.
     pub(crate) fn at(&self, step: Step) -> At {
-        At {
-            side: Side::Target,
-            endpoint: self.endpoint.clone(),
-            step,
-        }
+        place(&self.endpoint, step)
     }
 
     /// Runs `statement`, the work of `step`.
@@ -103,4 +101,105 @@ impl Session {
             (values.next().flatten(), values.next().flatten())
         }))
     }
+
+    /// Readies the connection to write a sample: the settings its statements need, and a
+    /// transaction.
+    pub(crate) async fn start_writing(&mut self) -> Result<()> {
+        let at = |step| place(&self.endpoint, step);
+        match &mut self.connection {
+            Connection::MySql(connection) => mysql::session::start_writing(connection, at).await,
+            Connection::Postgres(client) => postgres::session::start_writing(client, at).await,
+        }
+    }
+
+    /// Runs `statement`, one of the sample's, with a savepoint before it with `debug` where the
+    /// database needs one to run its rows again.
+    pub(crate) async fn write(&mut self, statement: &[u8], debug: bool) -> Result<(), Unwritten> {
+        match &mut self.connection {
+            Connection::MySql(connection) => mysql::session::write(connection, statement).await,
+            Connection::Postgres(client) => {
+                postgres::session::write(client, statement, debug).await
+            }
+        }
+    }
+
+    /// Runs the rows of `statement`, an INSERT that `write` with `debug` was refused, one at a
+    /// time, and returns the first one the database refuses, with its error. Nothing when every
+    /// row went in, or the database couldn't go back to before the statement.
+    pub(crate) async fn first_refused_row(
+        &mut self,
+        statement: &[u8],
+    ) -> Option<(Vec<u8>, anyhow::Error)> {
+        match &mut self.connection {
+            Connection::MySql(connection) => {
+                mysql::session::first_refused_row(connection, statement).await
+            }
+            Connection::Postgres(client) => {
+                postgres::session::first_refused_row(client, statement).await
+            }
+        }
+    }
+
+    /// Commits the transaction, which `committing` names in an error, and starts the next one.
+    pub(crate) async fn commit_and_begin(&mut self, committing: impl FnOnce() -> At) -> Result<()> {
+        let at = |step| place(&self.endpoint, step);
+        match &mut self.connection {
+            Connection::MySql(connection) => {
+                mysql::session::commit_and_begin(connection, committing, at).await
+            }
+            Connection::Postgres(client) => {
+                postgres::session::commit_and_begin(client, committing).await
+            }
+        }
+    }
+
+    /// Runs `footer`, unless it's empty, then commits the transaction: the end of a run.
+    pub(crate) async fn commit(&mut self, footer: &str) -> Result<()> {
+        if !footer.is_empty() {
+            self.execute(footer, Step::MovingSequences).await?;
+        }
+        self.execute(sql::COMMIT, Step::CommittingRun).await
+    }
+
+    /// Rolls back the transaction, and ignores a failure: the connection may be gone.
+    pub(crate) async fn roll_back(&mut self) {
+        match &mut self.connection {
+            Connection::MySql(connection) => mysql::session::roll_back(connection).await,
+            Connection::Postgres(client) => postgres::session::roll_back(client).await,
+        }
+    }
+
+    /// Closes the connection.
+    pub(crate) async fn close(self) {
+        match self.connection {
+            Connection::MySql(connection) => mysql::session::close(connection).await,
+            // The connection closes when its client drops.
+            Connection::Postgres(_) => {}
+        }
+    }
+}
+
+/// Says where a failure at `step` happened, on the target at `endpoint`.
+fn place(endpoint: &Endpoint, step: Step) -> At {
+    At {
+        side: Side::Target,
+        endpoint: endpoint.clone(),
+        step,
+    }
+}
+
+/// Why a statement of the sample wasn't written.
+pub(crate) enum Unwritten {
+    /// It isn't text, which the database takes statements as. It never ran.
+    NotText(anyhow::Error),
+    /// The database refused it.
+    Refused(Refusal),
+}
+
+/// A statement the database refused.
+pub(crate) struct Refusal {
+    /// The database's error.
+    pub(crate) error: anyhow::Error,
+    /// Whether the error ended the connection, so nothing more can run on it.
+    pub(crate) ended_connection: bool,
 }

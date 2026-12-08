@@ -25,7 +25,7 @@ use crate::output::{
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
-use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
+use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step, TwoFailures};
 use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::schema::ForeignKey;
@@ -764,7 +764,7 @@ pub async fn sanitize_command(
         Seed::random(),
     )?;
 
-    let mut session = Session::connect(dialect, target).await?;
+    let mut session = Session::connect(dialect, target, Purpose::Sanitizing).await?;
     let mut done = BTreeSet::new();
     if matches!(mode, Mode::Apply { .. }) {
         session

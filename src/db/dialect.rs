@@ -68,6 +68,9 @@ pub(crate) trait Syntax {
     const EXPLAINS: bool;
     /// Whether one TRUNCATE empties several tables at once, instead of one statement per table.
     const TRUNCATES_TOGETHER: bool;
+    /// Whether a target database runs the footer of a SQL file before its last commit, for what the
+    /// copied rows need besides the settings, which end with the connection.
+    const RUNS_FOOTER: bool;
     /// The type of the key of the table where `tapas sanitize` notes the tables it finished.
     const DONE_TABLE_KEY: &'static str;
 
@@ -288,6 +291,15 @@ impl Dialect {
         match self {
             Dialect::MySql => MySql::EXPLAINS,
             Dialect::Postgres => Postgres::EXPLAINS,
+        }
+    }
+
+    /// Whether a target database runs the footer of a SQL file before its last commit.
+    #[must_use]
+    pub fn runs_footer(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::RUNS_FOOTER,
+            Dialect::Postgres => Postgres::RUNS_FOOTER,
         }
     }
 

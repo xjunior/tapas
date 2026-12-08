@@ -4,7 +4,7 @@ pub(crate) mod dialect;
 pub(crate) mod endpoint;
 pub(crate) mod mysql;
 pub(crate) mod postgres;
-mod session;
+pub(crate) mod session;
 pub mod source;
 
 pub use dialect::{

@@ -41,6 +41,8 @@ impl Syntax for MySql {
     // EXPLAIN plans a query without running it, and says how many rows it would read.
     const EXPLAINS: bool = true;
     const TRUNCATES_TOGETHER: bool = false;
+    // The footer only puts the foreign key checks back.
+    const RUNS_FOOTER: bool = false;
     // MySQL can't make a TEXT column the key without a prefix length.
     const DONE_TABLE_KEY: &'static str = "VARCHAR(255) NOT NULL PRIMARY KEY";
 
