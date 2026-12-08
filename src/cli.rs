@@ -410,8 +410,42 @@ pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Parses `args` after the program name, with no option read from the environment: the tests
+    /// mustn't depend on the shell that runs them. tests/cli.rs covers the environment.
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_from_args(["tapas"].into_iter().chain(args.iter().copied()))
+        let args = ["tapas"].into_iter().chain(args.iter().copied());
+        Cli::try_from_args_with(without_env(Cli::command()), args)
+    }
+
+    /// `command` with no argument read from the environment, in it or any subcommand.
+    fn without_env(command: clap::Command) -> clap::Command {
+        command
+            .mut_args(|arg| arg.env(None))
+            .mut_subcommands(without_env)
+    }
+
+    #[test]
+    fn the_unit_tests_read_nothing_from_the_environment() {
+        let refused = |args: &[&str]| {
+            let error = parse(args).expect_err("nothing in the environment fills the gap");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        };
+        refused(&["run", "t.yml", "-o", "x.sql"]);
+        refused(&["run", "t.yml", "--source", "x"]);
+        refused(&["init"]);
+        refused(&["sanitize", "t.yml", "--dry-run"]);
+        refused(&["sanitize", "t.yml", "--yes", "--target", "y"]);
+        let Command::Run(run) = parse(&["run", "t.yml", "--source", "x", "-o", "x.sql"])
+            .expect("a run")
+            .command
+        else {
+            panic!("run");
+        };
+        assert_eq!(run.sanitize_seed, None);
     }
 
     #[test]
@@ -586,10 +620,6 @@ mod tests {
 
     #[test]
     fn a_run_needs_a_source_and_an_output_or_a_target() {
-        // The environment may hold TAPAS_SOURCE_URL or TAPAS_TARGET_URL, which satisfy these.
-        if env::var_os("TAPAS_SOURCE_URL").is_some() || env::var_os("TAPAS_TARGET_URL").is_some() {
-            return;
-        }
         assert!(
             parse(&["run", "t.yml", "-o", "x.sql"]).is_err(),
             "no source"
