@@ -3,13 +3,12 @@
 use std::time::Duration;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Wrap};
 
-use super::app::{App, View};
-use super::entry::{Entry, Kind};
+use super::app::App;
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
@@ -72,7 +71,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
     });
 
     draw_header(frame, header, report);
-    draw_tabs(frame, tabs, app.tab(), app.view(), report);
+    draw_tabs(frame, tabs, app.tab(), report);
     // The Activity tab filters queries, and every other tab filters tables.
     let (matched, total) = if app.tab() == Tab::Activity {
         (
@@ -80,11 +79,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
             report.activity.in_flight.len(),
         )
     } else {
-        let matched = shown
-            .iter()
-            .filter(|entry| entry.kind == Kind::Match)
-            .count();
-        (matched, model.tables.len())
+        (shown.len(), model.tables.len())
     };
     let filter_line = format!(" Filter: {}█   {matched} of {total}", app.filter());
     frame.render_widget(Paragraph::new(filter_line), filter);
@@ -98,7 +93,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, report: &Report) {
         draw_activity(frame, body, app, report);
         return;
     }
-    let chosen = shown.get(selected).map(|row| &model.tables[row.table]);
+    let chosen = shown.get(selected).map(|&at| &model.tables[at]);
     match chosen {
         Some(table) if app.is_open() && frame.area().width < WIDE => {
             draw_sidebar(frame, body, report, table);
@@ -522,16 +517,13 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     frame.render_widget(Table::new(rows, widths).header(header), area);
 }
 
-/// Draws one label per tab with the number of tables under it, the current one in brackets, and
-/// the layout on the right.
-fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, view: View, report: &Report) {
+/// Draws one label per tab with the number of tables under it, the current one in brackets.
+fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, report: &Report) {
     let mut line = String::from(" ");
     for tab in Tab::TABS {
         let count = match tab {
             Tab::Activity => report.activity.in_flight.len(),
-            Tab::All | Tab::Running | Tab::Waiting | Tab::Done | Tab::Cycles => {
-                tab.count(report.model, report.progress)
-            }
+            Tab::Running | Tab::Waiting | Tab::Done => tab.count(report.model, report.progress),
         };
         if tab == current {
             line.push_str(&format!("[{} {count}]  ", tab.label()));
@@ -540,16 +532,6 @@ fn draw_tabs(frame: &mut Frame, area: Rect, current: Tab, view: View, report: &R
         }
     }
     frame.render_widget(Paragraph::new(line.trim_end().to_string()), area);
-    let layout = match view {
-        View::Tree => "view: tree (ctrl+t) ",
-        View::List => "view: list (ctrl+t) ",
-    };
-    frame.render_widget(
-        Paragraph::new(layout)
-            .alignment(Alignment::Right)
-            .style(Style::new().fg(Color::DarkGray)),
-        area,
-    );
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
@@ -584,41 +566,24 @@ fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, shown: &[Entry]) {
+fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, shown: &[usize]) {
     let header = Row::new(["Table", "Progress", "%", "Rows", "Samplers"])
         .style(Style::new().add_modifier(Modifier::BOLD));
     let mut rows: Vec<Row> = Vec::with_capacity(shown.len());
-    for entry in shown {
-        let table = &report.model.tables[entry.table];
+    for &at in shown {
+        let table = &report.model.tables[at];
         let summary = Summary::of(report.progress, &table.samplers);
         let status = Status::of(table, &summary);
         let name = match table.cycle {
-            Some(cycle) => format!(
-                "{}{} {} (cycle {})",
-                entry.prefix,
-                status.glyph(),
-                table.name,
-                cycle + 1
-            ),
-            None => format!("{}{} {}", entry.prefix, status.glyph(), table.name),
+            Some(cycle) => format!("{} {} (cycle {})", status.glyph(), table.name, cycle + 1),
+            None => format!("{} {}", status.glyph(), table.name),
         };
-        if entry.kind == Kind::Repeat {
-            rows.push(
-                Row::new([format!("{name} ⤴ listed above")])
-                    .style(Style::new().fg(Color::DarkGray)),
-            );
-            continue;
-        }
         let fraction = summary.fraction.unwrap_or(0.0);
         let measure = match (status, summary.fraction) {
             (Status::Cycling, _) => format!("round {}", round_of(report, table)),
             (_, Some(fraction)) => format!("{:>3}%", percent(fraction)),
             (_, None) => "—".to_string(),
         };
-        let mut style = Style::new().fg(status.color());
-        if entry.kind == Kind::Context {
-            style = style.add_modifier(Modifier::DIM);
-        }
         rows.push(
             Row::new([
                 Cell::from(name),
@@ -627,7 +592,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, show
                 Cell::from(thousands(summary.written)),
                 Cell::from(format!("{}/{}", summary.done, summary.samplers)),
             ])
-            .style(style),
+            .style(Style::new().fg(status.color())),
         );
     }
     let widths = [
@@ -964,15 +929,19 @@ mod tests {
         text
     }
 
-    /// An app showing the flat list, where each table is on its own line whatever its parents.
-    fn list_app() -> App {
+    /// Returns an app switched to `tab` with Tab presses, as a user would.
+    fn on(tab: Tab) -> App {
         let mut app = App::default();
-        app.on_key(
-            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
-            3,
-            Instant::now(),
-        );
+        while app.tab() != tab {
+            press(&mut app, KeyCode::Tab, 0);
+        }
         app
+    }
+
+    /// Draws `tab` of the `run()` fixture and returns the line that names `table`.
+    fn line_on(tab: Tab, table: &str) -> String {
+        let text = screen(&mut on(tab), 100, 24);
+        line_with(&text, table).to_string()
     }
 
     fn press(app: &mut App, code: KeyCode, shown: usize) {
@@ -1002,30 +971,25 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_row_counts_the_tables_of_each_tab_and_marks_the_current_one() {
+    fn the_tab_row_starts_with_activity_counts_each_tab_and_marks_the_current_one() {
         let text = screen(&mut App::default(), 100, 24);
-        assert!(
-            text.contains("[All 3]  Running 1  Waiting 1  Done 1  Cycles 0"),
+        let row = line_with(&text, "Activity");
+        assert_eq!(
+            row.trim_end(),
+            " [Activity 0]  Running 1  Waiting 1  Done 1",
             "{text}"
         );
 
-        let mut app = App::default();
-        press(&mut app, KeyCode::Tab, 3);
-        let text = screen(&mut app, 100, 24);
+        let text = screen(&mut on(Tab::Running), 100, 24);
         assert!(
-            text.contains("All 3  [Running 1]  Waiting 1"),
+            text.contains(" Activity 0  [Running 1]  Waiting 1"),
             "the mark moves: {text}"
         );
-
-        let text = screen_with_cycle(&mut App::default(), 100, 24);
-        assert!(text.contains("Cycles 2"), "{text}");
     }
 
     #[test]
     fn the_list_shows_only_the_tables_of_the_current_tab() {
-        let mut app = list_app();
-        press(&mut app, KeyCode::Tab, 3);
-        press(&mut app, KeyCode::Tab, 1);
+        let mut app = on(Tab::Waiting);
         let text = screen(&mut app, 100, 24);
         assert!(text.contains("[Waiting 1]"), "{text}");
         assert!(text.contains("1 of 3"), "{text}");
@@ -1036,68 +1000,28 @@ mod tests {
 
     #[test]
     fn a_tab_with_no_tables_says_so() {
-        let mut app = App::default();
-        for _ in 0..4 {
-            press(&mut app, KeyCode::Tab, 0);
+        let (model, mut progress) = run();
+        for sampler in &mut progress {
+            sampler.state = State::Done;
         }
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("[Cycles 0]"), "{text}");
+        let text = draw_text(&mut on(Tab::Waiting), 100, 24, false, &model, &progress);
+        assert!(text.contains("[Waiting 0]"), "{text}");
         assert!(text.contains("No tables here."), "{text}");
     }
 
     #[test]
-    fn the_tree_draws_each_table_under_the_one_it_takes_rows_from() {
-        let text = screen(&mut App::default(), 100, 24);
-        assert!(text.contains("view: tree"), "{text}");
-        let line = |name: &str| {
-            text.lines()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
-        };
-        assert!(line("users").contains("✓ users"), "{text}");
-        assert!(line("orders").contains("└─ ▶ orders"), "{text}");
-        assert!(line("invoices").contains("   └─ · invoices"), "{text}");
-    }
-
-    #[test]
-    fn ctrl_t_swaps_the_tree_for_the_list_and_back() {
-        let mut app = list_app();
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("view: list"), "{text}");
-        assert!(!text.contains("└─ "), "no branches in the list: {text}");
-
-        app.on_key(
-            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
-            3,
-            Instant::now(),
-        );
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("view: tree"), "{text}");
-    }
-
-    #[test]
-    fn the_tree_keeps_the_parents_of_a_match_but_counts_only_the_matches() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Tab, 3);
-        press(&mut app, KeyCode::Tab, 1);
-        let text = screen(&mut app, 100, 24);
-        assert!(text.contains("[Waiting 1]"), "{text}");
-        assert!(text.contains("1 of 3"), "only invoices waits: {text}");
-        for name in ["users", "orders", "invoices"] {
-            assert!(text.contains(name), "{name} is in the way to it: {text}");
-        }
-    }
-
-    #[test]
-    fn a_table_with_two_parents_points_back_to_where_it_is_listed() {
+    fn each_table_is_listed_once_without_branch_lines() {
         let (mut model, progress) = run();
         model.tables[2].parents.push("users".to_string());
         model.tables[0].children.push("invoices".to_string());
-        let text = draw_text(&mut App::default(), 100, 24, false, &model, &progress);
-        let lines: Vec<&str> = text.lines().filter(|l| l.contains("invoices")).collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert!(!lines[0].contains("above"), "{text}");
-        assert!(lines[1].contains("└─ · invoices ⤴ listed above"), "{text}");
+        let text = draw_text(&mut on(Tab::Waiting), 100, 24, false, &model, &progress);
+        let invoices = text
+            .lines()
+            .filter(|line| line.contains("invoices"))
+            .count();
+        assert_eq!(invoices, 1, "two parents, one line: {text}");
+        assert!(!text.contains("└─ "), "no branches: {text}");
+        assert!(!text.contains("view:"), "no layout to switch: {text}");
     }
 
     #[test]
@@ -1126,68 +1050,61 @@ mod tests {
 
     #[test]
     fn a_table_in_a_cycle_says_which_one() {
-        let text = screen_with_cycle(&mut App::default(), 100, 24);
-        let line = |name: &str| {
-            text.lines()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
+        let line_on = |tab: Tab, name: &str| {
+            let text = screen_with_cycle(&mut on(tab), 100, 24);
+            line_with(&text, name).to_string()
         };
-        assert!(line("orders").contains("cycle 1"), "{text}");
-        assert!(line("invoices").contains("cycle 1"), "{text}");
-        assert!(!line("users").contains("cycle"), "{text}");
+        assert!(line_on(Tab::Running, "orders").contains("cycle 1"));
+        assert!(line_on(Tab::Waiting, "invoices").contains("cycle 1"));
+        assert!(!line_on(Tab::Done, "users").contains("cycle"));
     }
 
     #[test]
     fn the_sidebar_lists_the_tables_of_the_cycle() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Down, 3);
-        press(&mut app, KeyCode::Enter, 3);
+        let mut app = on(Tab::Running);
+        press(&mut app, KeyCode::Enter, 1);
         let text = screen_with_cycle(&mut app, 120, 30);
         assert!(text.contains("cycle 1: orders ·  invoices ·"), "{text}");
     }
 
     #[test]
     fn every_table_shows_its_state_progress_and_rows() {
-        let text = screen(&mut App::default(), 100, 24);
-        let line = |name: &str| {
-            text.lines()
-                .find(|line| line.contains(name))
-                .unwrap_or_else(|| panic!("no line for {name}: {text}"))
-        };
-        assert!(
-            line("users").contains('✓') && line("users").contains("100%"),
-            "{text}"
-        );
-        assert!(line("users").contains("1,000,000"), "{text}");
-        assert!(
-            line("orders").contains('▶') && line("orders").contains("25%"),
-            "{text}"
-        );
-        assert!(line("orders").contains("0/2"), "{text}");
-        assert!(
-            line("invoices").contains('·') && line("invoices").contains("0%"),
-            "{text}"
-        );
+        let users = line_on(Tab::Done, "users");
+        for expected in ["✓ users", "100%", "1,000,000"] {
+            assert!(users.contains(expected), "{expected} in {users:?}");
+        }
+        let orders = line_on(Tab::Running, "orders");
+        for expected in ["▶ orders", "25%", "0/2"] {
+            assert!(orders.contains(expected), "{expected} in {orders:?}");
+        }
+        let invoices = line_on(Tab::Waiting, "invoices");
+        for expected in ["· invoices", "0%"] {
+            assert!(invoices.contains(expected), "{expected} in {invoices:?}");
+        }
     }
 
     #[test]
     fn typing_narrows_the_list_to_the_tables_that_match() {
-        let mut app = list_app();
+        let (model, mut progress) = run();
+        for sampler in &mut progress {
+            sampler.state = State::Done;
+        }
+        let mut app = on(Tab::Done);
         for letter in "ord".chars() {
             press(&mut app, KeyCode::Char(letter), 3);
         }
-        let text = screen(&mut app, 100, 24);
+        let text = draw_text(&mut app, 100, 24, false, &model, &progress);
         assert!(text.contains("Filter: ord"), "{text}");
         assert!(text.contains("1 of 3"), "{text}");
         assert!(text.contains("orders"), "{text}");
         assert!(!text.contains("invoices"), "{text}");
+        assert!(!text.contains("users"), "{text}");
     }
 
     #[test]
     fn the_sidebar_shows_each_sampler_of_the_selected_table() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Down, 3);
-        press(&mut app, KeyCode::Enter, 3);
+        let mut app = on(Tab::Running);
+        press(&mut app, KeyCode::Enter, 1);
         let text = screen(&mut app, 120, 30);
         assert!(text.contains("orders sampler #1"), "{text}");
         assert!(text.contains("2/4 q"), "{text}");
@@ -1203,10 +1120,8 @@ mod tests {
 
     #[test]
     fn a_waiting_sampler_says_what_it_waits_on() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Down, 3);
-        press(&mut app, KeyCode::Down, 3);
-        press(&mut app, KeyCode::Enter, 3);
+        let mut app = on(Tab::Waiting);
+        press(&mut app, KeyCode::Enter, 1);
         let text = screen(&mut app, 120, 30);
         assert!(text.contains("waiting on orders"), "{text}");
         assert!(text.contains("children: none"), "{text}");
@@ -1224,8 +1139,8 @@ mod tests {
             elapsed: Duration::ZERO,
             finished: false,
         };
-        let mut app = App::default();
-        press(&mut app, KeyCode::Enter, 3);
+        let mut app = on(Tab::Done);
+        press(&mut app, KeyCode::Enter, 1);
         let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("a test backend");
         terminal
             .draw(|frame| draw(frame, &mut app, &report))
@@ -1245,9 +1160,8 @@ mod tests {
 
     #[test]
     fn a_narrow_screen_shows_the_sidebar_instead_of_the_list() {
-        let mut app = App::default();
-        press(&mut app, KeyCode::Down, 3);
-        press(&mut app, KeyCode::Enter, 3);
+        let mut app = on(Tab::Running);
+        press(&mut app, KeyCode::Enter, 1);
         let text = screen(&mut app, 60, 24);
         assert!(text.contains("orders sampler #1"), "{text}");
         assert!(!text.contains("Progress"), "no table header: {text}");
@@ -1278,7 +1192,6 @@ mod tests {
 
     fn activity_screen_of(app: &mut App, width: u16, height: u16, activity: &Snapshot) -> String {
         let (model, progress) = run();
-        press(app, KeyCode::BackTab, 3);
         draw_with(app, width, height, false, &model, &progress, activity)
     }
 
@@ -1299,7 +1212,7 @@ mod tests {
         };
         let (model, progress) = run();
         let other = draw_with(
-            &mut App::default(),
+            &mut on(Tab::Running),
             120,
             30,
             false,
@@ -1711,9 +1624,15 @@ mod tests {
             landed: vec![0; 30],
             ..Snapshot::default()
         };
-        let mut app = App::default();
-        press(&mut app, KeyCode::BackTab, 30);
-        let text = draw_with(&mut app, 120, 20, false, &model, &progress, &activity);
+        let text = draw_with(
+            &mut App::default(),
+            120,
+            20,
+            false,
+            &model,
+            &progress,
+            &activity,
+        );
 
         assert!(text.contains("table_0"), "{text}");
         assert!(text.contains("more"), "it says it left some out: {text}");

@@ -377,52 +377,40 @@ The database's own messages can quote a value with or without `--debug`, such as
 
 ### `--tui`
 
-A live screen with the total, and every table with how far its samplers got. It takes over the terminal, so it needs
-one: without it, tapas stops with `--tui needs a terminal, but stdout isn't one`. This is a run into a target, a
-moment after it started:
+A live screen with the total, what the run does right now, and every table with how far its samplers got. It takes
+over the terminal, so it needs one: without it, tapas stops with `--tui needs a terminal, but stdout isn't one`. It
+opens on [`Activity`](#the-activity-tab), and the other tabs list the tables by state. This is a run into a target, a
+moment after it started, on the `Running` tab:
 
 ```text
 ┌ tapas · MySQL → 127.0.0.1:3398/shop_dev ─────────────────────────────────────────────── 00:00:00 ┐
 │ Total  █████████░░░░░░░░░░░░░░░░░░░░░  30%   3/16 samplers   175,413 rows                        │
 │        tables: 3 done · 3 running · 3 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- [All 9]  Running 3  Waiting 3  Done 3  Cycles 5  Activity 64                   view: tree (ctrl+t)
- Filter: █   9 of 9
+ Activity 64  [Running 3]  Waiting 3  Done 3
+ Filter: █   3 of 9
 Table                                      Progress                %         Rows          Samplers
-✓ schema_migrations                        ██████████████████████  100%      40            1/1
-✓ products                                 ██████████████████████  100%      2,000         1/1
-✓ countries                                ██████████████████████  100%      25            1/1
 ↻ line_items (cycle 1)                     ████████████████░░░░░░  round 1   124,136       0/1
-└─ ↻ orders (cycle 1)                      ███████░░░░░░░░░░░░░░░  round 1   49,212        0/3
-   ├─ ↻ line_items (cycle 1) ⤴ listed abov
-   ├─ ↻ payments (cycle 1)                 ░░░░░░░░░░░░░░░░░░░░░░  round 1   0             0/1
-   │  └─ ↻ orders (cycle 1) ⤴ listed above
-   ├─ · addresses (cycle 2)                ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/2
-   │  └─ · users (cycle 2)                 ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/5
-   │     ├─ · addresses (cycle 2) ⤴ listed
-   │     └─ · events                       ░░░░░░░░░░░░░░░░░░░░░░    0%      0             0/1
-   └─ · users (cycle 2) ⤴ listed above
+↻ orders (cycle 1)                         ███████░░░░░░░░░░░░░░░  round 1   49,212        0/3
+↻ payments (cycle 1)                       ░░░░░░░░░░░░░░░░░░░░░░  round 1   0             0/1
 ```
 
-`✓` marks a finished table, `↻` a table in a [cycle](configuration.md#cycles), with its round, and `·` a table that
-waits.
+`✓` marks a finished table, `▶` a running one, `↻` a table in a [cycle](configuration.md#cycles), with its round, and
+`·` a table that waits.
 
 | Key | Does |
 | --- | --- |
-| `Tab`, `Shift+Tab` | Switch tabs: `All`, `Running`, `Waiting`, `Done`, `Cycles` and [`Activity`](#the-activity-tab). |
+| `Tab`, `Shift+Tab` | Switch tabs: [`Activity`](#the-activity-tab), `Running`, `Waiting` and `Done`. |
 | Letters | Filter the tables by name, within the tab. |
 | `↑`, `↓` | Move. |
 | `Enter` | Open a sidebar with each sampler of the table: its progress, the rows it returned and wrote, and what it waits on. |
 | `Esc` | Close the sidebar, then clear the filter. When the run is done, `Esc` twice closes the screen. |
-| `Ctrl+T` | Switch between the tree and a flat list in run order. |
 | `Ctrl+C` | Stop the run, as without `--tui`. A target rolls back what isn't committed. |
 
-- The tab row counts the tables in each state. `Running` includes the tables in a cycle, `Done` includes the ones with
-  nothing to extract, and `Cycles` lists every table in a cycle, whatever its state.
-- The tree puts each table under the tables it takes rows from, so you see what it waits on and what waits on it. A
-  table with several parents is expanded under the first and marked `⤴ listed above` under the others. When a tab or
-  the filter leaves out a table's parents, the tree keeps them, dimmed. The count after the filter, such as `9 of 9`,
-  counts only the tables that match.
+- The tab row counts the queries in flight under `Activity`, and the tables in each state under the others. `Running`
+  includes the tables in a cycle, and `Done` includes the ones with nothing to extract. The header counts the cycles,
+  and each table in one says which.
+- Tables are listed in run order, parents before their children. The sidebar names a table's parents and children.
 - tapas can't know how many rows a sampler will return before it runs, so the bars count queries, not rows. A sampler
   sits at the share of its queries that finished. With a row `limit`, it sits at the share of those rows already
   returned, if that's further along, so one long query still moves. A sampler with neither, such as `limit: all` in a
@@ -436,11 +424,11 @@ lines, and `--debug=full`'s, wait until the screen closes.
 
 #### The activity tab
 
-The other tabs say which tables wait and which run. `Activity` says what the run does this second: its phase, what it
-reads, and what it writes. The same run, a second later:
+`Activity` is the tab the screen opens on. It says what the run does this second: its phase, what it reads, and what it
+writes. The other tabs say which tables wait and which run. The same run, a second later:
 
 ```text
- All 9  Running 2  Waiting 1  Done 6  Cycles 0  [Activity 41]                                       view: tree (ctrl+t)
+ [Activity 41]  Running 2  Waiting 1  Done 6
  Filter: █   41 of 41
  Phase   extracting
 

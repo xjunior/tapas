@@ -282,14 +282,14 @@ says `events` dominates. Step 5 compares it with the real counts, and
 tapas tapas.yml --since '2 weeks' -o sample.sql --tui
 ```
 
-`--tui` draws a live screen. This is its end, in a 100-column terminal:
+`--tui` draws a live screen. This is its end, on the Done tab, in a 100-column terminal:
 
 ```text
 ┌ tapas · MySQL → sample.sql ──────────────────────────────────────────────────────────── 00:00:00 ┐
 │ Total  ██████████████████████████████ 100%   15/15 samplers   108,390 rows                       │
 │        tables: 9 done · 0 running · 0 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- [All 9]  Running 0  Waiting 0  Done 9  Cycles 5  Activity 0                    view: tree (ctrl+t)
+ Activity 0  Running 0  Waiting 0  [Done 9]
  Filter: █   9 of 9
 Table                                      Progress                %         Rows          Samplers
 ✓ schema_migrations                        ██████████████████████  100%      40            1/1
@@ -297,18 +297,14 @@ Table                                      Progress                %         Row
 ✓ events                                   ██████████████████████  100%      55,885        1/1
 ✓ countries                                ██████████████████████  100%      25            1/1
 ✓ line_items (cycle 1)                     ██████████████████████  100%      20,514        1/1
-└─ ✓ orders (cycle 1)                      ██████████████████████  100%      6,838         3/3
-   ├─ ✓ line_items (cycle 1) ⤴ listed abov
-   ├─ ✓ payments (cycle 1)                 ██████████████████████  100%      6,838         1/1
-   │  └─ ✓ orders (cycle 1) ⤴ listed above
-   ├─ ✓ addresses (cycle 2)                ██████████████████████  100%      8,864         2/2
-   │  └─ ✓ users (cycle 2)                 ██████████████████████  100%      7,386         4/4
-   │     └─ ✓ addresses (cycle 2) ⤴ listed
-   └─ ✓ users (cycle 2) ⤴ listed above
+✓ orders (cycle 1)                         ██████████████████████  100%      6,838         3/3
+✓ payments (cycle 1)                       ██████████████████████  100%      6,838         1/1
+✓ addresses (cycle 2)                      ██████████████████████  100%      8,864         2/2
+✓ users (cycle 2)                          ██████████████████████  100%      7,386         4/4
 ```
 
-The tree shows which table waits for which, and `⤴ listed above` marks a table already shown higher up. Tab switches
-views, such as Running or Activity. When the run is done, Esc twice closes the screen. See [`--tui`](cli.md#--tui).
+The screen opens on Activity, and Tab switches to the tables by state. When the run is done, Esc twice closes the
+screen. See [`--tui`](cli.md#--tui).
 
 The sample has 108,390 rows, an 8.3 MB file. Next to the forecast:
 
@@ -378,7 +374,7 @@ Without `--tui`, tapas logs each step to stderr, then prints the rows per table.
 The forecast went the other way, to `<=1661943` rows. It can't tell what a `where` keeps, so the admins' sampler
 counts as all of `users`, and `events` inherits that through `of`. The real counts are what matter.
 
-To choose the window, try a wider one with the screen, and press Tab until the Activity view shows:
+To choose the window, try a wider one with the screen, which opens on the Activity tab:
 
 ```sh
 tapas tapas.yml --since '3 months' -o sample-3m.sql --tui
@@ -389,7 +385,7 @@ tapas tapas.yml --since '3 months' -o sample-3m.sql --tui
 │ Total  ████████████████████████████░░  94%   15/16 samplers   459,536 rows                       │
 │        tables: 8 done · 1 running · 0 waiting · cycles: 2 (5 tables)                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
- All 9  Running 1  Waiting 0  Done 8  Cycles 5  [Activity 10]                   view: tree (ctrl+t)
+ [Activity 10]  Running 1  Waiting 0  Done 8
  Filter: █   10 of 10
  Phase   extracting
 
