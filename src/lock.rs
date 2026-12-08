@@ -6,7 +6,9 @@ use std::sync::{Mutex, MutexGuard};
 ///
 /// # Panics
 ///
-/// Panics if a thread panicked while it held `mutex`.
+/// Panics if a thread panicked while it held `mutex`. The panic names the caller's line, which
+/// says which mutex it was.
+#[track_caller]
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
