@@ -393,14 +393,14 @@ tapas tapas.yml --since '3 months' -o sample-3m.sql --tui
  Filter: █   10 of 10
  Phase   extracting
  Writer  0/256 queued · idle · 1,026 written
- Queries 8 running · 2 waiting for a connection · 68 finished
+ Queries ● 8 running · ○ 2 waiting for a connection · ■ 0 waiting for the writer · 68 finished
 
-Table                                                   Query     State     For       Rows
-events                                                  10/10     running   0s        15,000
-events                                                  5/10      running   0s        13,500
+ Table (chunk/of)                                            For       Rows
+ ● events (10/10)                                            0s        15,000
+ ● events (5/10)                                             0s        13,500
 …
-events                                                  3/10      queued    0s        —
-events                                                  1/10      queued    0s        —
+ ○ events (3/10)                                             0s        —
+ ○ events (1/10)                                             0s        —
 
  Slowest finished
  payments                               9/10       0s  5,000 rows

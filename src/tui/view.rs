@@ -142,6 +142,16 @@ fn table_of<'report>(report: &'report Report, sampler: usize) -> &'report str {
         .map_or("?", |info| info.table.as_str())
 }
 
+/// Returns the marker and the colour that show a query's state.
+#[must_use]
+fn marker_of(state: QueryState) -> (char, Color) {
+    match state {
+        QueryState::Running => ('●', Color::Yellow),
+        QueryState::Queued => ('○', Color::DarkGray),
+        QueryState::Blocked => ('■', Color::Magenta),
+    }
+}
+
 /// Describes what the run as a whole is doing.
 #[must_use]
 fn phase_words(phase: Phase) -> &'static str {
@@ -197,12 +207,14 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     if writer.capacity > 0 && writer.waiting >= writer.capacity {
         writer_line.push_str(" · the queries wait for it");
     }
-    let mut queries_line =
-        format!(" Queries {running} running · {queued} waiting for a connection");
-    if blocked > 0 {
-        queries_line.push_str(&format!(" · {blocked} waiting for the writer"));
-    }
-    queries_line.push_str(&format!(" · {} finished", thousands(activity.finished)));
+    let queries_line = format!(
+        " Queries {} {running} running · {} {queued} waiting for a connection · {} {blocked} \
+         waiting for the writer · {} finished",
+        marker_of(QueryState::Running).0,
+        marker_of(QueryState::Queued).0,
+        marker_of(QueryState::Blocked).0,
+        thousands(activity.finished)
+    );
     let lines = vec![
         Line::from(format!(" Phase   {}", phase_words(activity.phase))),
         Line::from(writer_line),
@@ -255,15 +267,11 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
         );
         return;
     }
-    let header = Row::new(["Table", "Query", "State", "For", "Rows"])
+    let header = Row::new([" Table (chunk/of)", "For", "Rows"])
         .style(Style::new().add_modifier(Modifier::BOLD));
     let mut rows: Vec<Row> = Vec::with_capacity(queries.len());
     for query in queries {
-        let (state, color) = match query.state {
-            QueryState::Running => ("running", Color::Yellow),
-            QueryState::Queued => ("queued", Color::DarkGray),
-            QueryState::Blocked => ("blocked", Color::Magenta),
-        };
+        let (marker, color) = marker_of(query.state);
         let received = if query.rows == 0 {
             "—".to_string()
         } else {
@@ -271,9 +279,12 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
         };
         rows.push(
             Row::new([
-                table_of(report, query.sampler).to_string(),
-                format!("{}/{}", query.chunk + 1, query.of),
-                state.to_string(),
+                format!(
+                    " {marker} {} ({}/{})",
+                    table_of(report, query.sampler),
+                    query.chunk + 1,
+                    query.of
+                ),
                 format_duration(query.age),
                 received,
             ])
@@ -282,8 +293,6 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     }
     let widths = [
         Constraint::Min(12),
-        Constraint::Length(9),
-        Constraint::Length(9),
         Constraint::Length(9),
         Constraint::Length(14),
     ];
@@ -1090,11 +1099,11 @@ mod tests {
         let text = activity_screen(&mut App::default(), &activity);
 
         let orders = line_with(&text, "orders");
-        for expected in ["3/5", "running", "12m40s", "4,500"] {
+        for expected in ["● orders (3/5)", "12m40s", "4,500"] {
             assert!(orders.contains(expected), "{expected} in {orders:?}");
         }
         let users = line_with(&text, "users");
-        for expected in ["1/1", "running", "9s", "—"] {
+        for expected in ["● users (1/1)", "9s", "—"] {
             assert!(users.contains(expected), "{expected} in {users:?}");
         }
         assert!(
@@ -1116,10 +1125,13 @@ mod tests {
         let text = activity_screen(&mut App::default(), &activity);
 
         assert!(
-            text.contains("1 running · 1 waiting for a connection"),
+            text.contains("● 1 running · ○ 1 waiting for a connection"),
             "{text}"
         );
-        assert!(line_with(&text, "invoices").contains("queued"), "{text}");
+        assert!(
+            line_with(&text, "invoices").contains("○ invoices"),
+            "{text}"
+        );
         assert!(
             text.find("users") < text.find("invoices"),
             "what runs comes before what waits: {text}"
@@ -1140,10 +1152,50 @@ mod tests {
 
         let queries = line_with(&text, "Queries");
         assert!(
-            queries.contains("1 running · 1 waiting for a connection · 1 waiting for the writer"),
+            queries.contains(
+                "● 1 running · ○ 1 waiting for a connection · ■ 1 waiting for the writer"
+            ),
             "{queries:?}"
         );
-        assert!(line_with(&text, "orders").contains("blocked"), "{text}");
+        assert!(line_with(&text, "orders").contains("■ orders"), "{text}");
+    }
+
+    #[test]
+    fn the_queries_table_has_three_columns_and_marks_each_state_instead_of_naming_it() {
+        let activity = Snapshot {
+            in_flight: vec![
+                flight(1, 2, 5, QueryState::Running, 60, 4_500),
+                flight(0, 0, 1, QueryState::Queued, 3, 0),
+                flight(3, 0, 1, QueryState::Blocked, 30, 500),
+            ],
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        let header = line_with(&text, "Table (chunk/of)");
+        assert!(
+            header.contains("For") && header.contains("Rows"),
+            "{header:?}"
+        );
+        for word in ["State", "Query"] {
+            assert!(!header.contains(word), "{word} is no column: {header:?}");
+        }
+        for word in ["running", "queued", "blocked"] {
+            let rows: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("(") && line.contains(word))
+                .collect();
+            assert!(rows.is_empty(), "no row names its state: {rows:?}");
+        }
+        assert!(
+            line_with(&text, "orders (3/5)").starts_with(" ● "),
+            "{text}"
+        );
+        assert!(line_with(&text, "users (1/1)").starts_with(" ○ "), "{text}");
+        assert!(
+            line_with(&text, "invoices (1/1)").starts_with(" ■ "),
+            "{text}"
+        );
     }
 
     #[test]

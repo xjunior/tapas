@@ -444,14 +444,14 @@ writer, and every query in flight. The same run, a second later:
  Filter: █   41 of 41
  Phase   extracting
  Writer  255/256 queued · running a statement for 0s · 365 written
- Queries 8 running · 33 waiting for a connection · 210 finished
+ Queries ● 8 running · ○ 33 waiting for a connection · ■ 0 waiting for the writer · 210 finished
 
-Table                                                   Query     State     For       Rows
-addresses                                               4/45      running   0s        1,000
-addresses                                               11/45     running   0s        1,000
+ Table (chunk/of)                                            For       Rows
+ ● addresses (4/45)                                          0s        1,000
+ ● addresses (11/45)                                         0s        1,000
 …
-addresses                                               12/45     queued    0s        —
-addresses                                               13/45     queued    0s        —
+ ○ addresses (12/45)                                         0s        —
+ ○ addresses (13/45)                                         0s        —
 …
  Slowest finished
  payments                              49/50       0s  1,000 rows
@@ -465,12 +465,14 @@ addresses                                               13/45     queued    0s  
 - Writer: the finished `INSERT` statements waiting for the writer, out of the queue's size, how long its current
   statement has run, and how many it has run. A full queue adds `the queries wait for it`: the writer holds the run
   back. An idle writer while queries run means the source is the slow side.
-- Queries: one line per query, oldest first, the running ones before the queued ones. `Query` is `chunk/chunks` of its
-  sampler. `queued` waits for one of the `--connections` source connections. A query stays `running` until the writer
-  has its last rows, so the count can pass `--connections` when the writer is slow. `blocked` holds a batch that waits
-  for room in the writer's full queue, so the source's rows stop until the writer catches up. A MySQL source shows such
-  a query as `Sending to client`. `For` is how long it has been in that state, and `Rows` how many it has returned. A
-  query that stays at `—` for minutes is the source scanning, often a filter on a column with no index.
+- Queries: one line per query, oldest first, the running ones before the queued ones. A marker and its colour give the
+  state: `●` (yellow) is running, `○` (grey) is queued for one of the `--connections` source connections, and `■`
+  (magenta) is waiting for the writer. The name is the table, then `(chunk/chunks)` of its sampler. A query stays
+  running until the writer has its last rows, so the count can pass `--connections` when the writer is slow. A query
+  waiting for the writer holds a batch that needs room in the writer's full queue, so the source's rows stop until the
+  writer catches up. A MySQL source shows such a query as `Sending to client`. `For` is how long it has been in that
+  state, and `Rows` how many it has returned. A query that stays at `—` for minutes is the source scanning, often a
+  filter on a column with no index.
 - Slowest finished: the five slowest queries that ended, so a table that dominates the run stands out.
 
 The tab's number counts the queries in flight. Typing filters them by table name.
