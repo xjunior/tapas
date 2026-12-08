@@ -13,8 +13,7 @@ use std::time::SystemTime;
 use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
-use crate::config::{Columns, Sampler};
-use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
+use crate::config::{Columns, Replacement, Rule, Sampler, Sanitize, TemplatePart};
 use crate::fake::Fake;
 use crate::plan::Plan;
 use crate::schema::{ColumnInfo, ForeignKey};

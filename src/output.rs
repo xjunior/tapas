@@ -19,11 +19,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
-use crate::postgres::Connected;
-
 use crate::endpoint::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
-use crate::postgres;
+use crate::postgres::{self, Connected};
 use crate::progress::activity::{Activity, Commits};
 use crate::report::{self, At, AtExt, Note, ParsingUrl, Purpose, Step};
 use crate::sql::{self, Dialect};
