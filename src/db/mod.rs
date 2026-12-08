@@ -1,0 +1,10 @@
+//! Everything one database does differently from the other, and the types that pick one.
+
+pub(crate) mod dialect;
+mod mysql;
+mod postgres;
+
+pub use dialect::{
+    Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
+    literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
+};

@@ -1,24 +1,24 @@
 //! Builds the SQL tapas runs and writes: SELECTs for samplers, literals, and INSERTs.
 
 mod ddl;
-mod dialect;
 mod fake;
 mod insert;
 mod kind;
-mod mysql;
-mod postgres;
 mod select;
 #[cfg(test)]
 mod tests;
 mod update;
 
+// The dialects moved to `db`; this keeps `super::dialect` working in `sql` until its callers move.
+use crate::db::dialect;
+
+pub use crate::db::{
+    Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
+    literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
+};
 pub use ddl::{
     ColumnDefinition, POSTGRES_DEFINITIONS_QUERY, create_if_missing, drop_tables,
     postgres_definition, truncate_tables,
-};
-pub use dialect::{
-    Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
-    literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
 };
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};

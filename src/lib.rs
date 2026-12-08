@@ -3,6 +3,7 @@
 
 pub(crate) mod advice;
 pub(crate) mod config;
+pub mod db;
 pub(crate) mod endpoint;
 pub mod extract;
 pub mod fake;

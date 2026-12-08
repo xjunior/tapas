@@ -3,10 +3,9 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use super::insert::OnConflict;
-use super::kind::Kind;
-use super::mysql::MySql;
-use super::postgres::Postgres;
+use super::mysql::syntax::MySql;
+use super::postgres::syntax::Postgres;
+use crate::sql::{Kind, OnConflict};
 
 /// The SQL literal for a missing value.
 pub const NULL: &[u8] = b"NULL";
@@ -24,7 +23,7 @@ pub enum Dialect {
 
 /// What one dialect knows about its own SQL. A new dialect implements this, and the compiler
 /// points to the `match`es on [`Dialect`] that need a new arm.
-pub(super) trait Syntax {
+pub(crate) trait Syntax {
     /// The name users know the database by.
     const NAME: &'static str;
     /// The character that quotes a table or column name, doubled inside the name.
@@ -324,7 +323,7 @@ pub fn schema_query(dialect: Dialect) -> &'static str {
 }
 
 /// What follows the column list of an INSERT.
-pub(super) fn values_clause(dialect: Dialect) -> &'static [u8] {
+pub(crate) fn values_clause(dialect: Dialect) -> &'static [u8] {
     match dialect {
         Dialect::MySql => MySql::VALUES_CLAUSE,
         Dialect::Postgres => Postgres::VALUES_CLAUSE,
@@ -333,7 +332,7 @@ pub(super) fn values_clause(dialect: Dialect) -> &'static [u8] {
 
 /// Appends to `out` what follows the rows of an INSERT into `columns` so a clashing row is handled
 /// as `on_conflict` says.
-pub(super) fn push_on_conflict(
+pub(crate) fn push_on_conflict(
     out: &mut Vec<u8>,
     dialect: Dialect,
     on_conflict: OnConflict<'_>,

@@ -1,10 +1,10 @@
 //! What Postgres's SQL looks like.
 
-use super::dialect::Syntax;
-use super::insert::OnConflict;
+use crate::db::dialect::Syntax;
+use crate::sql::OnConflict;
 
 /// Postgres's [`Syntax`].
-pub(super) struct Postgres;
+pub(crate) struct Postgres;
 
 impl Syntax for Postgres {
     const NAME: &'static str = "Postgres";

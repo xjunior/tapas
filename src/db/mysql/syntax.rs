@@ -1,10 +1,10 @@
 //! What MySQL's SQL looks like.
 
-use super::dialect::Syntax;
-use super::insert::OnConflict;
+use crate::db::dialect::Syntax;
+use crate::sql::OnConflict;
 
 /// MySQL's [`Syntax`].
-pub(super) struct MySql;
+pub(crate) struct MySql;
 
 impl Syntax for MySql {
     const NAME: &'static str = "MySQL";
