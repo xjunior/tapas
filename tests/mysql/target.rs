@@ -274,9 +274,12 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Only this test's target: another test's lock wait would send the signal too early.
     wait_for(
         &mut connection,
-        "SELECT COUNT(*) FROM performance_schema.data_lock_waits",
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = 'tapas_interrupt_target'",
         |waiting| waiting > 0,
     )
     .await?;
@@ -298,8 +301,8 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
     );
     assert!(
         stderr.contains(
-            "Error: interrupted by Ctrl+C; the target rolled back what it hadn't committed, and \
-             the tables committed before stay"
+            "Error: interrupted by Ctrl+C; the target rolled back everything: no table had \
+             committed before the run stopped"
         ),
         "says why it stopped and what was kept: {stderr}"
     );
@@ -400,8 +403,8 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
         message.ends_with(
             "\n\nhint: the target server, or something between, closed the connection: a KILL, a \
              restart or a network drop. Check the target's error log\n\
-             hint: the target rolled back what it hadn't committed, and the tables committed \
-             before stay"
+             hint: the target rolled back everything: no table had committed before the run \
+             stopped"
         ),
         "says what to check and what was kept: {message}"
     );
@@ -576,6 +579,118 @@ async fn a_source_lost_while_it_waited_for_the_target_blames_the_target() -> Res
         message.contains("\nhint: before this, the query waited 1")
             && message.contains("s at once for the target to take its rows."),
         "blames the wait for the target: {message}"
+    );
+
+    blocker.disconnect().await?;
+    connection
+        .query_drop(format!("DROP DATABASE {source}; DROP DATABASE {target}"))
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+/// Once the run fails, the writer runs nothing it still has queued: not the rows, and not the
+/// commit of a table that finished before the failure but waited behind a slow statement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_commits_nothing_it_still_had_queued() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let (source, target) = ("tapas_stop_source", "tapas_stop_target");
+    let mut connection = connect(&base).await?;
+    for database in [source, target] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.early (id BIGINT PRIMARY KEY);
+                 CREATE TABLE {database}.queued (id BIGINT PRIMARY KEY, early_id BIGINT);
+                 CREATE TABLE {database}.sleeper (id BIGINT PRIMARY KEY);"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop(format!(
+            "INSERT INTO {source}.early VALUES (1), (2), (3);
+             INSERT INTO {source}.queued VALUES (1, 1), (2, 1), (3, 2), (4, 3), (5, 3);
+             INSERT INTO {source}.sleeper VALUES (1);"
+        ))
+        .await?;
+
+    // Another session holds an uncommitted queued 1, so the writer waits on it once early has
+    // committed, while the rest of queued and its commit wait in the queue behind it.
+    let mut blocker = connect(&base).await?;
+    blocker
+        .query_drop(format!(
+            "START TRANSACTION; INSERT INTO {target}.queued VALUES (1, 0)"
+        ))
+        .await?;
+
+    // sleeper's query sits in the source until it is killed: the failure.
+    let config: Config = "samplers:
+  - table: early
+    limit: all
+  - table: queued
+    of:
+      early_id: early.id
+  - table: sleeper
+    where: SLEEP(60) = 0
+    limit: all
+"
+    .parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source_url = format!("{base}/{source}");
+    let output = Output::Database(format!("{base}/{target}"));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 3, &output, options).await });
+
+    let waits = format!(
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l \
+           ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = '{target}'"
+    );
+    wait_for(&mut connection, &waits, |waiting| waiting > 0).await?;
+    // Let queued finish reading, so its commit is queued too.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let sleepers: Vec<u64> = connection
+        .query(format!(
+            "SELECT id FROM information_schema.processlist \
+             WHERE db = '{source}' AND info LIKE '%SLEEP(60)%'"
+        ))
+        .await?;
+    assert_eq!(sleepers.len(), 1, "sleeper's query runs");
+    connection
+        .query_drop(format!("KILL {}", sleepers[0]))
+        .await?;
+    // Let tapas see the failure, then free the statement the writer is stuck on.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    blocker.query_drop("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung after the source failed")??;
+    let message = render(&finished.expect_err("the source failed"));
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (mysql://{server}/{source}) while reading \
+             sleeper\n"
+        )),
+        "the source's failure, not the output's: {message}"
+    );
+    let count = |table: &str| format!("SELECT COUNT(*) FROM {target}.{table}");
+    assert_eq!(
+        scalar(&mut connection, &count("early")).await?,
+        3,
+        "early committed before the failure, so it stays"
+    );
+    assert_eq!(
+        scalar(&mut connection, &count("queued")).await?,
+        0,
+        "queued's commit waited in the queue when the run failed, so it never ran"
     );
 
     blocker.disconnect().await?;

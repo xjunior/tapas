@@ -427,7 +427,7 @@ $ tapas tapas.yml --since '2 weeks' --target mysql://root:tapas@127.0.0.1:3398/s
        59949  rows in 1.10s -> 127.0.0.1:3398/shop_dev
 ```
 
-A target commits each table as it finishes, so a failed run keeps the tables it finished. Run the same command again
+A target commits each table as it finishes, so a failed run keeps the tables that committed before the failure. Run the same command again
 to complete it: rows the target already has are skipped. That works only if every run fakes a value the same way, so
 with `fake` rules a target run needs [`--sanitize-seed`](cli.md#--sanitize-seed), here from `TAPAS_SANITIZE_SEED`.
 [`--transaction run`](cli.md#--transaction) loads all or nothing instead.
@@ -757,11 +757,11 @@ Caused by:
     1: connection closed
 
 hint: the target server, or something between, closed the connection: a KILL, a restart or a network drop. Check the target's error log
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries and users, committed before the run stopped, and rolled back the rest
 ```
 
-The second hint says what the target kept. With the default `--transaction table`, the tables committed before
-stay, and running again completes the sample.
+The second hint says what the target kept. With the default `--transaction table`, the tables that committed before
+the failure stay, and running again completes the sample.
 
 A target can also close a connection that waited too long for the source's rows. On Postgres the reason shows:
 
@@ -773,7 +773,7 @@ Caused by:
     1: FATAL: terminating connection due to idle-in-transaction timeout
 
 hint: tapas keeps a transaction open on the target while it waits for the other side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 On MySQL the server's `wait_timeout`, or a proxy's idle timeout, does the same. When the connection had sat idle for
@@ -882,7 +882,7 @@ Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES …
     1: ERROR 1048 (23000): Column 'password_digest' cannot be null
 
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`.
@@ -896,7 +896,7 @@ Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`, `recovery_email`) VALUES …
     1: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
 
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 The target's schema is behind the source's. Run the migrations on the target, then run tapas again.
@@ -911,7 +911,7 @@ Caused by:
     1: Packet is larger than max_allowed_packet
 
 hint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or --batch-rows, or raise max_allowed_packet on the target
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 An `INSERT` is bigger than the MySQL target accepts. Put fewer rows in each, for that table with `batch_rows: 50`, or

@@ -71,7 +71,8 @@ tapas never holds a whole table in memory.
   the source server; see [Lost the connection to the source](tuning.md#lost-the-connection-to-the-source).
 - A failed run to a file leaves nothing behind. tapas keeps the file only if the whole run worked. See
   [The output](cli.md#the-output).
-- A failed `--target` run keeps the tables it finished, since each table commits as it finishes. Run it again with the
+- A failed `--target` run keeps the tables that committed before the failure, since each table commits as it finishes.
+  After the failure tapas sends nothing more to the target, so a table still queued rolls back. Run it again with the
   same [seed](cli.md#--sanitize-seed): the rows the target has are skipped or overwritten, as
   [`--on-conflict`](cli.md#--on-conflict) says. [`--transaction run`](cli.md#--transaction) makes a run all or
   nothing instead.

@@ -336,12 +336,14 @@ async fn run_on(
     } else {
         Outcome::Discard
     };
-    let written = tokio::select! {
-        written = sink.finish(outcome) => written,
+    // What a target committed per table, unless a second Ctrl+C stopped waiting to find out.
+    let (written, committed) = tokio::select! {
+        finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
         () = interrupt.second() => {
-            Err(anyhow!(
+            let error = anyhow!(
                 "interrupted again, so the target rolls back once it notices the closed connection"
-            ))
+            );
+            (Err(error), None)
         }
     };
     if extracted.is_ok() {
@@ -362,7 +364,10 @@ async fn run_on(
     let finished = combine(written, extracted);
     // `main` prints the error after `close_display` gave the terminal back.
     finished.map_err(|error| {
-        let kept = kept(output, dialect, &options);
+        let Some(committed) = committed else {
+            return error;
+        };
+        let kept = kept(output, dialect, &options, committed);
         match (error.downcast_ref::<Interrupted>(), output) {
             (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
                 anyhow!("interrupted by Ctrl+C; {kept}")
@@ -394,13 +399,14 @@ fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
     Err(TwoFailures::new(extracted, written).into())
 }
 
-/// What a run that failed kept of what it wrote to `output`.
+/// What a run that failed kept of what it wrote to `output`, given the tables a target that
+/// commits per table had `committed`.
 #[must_use]
-fn kept(output: &Output, dialect: Dialect, options: &Options) -> Kept {
+fn kept(output: &Output, dialect: Dialect, options: &Options, committed: Vec<String>) -> Kept {
     let made_tables = options.create != Create::Never || options.truncate;
     match (output, options.transaction, dialect) {
         (Output::File(path), _, _) => Kept::File(path.display().to_string()),
-        (Output::Database(_), Transaction::Table, _) => Kept::CommittedTables,
+        (Output::Database(_), Transaction::Table, _) => Kept::Committed(committed),
         // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
         (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => {
             Kept::PreparedTables
@@ -955,7 +961,11 @@ mod tests {
                 truncate,
                 ..Options::default()
             };
-            format!("interrupted by Ctrl+C; {}", kept(output, dialect, &options))
+            let committed = vec!["users".to_string()];
+            format!(
+                "interrupted by Ctrl+C; {}",
+                kept(output, dialect, &options, committed)
+            )
         };
         let file = Output::File(PathBuf::from("sample.sql"));
         let target = Output::Database("mysql://db/copy".to_string());
@@ -977,8 +987,8 @@ mod tests {
                 Create::Missing,
                 false
             ),
-            "interrupted by Ctrl+C; the target rolled back what it hadn't committed, and the \
-             tables committed before stay"
+            "interrupted by Ctrl+C; the target kept users, committed before the run stopped, and \
+             rolled back the rest"
         );
         assert_eq!(
             said(
@@ -1004,8 +1014,9 @@ mod tests {
         for (create, truncate) in [(Create::Missing, false), (Create::Never, true)] {
             assert_eq!(
                 said(&target, Dialect::MySql, Transaction::Run, create, truncate),
-                "interrupted by Ctrl+C; the target rolled back the rows, but MySQL had already \
-                 committed the tables that --create, --force-create or --truncate changed"
+                "interrupted by Ctrl+C; the target rolled back the rows, but a table that \
+                 --create, --force-create or --truncate had already changed stays changed, since \
+                 MySQL commits those at once"
             );
         }
     }

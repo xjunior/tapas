@@ -110,8 +110,8 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 
 - Its tables must already exist, unless you pass [`--create` or `--force-create`](#preparing-the-tables). Without
   `--truncate`, `--create` or `--force-create`, tapas only inserts: it never empties, creates or drops anything.
-- Each table commits as it finishes, so a failed run keeps the tables it finished, and running it again completes the
-  sample. [`--transaction run`](#--transaction) commits once instead.
+- Each table commits as it finishes, so a failed run keeps the tables that committed before the failure, and running it
+  again completes the sample. Once the run fails, tapas sends nothing more to the target. [`--transaction run`](#--transaction) commits once instead.
 - A target that has some of the sample already takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
 - Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error that says what was
@@ -139,9 +139,15 @@ rows your application inserts next don't clash with copied ones. MySQL's `AUTO_I
 When a `--target` run commits.
 
 `table`, the default, commits each table as it finishes. A table is finished when all its samplers are, and the tables
-of a dependency cycle finish together, so they commit together. A failure or Ctrl+C rolls back only what isn't
-committed yet, and the tables already committed stay. A table whose commit still waits behind a slow writer counts as
-not committed. Fix the problem and run the same command again: the rows that are there are skipped or overwritten, and
+of a dependency cycle finish together, so they commit together. Once the run fails, or on Ctrl+C, tapas lets the
+statement in flight finish, then sends nothing more: no queued statement and no queued commit. The tables that committed
+before stay, and the rest rolls back. The error names them:
+
+```text
+hint: the target kept countries and users, committed before the run stopped, and rolled back the rest
+```
+
+A table whose commit still waited behind a slow writer counts as not committed. Fix the problem and run the same command again: the rows that are there are skipped or overwritten, and
 the rest go in. Short transactions hold their locks briefly, queue fewer queries
 behind them and roll back fast, which matters on a shared target.
 
@@ -358,7 +364,7 @@ Caused by:
        ON DUPLICATE KEY UPDATE `id` = `id`;
     1: ERROR 1048 (23000): Column 'password_digest' cannot be null
 
-hint: the target rolled back what it hadn't committed, and the tables committed before stay
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 The rows are as tapas writes them, so [sanitized](sanitization.md) columns hold their replacements. If every row goes in

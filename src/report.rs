@@ -297,12 +297,14 @@ impl At {
 pub enum Kept {
     /// A SQL file, at this path, which isn't written unless the whole run works.
     File(String),
-    /// A target that commits per table: the tables committed before stay.
-    CommittedTables,
+    /// A target that commits per table, which kept these tables, committed before the run
+    /// stopped, and rolled back the rest.
+    Committed(Vec<String>),
     /// A target in one transaction, which rolled back.
     Nothing,
-    /// A MySQL target in one transaction, which rolled back the rows but had committed the tables
-    /// `--create`, `--force-create` or `--truncate` changed, since MySQL commits those at once.
+    /// A MySQL target in one transaction, which rolled back the rows, but where a table that
+    /// `--create`, `--force-create` or `--truncate` had already changed stays changed, since
+    /// MySQL commits those at once.
     PreparedTables,
 }
 
@@ -310,16 +312,41 @@ impl Display for Kept {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Kept::File(path) => write!(f, "{path} wasn't written"),
-            Kept::CommittedTables => f.write_str(
-                "the target rolled back what it hadn't committed, and the tables committed before \
-                 stay",
+            Kept::Committed(tables) if tables.is_empty() => f.write_str(
+                "the target rolled back everything: no table had committed before the run stopped",
             ),
+            Kept::Committed(tables) => {
+                f.write_str("the target kept ")?;
+                write_list(f, tables)?;
+                f.write_str(", committed before the run stopped, and rolled back the rest")
+            }
             Kept::Nothing => f.write_str("the target rolled back the whole run"),
             Kept::PreparedTables => f.write_str(
-                "the target rolled back the rows, but MySQL had already committed the tables that \
-                 --create, --force-create or --truncate changed",
+                "the target rolled back the rows, but a table that --create, --force-create or \
+                 --truncate had already changed stays changed, since MySQL commits those at once",
             ),
         }
+    }
+}
+
+/// The most tables a list names before it says how many more there are.
+const LISTED_TABLES: usize = 5;
+
+/// Writes `tables` as `a`, `a and b`, or `a, b and c`, cut after [`LISTED_TABLES`] as
+/// `a, b, c, d, e and 2 more tables`.
+fn write_list(f: &mut Formatter<'_>, tables: &[String]) -> fmt::Result {
+    let (named, more) = tables.split_at(tables.len().min(LISTED_TABLES));
+    for (index, table) in named.iter().enumerate() {
+        let joined_by = match (index, named.len() - index, more.len()) {
+            (0, _, _) => "",
+            (_, 1, 0) => " and ",
+            (_, _, _) => ", ",
+        };
+        write!(f, "{joined_by}{table}")?;
+    }
+    match more.len() {
+        0 => Ok(()),
+        count => write!(f, " and {count} more tables"),
     }
 }
 
@@ -1491,8 +1518,39 @@ mod tests {
     }
 
     #[test]
+    fn what_a_target_kept_names_the_tables_it_committed() {
+        let kept = |tables: &[&str]| {
+            Kept::Committed(tables.iter().map(ToString::to_string).collect()).to_string()
+        };
+        assert_eq!(
+            kept(&[]),
+            "the target rolled back everything: no table had committed before the run stopped"
+        );
+        assert_eq!(
+            kept(&["users"]),
+            "the target kept users, committed before the run stopped, and rolled back the rest"
+        );
+        assert_eq!(
+            kept(&["users", "orders"]),
+            "the target kept users and orders, committed before the run stopped, and rolled back \
+             the rest"
+        );
+        assert_eq!(
+            kept(&["users", "orders", "invoices"]),
+            "the target kept users, orders and invoices, committed before the run stopped, and \
+             rolled back the rest"
+        );
+        assert_eq!(
+            kept(&["a", "b", "c", "d", "e", "f", "g"]),
+            "the target kept a, b, c, d, e and 2 more tables, committed before the run stopped, \
+             and rolled back the rest",
+            "a long list is cut"
+        );
+    }
+
+    #[test]
     fn a_lost_connection_says_which_side_and_what_the_target_kept() {
-        let kept = Note::Kept(Kept::CommittedTables);
+        let kept = Note::Kept(Kept::Committed(vec!["users".to_string()]));
         assert_eq!(
             hinted(Cause::ConnectionLost, Side::Source, reading(), &[&kept]),
             [
@@ -1507,8 +1565,7 @@ mod tests {
             [
                 "the target server, or something between, closed the connection: a KILL, a \
                  restart or a network drop. Check the target's error log",
-                "the target rolled back what it hadn't committed, and the tables committed \
-                 before stay"
+                "the target kept users, committed before the run stopped, and rolled back the rest"
             ]
         );
         let committing = Step::Committing {
