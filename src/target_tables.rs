@@ -3,7 +3,7 @@
 use anyhow::{Result, anyhow};
 use tokio::sync::mpsc;
 
-use crate::output::{Create, Message};
+use crate::output::{Create, Message, Statement};
 use crate::source::Source;
 use crate::sql::{self, Dialect};
 
@@ -109,7 +109,7 @@ pub async fn prepare(
                 return Ok(());
             }
             sender
-                .send(Message::Statement(text))
+                .send(Message::Statement(Statement::without_rows(text)))
                 .await
                 .map_err(|_| stopped())
         }
@@ -120,7 +120,9 @@ pub async fn prepare(
             }
             for statement in statements {
                 sender
-                    .send(Message::Statement(statement.into_bytes()))
+                    .send(Message::Statement(Statement::without_rows(
+                        statement.into_bytes(),
+                    )))
                     .await
                     .map_err(|_| stopped())?;
             }

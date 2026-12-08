@@ -92,11 +92,36 @@ pub enum Transaction {
     Table,
 }
 
+/// A statement for a writer to run, and what it holds. The writer tells an [`Activity`], when
+/// there is one, which rows it ran.
+#[derive(Debug, PartialEq)]
+pub struct Statement {
+    /// The statement, ready to run.
+    pub sql: Vec<u8>,
+    /// The sampler whose rows it holds, as an index into `Plan::samplers`. Nothing for a statement
+    /// that holds no rows, like the ones that make the tables ready.
+    pub sampler: Option<usize>,
+    /// How many rows it holds.
+    pub rows: usize,
+}
+
+impl Statement {
+    /// A statement that holds no rows, like the ones that make the tables ready.
+    #[must_use]
+    pub fn without_rows(sql: Vec<u8>) -> Self {
+        Self {
+            sql,
+            sampler: None,
+            rows: 0,
+        }
+    }
+}
+
 /// What the extraction tells the writer.
 #[derive(Debug, PartialEq)]
 pub enum Message {
-    /// An INSERT statement to write.
-    Statement(Vec<u8>),
+    /// A statement to write: an INSERT, or one that makes the tables ready.
+    Statement(Statement),
     /// Every statement of the tables that just finished was sent. A target that commits per table
     /// does it now; every other writer ignores this.
     Checkpoint,
@@ -323,7 +348,7 @@ fn write_statements<W: io::Write>(
         };
         report.waiting(receiver.len());
         report.began();
-        out.write_all(&statement)?;
+        out.write_all(&statement.sql)?;
         report.ended();
     }
     out.write_all(footer)?;
@@ -397,11 +422,11 @@ impl MySqlTarget {
                     };
                     report.waiting(receiver.len());
                     report.began();
-                    let ran = connection.query_drop(statement.as_slice()).await;
+                    let ran = connection.query_drop(statement.sql.as_slice()).await;
                     report.ended();
                     if let Err(error) = ran {
                         let refusal =
-                            mysql_refusal(&mut connection, &statement, error, debug).await;
+                            mysql_refusal(&mut connection, &statement.sql, error, debug).await;
                         return Err(abandon_mysql(connection, refusal).await);
                     }
                 }
@@ -510,7 +535,7 @@ impl PostgresTarget {
                     };
                     // Postgres sends text, so its values, and the statements made of them, are
                     // UTF-8.
-                    let statement = match str::from_utf8(&statement) {
+                    let statement = match str::from_utf8(&statement.sql) {
                         Ok(statement) => statement,
                         Err(error) => {
                             let error =
@@ -680,10 +705,18 @@ mod tests {
 
     use super::*;
 
+    fn statement_of(sql: &[u8]) -> Message {
+        Message::Statement(Statement {
+            sql: sql.to_vec(),
+            sampler: Some(0),
+            rows: 1,
+        })
+    }
+
     /// Writes `statement` through a new `SqlFile` at `path` and finishes it with `outcome`.
     fn write_one(path: &Path, statement: &[u8], outcome: Outcome) -> Result<()> {
         let (file, sender) = SqlFile::create(path, Dialect::MySql, &[], None)?;
-        sender.blocking_send(Message::Statement(statement.to_vec()))?;
+        sender.blocking_send(statement_of(statement))?;
         drop(sender);
         file.finish(outcome)
     }
@@ -748,9 +781,9 @@ mod tests {
     fn sql_file_ignores_checkpoints() -> Result<()> {
         let path = temp_path("checkpoint");
         let (file, sender) = SqlFile::create(&path, Dialect::MySql, &[], None)?;
-        sender.blocking_send(Message::Statement(b"INSERT 1;\n".to_vec()))?;
+        sender.blocking_send(statement_of(b"INSERT 1;\n"))?;
         sender.blocking_send(Message::Checkpoint)?;
-        sender.blocking_send(Message::Statement(b"INSERT 2;\n".to_vec()))?;
+        sender.blocking_send(statement_of(b"INSERT 2;\n"))?;
         drop(sender);
         file.finish(Outcome::Keep)?;
 
@@ -764,7 +797,7 @@ mod tests {
     fn sql_file_is_framed_for_its_dialect() -> Result<()> {
         let path = temp_path("postgres");
         let (file, sender) = SqlFile::create(&path, Dialect::Postgres, &["users"], None)?;
-        sender.blocking_send(Message::Statement(b"INSERT 1;\n".to_vec()))?;
+        sender.blocking_send(statement_of(b"INSERT 1;\n"))?;
         drop(sender);
         file.finish(Outcome::Keep)?;
 

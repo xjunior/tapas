@@ -18,7 +18,7 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Conflict, Create, Message, Transaction};
+use crate::output::{Conflict, Create, Message, Statement, Transaction};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -1141,7 +1141,12 @@ async fn write_batch(
                 key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
             },
         };
-        let statement = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
+        let sql = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
+        let statement = Statement {
+            sql,
+            sampler: Some(index),
+            rows: rows.len(),
+        };
         context
             .output
             .send(Message::Statement(statement))
@@ -1418,7 +1423,7 @@ for a connection: SELECT 1"
         let mut statements = String::new();
         while let Some(message) = written.recv().await {
             if let Message::Statement(statement) = message {
-                statements.push_str(&String::from_utf8(statement)?);
+                statements.push_str(&String::from_utf8(statement.sql)?);
             }
         }
         Ok(statements)
