@@ -57,12 +57,11 @@ impl Display for Output {
     }
 }
 
-/// What an INSERT into a target database does with a row whose key the table already holds, so a
-/// run can go onto a target that already has some of the sample.
+/// What an INSERT does with a row whose key the table already holds, so a run, or a SQL file once
+/// loaded, can go onto a target that already has some of the sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Conflict {
-    /// The statement fails, as a plain INSERT does. A SQL file always has this, since it isn't
-    /// loaded yet.
+    /// The statement fails, as a plain INSERT does. It is the default for a SQL file.
     #[value(skip)]
     Fail,
     /// Keep the row the target has, and ignore the sampled one.
