@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use mysql_async::consts::ColumnType;
-use mysql_async::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, Value};
+use mysql_async::{Opts, OptsBuilder, PoolConstraints, PoolOpts, Row, Value};
 use tokio_postgres::SimpleQueryMessage;
 
 use crate::config::{ColumnRef, Columns};
@@ -52,7 +52,7 @@ pub struct Source {
 /// The connections of a `Source`, by the kind of server.
 #[derive(Clone)]
 enum Pools {
-    MySql(Pool),
+    MySql(mysql_async::Pool),
     Postgres(postgres::Pool),
 }
 
@@ -90,7 +90,7 @@ impl Source {
                     .pool_opts(PoolOpts::default().with_constraints(constraints))
                     // tapas only reads; make sure of it.
                     .setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
-                Ok(Pools::MySql(Pool::new(connection_options)))
+                Ok(Pools::MySql(mysql_async::Pool::new(connection_options)))
             }
             Dialect::Postgres => {
                 let mut config = postgres::config(url)?;
@@ -537,7 +537,7 @@ fn group_foreign_keys(rows: Vec<(String, String, String, String, String)>) -> Ve
 
 async fn mysql_rows<S: RowSink>(
     source: &Source,
-    pool: &Pool,
+    pool: &mysql_async::Pool,
     table: &str,
     query: &[u8],
     connected: impl FnOnce(),
