@@ -482,6 +482,116 @@ fn force_create_still_refuses_create_and_truncate_with_a_sql_file() {
     }
 }
 
+const ENV_TARGET: &str = "mysql://u:s3ntinel@127.0.0.1:1/from_env";
+
+/// Runs `tapas run` on a config of one table named `name`, with no foreign keys to read, from a
+/// source where nothing listens, with `args` after it and `TAPAS_TARGET_URL` set to `env_target`
+/// when given. Returns what it printed to stderr. A target is reached before the source, and an
+/// output file opens before either.
+fn run_with_env_target(name: &str, args: &[&str], env_target: Option<&str>) -> String {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join(name);
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    let mut command = tapas_command();
+    command
+        .arg("run")
+        .arg(&config)
+        .args([
+            "--disable-foreign-keys",
+            "--source",
+            "mysql://127.0.0.1:1/shop",
+        ])
+        .args(args);
+    if let Some(url) = env_target {
+        command.env("TAPAS_TARGET_URL", url);
+    }
+    let output = command.output().expect("the tapas binary runs");
+    assert!(
+        !output.status.success(),
+        "nothing listens, so the run fails"
+    );
+    String::from_utf8_lossy(&output.stderr).trim().to_string()
+}
+
+#[test]
+fn an_explicit_output_wins_over_a_target_from_the_environment() {
+    let missing = env::temp_dir()
+        .join("tapas-cli-tests")
+        .join("no-such-folder")
+        .join("env-target.sql");
+    let missing = missing.to_str().expect("the path is UTF-8");
+
+    let stderr = run_with_env_target("env-target-output.yml", &["-o", missing], Some(ENV_TARGET));
+    assert!(
+        stderr.starts_with(&format!("Error: creating {missing}.partial\n")),
+        "the run writes the file and leaves the target alone: {stderr}"
+    );
+}
+
+#[test]
+fn a_target_from_the_environment_is_used_without_an_output() {
+    let stderr = run_with_env_target("env-target-used.yml", &[], Some(ENV_TARGET));
+    assert!(
+        stderr.starts_with(
+            "Error: connecting to the target (mysql://127.0.0.1:1/from_env) to write the sample\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_run_needs_an_output_or_a_target() {
+    let stderr = run_with_env_target("env-target-none.yml", &[], None);
+    assert!(
+        stderr.starts_with(
+            "error: the following required arguments were not provided:\n  --output <OUTPUT>\n"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn output_and_target_on_the_command_line_still_refuse_each_other() {
+    let args = ["-o", "x.sql", "--target", "mysql://127.0.0.1:1/copy"];
+    for env_target in [None, Some(ENV_TARGET)] {
+        let stderr = run_with_env_target("env-target-both.yml", &args, env_target);
+        assert!(
+            stderr.starts_with(
+                "error: the argument '--output <OUTPUT>' cannot be used with '--target <TARGET>'\n"
+            ),
+            "TAPAS_TARGET_URL {env_target:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn with_an_output_a_target_from_the_environment_changes_nothing() {
+    let stderr = run_with_env_target(
+        "env-target-same.yml",
+        &["-o", "x.sql", "--transaction=table"],
+        Some(ENV_TARGET),
+    );
+    assert!(
+        stderr.starts_with(
+            "error: the argument '--output <OUTPUT>' cannot be used with '--transaction \
+             <TRANSACTION>'\n"
+        ),
+        "--transaction needs a target, and the one in the environment doesn't count: {stderr}"
+    );
+    for args in [
+        &["-o", "x.sql", "--transaction=run"][..],
+        &["-o", "x.sql", "--force-create", "--create"][..],
+        &["-o", "x.sql", "--on-conflict", "nope"][..],
+    ] {
+        assert_eq!(
+            run_with_env_target("env-target-same.yml", args, Some(ENV_TARGET)),
+            run_with_env_target("env-target-same.yml", args, None),
+            "{args:?}"
+        );
+    }
+}
+
 #[test]
 fn sanitize_refuses_to_guess_what_to_do_with_the_sql_before_it_connects() {
     // Nothing listens on the target, so any other error would mean tapas got past the check.

@@ -97,6 +97,49 @@ async fn writes_straight_into_a_target_database() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let database = "tapas_env_target_source";
+    let mut connection = connect(&base).await?;
+    recreate(&mut connection, database).await?;
+    connection
+        .query_drop(format!("USE {database}; {SCHEMA} {SEED}"))
+        .await?;
+    let config = env::temp_dir().join(format!("tapas-env-target-{}.yml", process::id()));
+    let sample = env::temp_dir().join(format!("tapas-env-target-{}.sql", process::id()));
+    fs::write(&config, SAMPLERS)?;
+
+    let output = tapas_command()
+        .arg(&config)
+        .args(["--source", &format!("{base}/{database}")])
+        .arg("-o")
+        .arg(&sample)
+        .env("TAPAS_TARGET_URL", format!("{base}/{database}"))
+        .output()?;
+    fs::remove_file(&config)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sql = fs::read_to_string(&sample)?;
+    fs::remove_file(&sample)?;
+    assert!(sql.contains("INSERT INTO `orders`"), "{sql}");
+    assert!(
+        !sql.contains("ON DUPLICATE KEY"),
+        "a file gets plain INSERTs, as if no target were set: {sql}"
+    );
+
+    connection
+        .query_drop(format!("DROP DATABASE {database}"))
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn says_why_the_target_refused_a_statement() -> Result<()> {
     let Some(base) = url() else {
         return Ok(());

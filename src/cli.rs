@@ -5,7 +5,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use clap::{ArgGroup, Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{
+    ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
+};
 use tapas::Since;
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
@@ -328,8 +331,31 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<OsString>,
     {
+        Self::try_from_args_with(Self::command(), args)
+    }
+
+    /// Like [`Cli::try_from_args`], with `command` describing the arguments.
+    ///
+    /// An explicit `--output` wins over a `TAPAS_TARGET_URL` from the environment. clap counts an
+    /// environment value as given, so `run`'s `--output` conflicts with it; on a conflict the
+    /// arguments are parsed again with the variable ignored. A `--target` on the command line
+    /// still conflicts, and any other conflict is reported as if the variable weren't set.
+    fn try_from_args_with<I, T>(command: clap::Command, args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString>,
+    {
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        Self::try_parse_from(with_default_subcommand(args))
+        let args = with_default_subcommand(args);
+        let matches = match command.clone().try_get_matches_from(&args) {
+            Err(error) if error.kind() == ErrorKind::ArgumentConflict => command
+                .mut_subcommand("run", |run| {
+                    run.mut_arg("target", |target| target.env(None))
+                })
+                .try_get_matches_from(&args)?,
+            matches => matches?,
+        };
+        Self::from_arg_matches(&matches).map_err(|error| error.format(&mut Self::command()))
     }
 }
 
