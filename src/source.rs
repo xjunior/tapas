@@ -13,9 +13,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::endpoint::{Endpoint, Side};
 use crate::postgres;
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
-use crate::sanitize::ColumnInfo;
-use crate::schema::ForeignKey;
-use crate::schema::{Schema, SchemaRow, SourceColumn};
+use crate::schema::{ColumnInfo, ForeignKey, Schema, SchemaRow, SourceColumn};
 use crate::sql::{self, ColumnDefinition, Dialect, Kind};
 
 /// Session settings for every Postgres source connection: it only reads, and writes values as

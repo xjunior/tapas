@@ -78,6 +78,33 @@ pub fn is_numeric(data_type: &str) -> bool {
         .any(|numeric| name.eq_ignore_ascii_case(numeric))
 }
 
+/// What the source says about one column of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnInfo {
+    /// The column's name.
+    pub name: String,
+    /// The column holds numbers, so it can't take text.
+    pub numeric: bool,
+    /// The most characters a value holds, for text and binary columns.
+    pub max_chars: Option<usize>,
+    /// The column's `DATA_TYPE`, in lowercase.
+    pub data_type: String,
+}
+
+impl ColumnInfo {
+    /// Describes a column from `information_schema.COLUMNS`: its `DATA_TYPE`, such as `varchar`
+    /// or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
+    #[must_use]
+    pub fn new(name: String, data_type: &str, max_chars: Option<u64>) -> Self {
+        Self {
+            name,
+            numeric: is_numeric(data_type),
+            max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            data_type: data_type.to_ascii_lowercase(),
+        }
+    }
+}
+
 /// One row of a schema query: a column of a table, and the table's estimated rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaRow {
