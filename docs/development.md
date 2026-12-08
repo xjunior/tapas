@@ -217,10 +217,15 @@ atomic adds that take no lock. Without `--tui` there is no board, so a run pays 
 
 `activity` adds what the counters can't say: which queries run right now. `run_query` takes a ticket when it starts,
 marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
-removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length
-and the statement it is running. A snapshot copies the few queries in flight (at most `--connections` run, and the
+removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length,
+the statement it is running, the rows it has run for each sampler, and its commits. Each statement carries its sampler
+and row count (`Statement`): 24 bytes per statement and nothing per row. A statement that holds no rows, like the ones
+`--create` and `--truncate` send, has no sampler, and the writer shows it as making the tables ready. A query that
+finds the queue full marks its ticket as waiting for the writer until it gets room, and a commit that has to wait
+counts as one that waits. A snapshot copies the few queries in flight (at most `--connections` run, and the
 rest wait for a connection), so the screen holds the registry's lock for a moment every 100 ms and the run never
-holds it across an `.await`.
+holds it across an `.await`. The Writes section's table is the board's count of the rows a sampler handed over, less
+the rows the writer ran for it, summed per table, so it needs no state of its own.
 
 The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
 extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it
@@ -235,8 +240,10 @@ target slows the queries down rather than filling memory. Each batch also adds i
 worked, unless the target commits per table: see [The output](cli.md#the-output).
 
 `extract` sends a `Message::Checkpoint` each time a table, or a cycle of tables, finishes, after every statement of it.
-A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits,
-then begins again.
+A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits, then
+begins again. When the queue is full, a task waits for room in the checkpoint's place, so a slow writer doesn't stop the
+tables that follow from starting, and the queue still bounds what waits. A failure drops a checkpoint that still waits,
+and its table rolls back with the rest.
 Statements of other tables sit between checkpoints and may commit early, which is safe because every statement is
 idempotent: `sql::insert` ends a statement with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
 `ON CONFLICT`). `--on-conflict update` makes `extract` read the source's primary keys, since Postgres names them. A SQL

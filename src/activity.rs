@@ -1,13 +1,15 @@
-//! What a run is doing right now: its phase, the queries in flight, and how full the writer's queue
-//! is, for a display to read.
+//! What a run is doing right now: its phase, the queries in flight, and what the writer does, for
+//! a display to read.
 //!
 //! The progress board says how far each sampler got. This says what each query is up to, which is
-//! what you need when one of them seems stuck. A query registers once when it starts and once when
-//! it ends, and adds its rows once per batch, never per row.
+//! what you need when one of them seems stuck, and what the writer is up to: its queue, the
+//! statement it runs, the rows it ran for each sampler and its commits. A query registers once when
+//! it starts and once when it ends, and adds its rows once per batch, never per row. The writer
+//! reports once per statement.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How many of the slowest finished queries are kept.
@@ -55,6 +57,49 @@ pub enum QueryState {
     /// Sent to the source. It is either still working on it or sending rows back, and the rows
     /// that arrived say which.
     Running,
+    /// Holds a batch of rows that waits for room in the writer's full queue, so the source's
+    /// rows stop until the writer catches up.
+    Blocked,
+}
+
+/// When a target commits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Commits {
+    /// Never: the output is a SQL file.
+    #[default]
+    Never,
+    /// Once, when the whole run worked.
+    AtTheEnd,
+    /// As each table finishes, and together for the tables of a dependency cycle.
+    PerTable,
+}
+
+/// What the writer is doing when it isn't waiting for the next message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// Running an INSERT with rows of this sampler, an index into `Plan::samplers`.
+    Statement { sampler: usize },
+    /// Making the target's tables ready: creating, replacing or emptying them.
+    Prepare,
+    /// Committing.
+    Commit,
+}
+
+/// What the writer is busy with, and for how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy {
+    pub work: Work,
+    /// How long it has done that work.
+    pub running_for: Duration,
+}
+
+/// The last commit that finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCommit {
+    /// How long ago it ended.
+    pub ended_ago: Duration,
+    /// How long it took.
+    pub took: Duration,
 }
 
 /// What the writer, which runs the statements against the output, is doing.
@@ -66,8 +111,15 @@ pub struct Writer {
     pub capacity: usize,
     /// Statements it has finished.
     pub written: u64,
-    /// How long the statement it runs now has run, or nothing while it waits for the next one.
-    pub busy_for: Option<Duration>,
+    /// What it runs now, or nothing while it waits for the next message.
+    pub busy: Option<Busy>,
+    /// When it commits.
+    pub commits: Commits,
+    /// The last commit that finished, or nothing before the first.
+    pub last_commit: Option<LastCommit>,
+    /// Commits that wait for room in the full queue, because their tables finished while it was
+    /// full. A target commits them once the writer reaches them.
+    pub commits_waiting: usize,
 }
 
 /// A query that has not finished.
@@ -102,6 +154,9 @@ pub struct Finished {
 pub struct Snapshot {
     pub phase: Phase,
     pub writer: Writer,
+    /// The rows the writer has run, by index into `Plan::samplers`. Empty when the activity
+    /// doesn't know its samplers.
+    pub landed: Vec<u64>,
     /// The queries that haven't finished, oldest first.
     pub in_flight: Vec<InFlight>,
     /// How many queries finished so far.
@@ -117,6 +172,8 @@ struct Flight {
     of: usize,
     started: Instant,
     connected: AtomicBool,
+    /// Whether it waits for room in the writer's queue.
+    blocked: AtomicBool,
     rows: AtomicU64,
 }
 
@@ -127,8 +184,15 @@ pub struct Activity {
     waiting: AtomicUsize,
     capacity: AtomicUsize,
     written: AtomicU64,
-    /// When the writer's current statement started, or nothing while it waits.
-    busy_since: Mutex<Option<Instant>>,
+    /// What the writer is doing and since when, or nothing while it waits.
+    busy: Mutex<Option<(Instant, Work)>>,
+    commits: AtomicU8,
+    /// When the last commit ended, and how long it took.
+    last_commit: Mutex<Option<(Instant, Duration)>>,
+    /// Commits that wait for room in the writer's queue.
+    commits_waiting: AtomicUsize,
+    /// Rows the writer has run, by sampler.
+    landed: Vec<AtomicU64>,
     next_id: AtomicU64,
     flights: Mutex<HashMap<u64, Arc<Flight>>>,
     finished: AtomicU64,
@@ -145,12 +209,22 @@ pub struct QueryTicket<'activity> {
 }
 
 impl Activity {
+    /// Starts with no queries, counting the rows the writer runs for each of `samplers`.
+    #[must_use]
+    pub fn new_with_samplers(samplers: usize) -> Self {
+        Self {
+            landed: (0..samplers).map(|_| AtomicU64::new(0)).collect(),
+            ..Self::default()
+        }
+    }
+
     /// Records what the run as a whole is doing.
     pub fn set_phase(&self, phase: Phase) {
         self.phase.store(phase.to_u8(), Ordering::Relaxed);
     }
 
-    /// Records how many statements wait for the writer, out of the `capacity` its queue holds.
+    /// Records how many statements wait for the writer, out of the `capacity` its queue holds. The
+    /// writer says so as it takes a statement, and a query as it adds one.
     pub fn set_writer_queue(&self, waiting: usize, capacity: usize) {
         self.waiting.store(waiting, Ordering::Relaxed);
         self.capacity.store(capacity, Ordering::Relaxed);
@@ -166,6 +240,7 @@ impl Activity {
             of,
             started: Instant::now(),
             connected: AtomicBool::new(false),
+            blocked: AtomicBool::new(false),
             rows: AtomicU64::new(0),
         });
         self.flights
@@ -179,21 +254,74 @@ impl Activity {
         }
     }
 
-    /// Notes that the writer started running a statement.
-    pub fn writer_began(&self) {
-        *self
-            .busy_since
-            .lock()
-            .expect("no task panics while it holds the writer's clock") = Some(Instant::now());
+    /// Records when the writer commits.
+    pub fn set_commits(&self, commits: Commits) {
+        self.commits.store(
+            match commits {
+                Commits::Never => 0,
+                Commits::AtTheEnd => 1,
+                Commits::PerTable => 2,
+            },
+            Ordering::Relaxed,
+        );
     }
 
-    /// Notes that the writer finished the statement it was running.
-    pub fn writer_ended(&self) {
-        *self
-            .busy_since
-            .lock()
-            .expect("no task panics while it holds the writer's clock") = None;
+    /// Notes that the writer started running a statement with rows of sampler `sampler`, or one
+    /// that makes the tables ready when there is no sampler.
+    pub fn writer_began(&self, sampler: Option<usize>) {
+        self.work_began(match sampler {
+            Some(sampler) => Work::Statement { sampler },
+            None => Work::Prepare,
+        });
+    }
+
+    /// Notes that the writer finished the statement it was running, which held `rows` rows of
+    /// sampler `sampler`, or of none.
+    pub fn writer_ended(&self, sampler: Option<usize>, rows: usize) {
+        *self.lock_busy() = None;
         self.written.fetch_add(1, Ordering::Relaxed);
+        let landed = sampler.and_then(|sampler| self.landed.get(sampler));
+        if let Some(landed) = landed {
+            landed.fetch_add(rows as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes that a commit has to wait for room in the writer's queue.
+    pub fn commit_waiting(&self) {
+        self.commits_waiting.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Notes that a commit that waited got its place in the writer's queue.
+    pub fn commit_queued(&self) {
+        self.commits_waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Notes that the writer started a commit.
+    pub fn commit_began(&self) {
+        self.work_began(Work::Commit);
+    }
+
+    /// Notes that the writer finished its commit, and remembers how long it took.
+    pub fn commit_ended(&self) {
+        let ended = Instant::now();
+        let began = self.lock_busy().take();
+        if let Some((since, _)) = began {
+            *self
+                .last_commit
+                .lock()
+                .expect("no task panics while it holds the last commit") =
+                Some((ended, ended.saturating_duration_since(since)));
+        }
+    }
+
+    fn work_began(&self, work: Work) {
+        *self.lock_busy() = Some((Instant::now(), work));
+    }
+
+    fn lock_busy(&self) -> MutexGuard<'_, Option<(Instant, Work)>> {
+        self.busy
+            .lock()
+            .expect("no task panics while it holds the writer's clock")
     }
 
     /// Counts `flight` as finished after `took`, and keeps it if it is among the slowest.
@@ -241,7 +369,9 @@ impl Activity {
                 sampler: flight.sampler,
                 chunk: flight.chunk,
                 of: flight.of,
-                state: if flight.connected.load(Ordering::Relaxed) {
+                state: if flight.blocked.load(Ordering::Relaxed) {
+                    QueryState::Blocked
+                } else if flight.connected.load(Ordering::Relaxed) {
                     QueryState::Running
                 } else {
                     QueryState::Queued
@@ -256,12 +386,30 @@ impl Activity {
                 waiting: self.waiting.load(Ordering::Relaxed),
                 capacity: self.capacity.load(Ordering::Relaxed),
                 written: self.written.load(Ordering::Relaxed),
-                busy_for: self
-                    .busy_since
+                busy: self.lock_busy().map(|(since, work)| Busy {
+                    work,
+                    running_for: now.saturating_duration_since(since),
+                }),
+                commits: match self.commits.load(Ordering::Relaxed) {
+                    0 => Commits::Never,
+                    1 => Commits::AtTheEnd,
+                    _ => Commits::PerTable,
+                },
+                last_commit: self
+                    .last_commit
                     .lock()
-                    .expect("no task panics while it holds the writer's clock")
-                    .map(|since| now.saturating_duration_since(since)),
+                    .expect("no task panics while it holds the last commit")
+                    .map(|(ended, took)| LastCommit {
+                        ended_ago: now.saturating_duration_since(ended),
+                        took,
+                    }),
+                commits_waiting: self.commits_waiting.load(Ordering::Relaxed),
             },
+            landed: self
+                .landed
+                .iter()
+                .map(|rows| rows.load(Ordering::Relaxed))
+                .collect(),
             in_flight,
             finished: self.finished.load(Ordering::Relaxed),
             slowest: self
@@ -277,6 +425,11 @@ impl QueryTicket<'_> {
     /// Notes that the query got a connection and went to the source.
     pub fn connected(&self) {
         self.flight.connected.store(true, Ordering::Relaxed);
+    }
+
+    /// Notes that the query waits for room in the writer's queue, or that it stopped waiting.
+    pub fn waits_for_writer(&self, waits: bool) {
+        self.flight.blocked.store(waits, Ordering::Relaxed);
     }
 
     /// Adds `rows` to those the query received.
@@ -319,6 +472,32 @@ mod tests {
 
         ticket.connected();
         assert_eq!(flight_of(&activity).state, QueryState::Running);
+    }
+
+    #[test]
+    fn a_query_that_waits_for_the_writer_says_so_until_the_queue_has_room() {
+        let activity = Activity::default();
+        let ticket = activity.begin_query(0, 0, 1);
+        ticket.connected();
+
+        ticket.waits_for_writer(true);
+        assert_eq!(flight_of(&activity).state, QueryState::Blocked);
+
+        ticket.waits_for_writer(false);
+        assert_eq!(flight_of(&activity).state, QueryState::Running);
+    }
+
+    #[test]
+    fn commits_that_wait_for_room_in_the_queue_are_counted_until_they_get_it() {
+        let activity = Activity::default();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 0);
+
+        activity.commit_waiting();
+        activity.commit_waiting();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 2);
+
+        activity.commit_queued();
+        assert_eq!(activity.snapshot(Instant::now()).writer.commits_waiting, 1);
     }
 
     #[test]
@@ -372,6 +551,7 @@ mod tests {
                     of: 1,
                     started: Instant::now(),
                     connected: AtomicBool::new(true),
+                    blocked: AtomicBool::new(false),
                     rows: AtomicU64::new(0),
                 },
                 Duration::from_secs(seconds),
@@ -403,8 +583,7 @@ mod tests {
             Writer {
                 waiting: 200,
                 capacity: 256,
-                written: 0,
-                busy_for: None
+                ..Writer::default()
             }
         );
     }
@@ -413,20 +592,117 @@ mod tests {
     fn the_writer_is_busy_only_while_it_runs_a_statement() {
         let activity = Activity::default();
         let idle = activity.snapshot(Instant::now()).writer;
-        assert_eq!((idle.written, idle.busy_for), (0, None));
+        assert_eq!((idle.written, idle.busy), (0, None));
 
-        activity.writer_began();
+        activity.writer_began(Some(0));
         let later = Instant::now() + Duration::from_secs(40);
         let busy = activity.snapshot(later).writer;
         assert!(
-            busy.busy_for >= Some(Duration::from_secs(40)),
+            busy.busy
+                .is_some_and(|busy| busy.running_for >= Duration::from_secs(40)),
             "it says how long the statement has run: {busy:?}"
         );
         assert_eq!(busy.written, 0, "a statement counts once it ends");
 
-        activity.writer_ended();
+        activity.writer_ended(Some(0), 1);
         let done = activity.snapshot(later).writer;
-        assert_eq!((done.written, done.busy_for), (1, None));
+        assert_eq!((done.written, done.busy), (1, None));
+    }
+
+    #[test]
+    fn the_writer_says_which_sampler_s_statement_it_runs() {
+        let activity = Activity::new_with_samplers(4);
+
+        activity.writer_began(Some(3));
+
+        let busy = activity.snapshot(Instant::now()).writer.busy;
+        assert_eq!(
+            busy.map(|busy| busy.work),
+            Some(Work::Statement { sampler: 3 })
+        );
+    }
+
+    #[test]
+    fn a_statement_with_no_sampler_makes_the_tables_ready_and_holds_no_rows() {
+        let activity = Activity::new_with_samplers(2);
+
+        activity.writer_began(None);
+        let busy = activity.snapshot(Instant::now()).writer.busy;
+        assert_eq!(busy.map(|busy| busy.work), Some(Work::Prepare));
+
+        activity.writer_ended(None, 0);
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.writer.busy, None);
+        assert_eq!(seen.writer.written, 1, "it counts as a statement");
+        assert_eq!(seen.landed, [0, 0], "no sampler's rows landed: {seen:?}");
+    }
+
+    #[test]
+    fn each_statement_adds_its_rows_to_its_sampler_once_it_ran() {
+        let activity = Activity::new_with_samplers(2);
+
+        activity.writer_began(Some(1));
+        assert_eq!(activity.snapshot(Instant::now()).landed, [0, 0]);
+        activity.writer_ended(Some(1), 500);
+        activity.writer_began(Some(1));
+        activity.writer_ended(Some(1), 250);
+        activity.writer_began(Some(0));
+        activity.writer_ended(Some(0), 7);
+
+        assert_eq!(activity.snapshot(Instant::now()).landed, [7, 750]);
+    }
+
+    #[test]
+    fn rows_of_a_sampler_the_activity_doesnt_know_are_not_counted() {
+        let activity = Activity::default();
+
+        activity.writer_began(Some(5));
+        activity.writer_ended(Some(5), 100);
+
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.writer.written, 1, "the statement still counts");
+        assert!(seen.landed.is_empty(), "{seen:?}");
+    }
+
+    #[test]
+    fn a_commit_is_work_that_is_not_a_statement_and_leaves_its_time_behind() {
+        let activity = Activity::default();
+        assert_eq!(activity.snapshot(Instant::now()).writer.last_commit, None);
+
+        activity.commit_began();
+        let later = Instant::now() + Duration::from_secs(30);
+        let busy = activity.snapshot(later).writer.busy;
+        assert_eq!(busy.map(|busy| busy.work), Some(Work::Commit));
+
+        activity.commit_ended();
+        let later = Instant::now() + Duration::from_secs(30);
+        let writer = activity.snapshot(later).writer;
+        assert_eq!(writer.busy, None);
+        assert_eq!(writer.written, 0, "a commit is no statement");
+        let last = writer.last_commit.expect("it remembers the commit");
+        assert!(
+            last.took < Duration::from_secs(5),
+            "it took no time in this test: {last:?}"
+        );
+        assert!(
+            last.ended_ago >= Duration::from_secs(30),
+            "it says how long ago the commit ended: {last:?}"
+        );
+    }
+
+    #[test]
+    fn the_writer_says_when_it_commits() {
+        let activity = Activity::default();
+        assert_eq!(
+            activity.snapshot(Instant::now()).writer.commits,
+            Commits::Never,
+            "a file has nothing to commit"
+        );
+
+        for commits in [Commits::AtTheEnd, Commits::PerTable] {
+            activity.set_commits(commits);
+            assert_eq!(activity.snapshot(Instant::now()).writer.commits, commits);
+        }
     }
 
     #[test]

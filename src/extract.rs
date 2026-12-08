@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use hashbrown::{HashTable, hash_table};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
@@ -17,7 +18,7 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Conflict, Create, Message, Transaction};
+use crate::output::{Conflict, Create, Message, Statement, Transaction};
 use crate::plan::Plan;
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -275,6 +276,18 @@ struct Shared {
 }
 
 impl Shared {
+    /// Tells the activity, when there is one, how full the writer's queue is. The writer reports
+    /// it as it takes a statement, which a long statement leaves stale, so a query that adds one
+    /// does too.
+    fn report_queue(&self) {
+        if let Some(board) = &self.board {
+            let capacity = self.output.max_capacity();
+            board
+                .activity()
+                .set_writer_queue(capacity - self.output.capacity(), capacity);
+        }
+    }
+
     /// Starts a run with no rows written.
     fn new(
         plan: Plan,
@@ -389,6 +402,7 @@ pub async fn extract(
                 .iter()
                 .map(String::as_str)
                 .collect(),
+            Unit::Checkpoint => continue,
         };
         for table in finished_tables {
             let rows = lock(&context.tables[table]).rows;
@@ -396,11 +410,7 @@ pub async fn extract(
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
-        context
-            .output
-            .send(Message::Checkpoint)
-            .await
-            .map_err(|_| anyhow!("the output stopped taking statements"))?;
+        send_checkpoint(&context, &mut running)?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -432,13 +442,52 @@ async fn primary_keys(
         .collect())
 }
 
-/// What a finished task extracted: one sampler, or a whole cycle of tables.
+/// Sends a checkpoint to the writer. When its queue is full, a task in `running` waits for room
+/// in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps the
+/// checkpoint's turn in the queue, and `extract` waits for it before it returns.
+fn send_checkpoint(context: &Shared, running: &mut JoinSet<Result<Unit>>) -> Result<()> {
+    match context.output.try_send(Message::Checkpoint) {
+        Ok(()) => {
+            context.report_queue();
+            Ok(())
+        }
+        Err(TrySendError::Full(checkpoint)) => {
+            let output = context.output.clone();
+            let activity = context
+                .board
+                .as_ref()
+                .map(|board| Arc::clone(board.activity()));
+            if let Some(activity) = &activity {
+                activity.commit_waiting();
+            }
+            running.spawn(async move {
+                let sent = output.send(checkpoint).await;
+                if let Some(activity) = &activity {
+                    activity.commit_queued();
+                }
+                sent.map_err(|_| output_stopped())?;
+                Ok(Unit::Checkpoint)
+            });
+            Ok(())
+        }
+        Err(TrySendError::Closed(_)) => Err(output_stopped()),
+    }
+}
+
+fn output_stopped() -> anyhow::Error {
+    anyhow!("the output stopped taking statements")
+}
+
+/// What a finished task did: extracted one sampler or a whole cycle of tables, or sent a
+/// checkpoint that had to wait for room in the writer's queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Unit {
     /// The sampler at this index of `Plan::samplers`.
     Sampler(usize),
     /// The cycle at this index of `Plan::cycles`.
     Cycle(usize),
+    /// A checkpoint that waited for the writer.
+    Checkpoint,
 }
 
 /// Which samplers and cycles have a task, by index into `Plan::samplers` and `Plan::cycles`.
@@ -947,7 +996,7 @@ impl<'query> Batcher<'query> {
         if let Some(ticket) = self.ticket {
             ticket.add_rows(batch.len() as u64);
         }
-        write_batch(
+        let statement = build_statement(
             self.context,
             self.index,
             self.table,
@@ -955,8 +1004,36 @@ impl<'query> Batcher<'query> {
             &self.keep,
             &self.sanitize,
             batch,
-        )
-        .await
+        )?;
+        match statement {
+            Some(statement) => self.queue(statement).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Hands `statement` to the writer. When its queue is full, the query waits for room, and
+    /// says so while it does.
+    async fn queue(&self, statement: Statement) -> Result<()> {
+        let context = self.context;
+        let message = match context.output.try_send(Message::Statement(statement)) {
+            Ok(()) => {
+                context.report_queue();
+                return Ok(());
+            }
+            Err(TrySendError::Full(message)) => message,
+            Err(TrySendError::Closed(_)) => return Err(output_stopped()),
+        };
+        if let Some(ticket) = self.ticket {
+            ticket.waits_for_writer(true);
+        }
+        context.report_queue();
+        let sent = context.output.send(message).await;
+        if let Some(ticket) = self.ticket {
+            ticket.waits_for_writer(false);
+        }
+        sent.map_err(|_| output_stopped())?;
+        context.report_queue();
+        Ok(())
     }
 }
 
@@ -1030,7 +1107,10 @@ fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize>
     positions.unwrap_or_default()
 }
 
-async fn write_batch(
+/// Turns the `batch` of sampler `index`'s rows into one INSERT. Drops the rows the table already
+/// has, remembers the values the table's children need, and replaces the sanitized values. Returns
+/// nothing when no row is left.
+fn build_statement(
     context: &Shared,
     index: usize,
     table: &str,
@@ -1038,7 +1118,7 @@ async fn write_batch(
     keep: &Keep<'_>,
     sanitize: &Placed<'_>,
     batch: Vec<Vec<Vec<u8>>>,
-) -> Result<()> {
+) -> Result<Option<Statement>> {
     // Reused for every composite key of the batch.
     let mut tuple: Vec<u8> = Vec::new();
 
@@ -1104,22 +1184,22 @@ async fn write_batch(
         }
     }
 
-    if !rows.is_empty() {
-        let on_conflict = match context.options.on_conflict {
-            Conflict::Fail => OnConflict::Fail,
-            Conflict::Skip => OnConflict::Skip,
-            Conflict::Update => OnConflict::Update {
-                key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
-            },
-        };
-        let statement = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
-        context
-            .output
-            .send(Message::Statement(statement))
-            .await
-            .map_err(|_| anyhow!("the output stopped taking statements"))?;
+    if rows.is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    let on_conflict = match context.options.on_conflict {
+        Conflict::Fail => OnConflict::Fail,
+        Conflict::Skip => OnConflict::Skip,
+        Conflict::Update => OnConflict::Update {
+            key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
+        },
+    };
+    let sql = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
+    Ok(Some(Statement {
+        sql,
+        sampler: Some(index),
+        rows: rows.len(),
+    }))
 }
 
 /// Remembers the value `row` holds in a kept column in `keys`: its literal, or for a composite
@@ -1389,7 +1469,7 @@ for a connection: SELECT 1"
         let mut statements = String::new();
         while let Some(message) = written.recv().await {
             if let Message::Statement(statement) = message {
-                statements.push_str(&String::from_utf8(statement)?);
+                statements.push_str(&String::from_utf8(statement.sql)?);
             }
         }
         Ok(statements)

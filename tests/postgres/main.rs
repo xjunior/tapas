@@ -12,6 +12,7 @@ use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
+mod board;
 mod forecast;
 mod init;
 mod lint;

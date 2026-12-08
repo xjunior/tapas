@@ -60,7 +60,7 @@ impl Board {
             samplers: (0..samplers).map(|_| Counters::default()).collect(),
             capture: AtomicBool::new(false),
             log: Mutex::default(),
-            activity: Arc::default(),
+            activity: Arc::new(Activity::new_with_samplers(samplers)),
         }
     }
 
