@@ -362,8 +362,7 @@ pub struct Finished {
 /// that looks like a full sample.
 #[must_use = "call `finish` to wait for the statements and keep or discard them"]
 pub struct SqlFile {
-    path: PathBuf,
-    partial: PathBuf,
+    file: PartialFile,
     thread: JoinHandle<Result<()>>,
     stop: Stop,
 }
@@ -381,10 +380,8 @@ impl SqlFile {
     ) -> Result<(Self, mpsc::Sender<Message>)> {
         use std::io::Write;
 
-        let encoding = Encoding::for_path(path);
-        let partial = PathBuf::from(format!("{}.partial", path.display()));
-        let file =
-            File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
+        let (partial, file) = PartialFile::create(path)?;
+        let encoding = partial.encoding;
         let (sender, receiver) = mpsc::channel::<Message>(QUEUE);
         let header = sql::file_header(dialect);
         let footer = sql::file_footer(dialect, tables);
@@ -400,8 +397,7 @@ impl SqlFile {
                         write_statements(out, header, &footer, receiver, &report, &stop)?.flush()?
                     }
                     Encoding::Gzip => {
-                        let gzip = GzEncoder::new(out, Compression::fast());
-                        write_statements(gzip, header, &footer, receiver, &report, &stop)?
+                        write_statements(gzip(out), header, &footer, receiver, &report, &stop)?
                             .finish()?
                             .flush()?
                     }
@@ -412,8 +408,7 @@ impl SqlFile {
 
         Ok((
             Self {
-                path: path.to_path_buf(),
-                partial,
+                file: partial,
                 thread,
                 stop,
             },
@@ -436,6 +431,37 @@ impl SqlFile {
             .thread
             .join()
             .expect("the SQL writer thread only returns errors, it doesn't panic");
+        self.file.finish(written, outcome)
+    }
+}
+
+/// A file that appears at its path whole or not at all. It's written to `<path>.partial` and
+/// moved to `path` only when kept, so a failed write never leaves something that looks whole.
+/// What goes in it is gzipped when `path` ends in `.gz`, in any case.
+pub(crate) struct PartialFile {
+    path: PathBuf,
+    partial: PathBuf,
+    /// How to encode what goes in the file.
+    pub(crate) encoding: Encoding,
+}
+
+impl PartialFile {
+    /// Creates `<path>.partial`, and returns it with the file to write to.
+    pub(crate) fn create(path: &Path) -> Result<(Self, File)> {
+        let partial = PathBuf::from(format!("{}.partial", path.display()));
+        let file =
+            File::create(&partial).with_context(|| format!("creating {}", partial.display()))?;
+        let created = Self {
+            path: path.to_path_buf(),
+            partial,
+            encoding: Encoding::for_path(path),
+        };
+        Ok((created, file))
+    }
+
+    /// Moves the file to its path when it was `written` and the `outcome` is `Keep`, or else
+    /// removes it. Returns why writing failed, if it did.
+    pub(crate) fn finish(self, written: Result<()>, outcome: Outcome) -> Result<()> {
         let keep = match outcome {
             Outcome::Keep => written.is_ok(),
             Outcome::Discard => false,
@@ -450,9 +476,15 @@ impl SqlFile {
     }
 }
 
-/// How a `SqlFile` encodes what it writes.
+/// Wraps `out` in gzip at the level every file tapas writes uses: fast, since a sample can be
+/// large and is read once.
+pub(crate) fn gzip<W: io::Write>(out: W) -> GzEncoder<W> {
+    GzEncoder::new(out, Compression::fast())
+}
+
+/// How a `PartialFile` encodes what it writes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Encoding {
+pub(crate) enum Encoding {
     /// Plain SQL text.
     Plain,
     /// Gzipped SQL text, for a path that ends in `.gz`.
