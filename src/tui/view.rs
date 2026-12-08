@@ -1549,7 +1549,11 @@ mod tests {
             running_for: Duration::from_secs(125),
         }));
         assert!(commit.contains("committing for 2m05s"), "{commit:?}");
-        assert!(now(None).contains("idle"));
+        let idle = now(None);
+        assert!(
+            idle.contains("idle"),
+            "a writer with no work is idle: {idle:?}"
+        );
     }
 
     #[test]
@@ -1570,7 +1574,13 @@ mod tests {
             commits: Commits::PerTable,
             ..Writer::default()
         };
-        assert!(commit_line(per_table).is_some_and(|line| line.contains("none yet")));
+        let before_any = commit_line(per_table);
+        assert!(
+            before_any
+                .as_deref()
+                .is_some_and(|line| line.contains("none yet")),
+            "a target that commits per table says none has yet: {before_any:?}"
+        );
         let committed = Writer {
             last_commit: Some(LastCommit {
                 ended_ago: Duration::from_secs(12),
@@ -1598,8 +1608,12 @@ mod tests {
             commits: Commits::AtTheEnd,
             ..Writer::default()
         };
+        let end_only = commit_line(at_the_end);
         assert!(
-            commit_line(at_the_end).is_some_and(|line| line.contains("once, when the run ends"))
+            end_only
+                .as_deref()
+                .is_some_and(|line| line.contains("once, when the run ends")),
+            "a target that commits once says when: {end_only:?}"
         );
     }
 
