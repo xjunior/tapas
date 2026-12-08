@@ -900,17 +900,21 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
             side,
             dialect: dialect.unwrap_or(Dialect::MySql),
         }),
-        (Some(Cause::StatementTimeout), Some(Side::Source))
-            if dialect == Some(Dialect::Postgres)
+        (Some(Cause::StatementTimeout), Some(side)) => {
+            // A Postgres source query that waited long for the target likely timed out for it.
+            if side == Side::Source
+                && dialect == Some(Dialect::Postgres)
                 && let Some(waited) = waited(notes)
-                && waited >= NOTABLE_WAIT =>
-        {
-            hints.push(Hint::TimeoutAfterWaiting(waited));
+                && waited >= NOTABLE_WAIT
+            {
+                hints.push(Hint::TimeoutAfterWaiting(waited));
+            } else {
+                hints.push(Hint::StatementTimeout {
+                    side,
+                    dialect: dialect.unwrap_or(Dialect::MySql),
+                });
+            }
         }
-        (Some(Cause::StatementTimeout), Some(side)) => hints.push(Hint::StatementTimeout {
-            side,
-            dialect: dialect.unwrap_or(Dialect::MySql),
-        }),
         (Some(Cause::LockWait), Some(_)) => hints.push(Hint::LockWait),
         (Some(Cause::Deadlock), Some(_)) => hints.push(Hint::Deadlock),
         (Some(Cause::ReadOnly), Some(side)) => hints.push(Hint::ReadOnly(side)),
