@@ -10,6 +10,7 @@ mod prepare;
 mod select;
 #[cfg(test)]
 mod tests;
+mod update;
 
 pub use dialect::{
     Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
@@ -23,3 +24,7 @@ pub use prepare::{
     postgres_definition, truncate_tables,
 };
 pub use select::{Allowed, Dep, sampler_queries};
+pub use update::{
+    DONE_TABLE, KeyRange, begin, create_done_table, done_tables_query, note_done, set_secret,
+    slice_end_query, update,
+};
