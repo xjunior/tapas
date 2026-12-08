@@ -200,23 +200,41 @@ fn explain_is_refused_before_anything_is_read_without_a_source_or_mysql() {
 }
 
 #[test]
-fn plan_without_a_source_prints_no_forecast() {
-    let config = env::temp_dir().join(format!("tapas-cli-forecast-{}.yml", std::process::id()));
-    fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
+fn plan_without_a_source_prints_no_forecast_and_says_it_read_no_foreign_keys() {
+    const USERS: &str = "samplers:\n  - table: users\n    limit: 10\n";
+    let note = "foreign keys: not read, since --source wasn't given";
+    let plan = |name: &str, yaml: &str, args: &[&str]| {
+        let config = env::temp_dir().join(format!("tapas-cli-{name}-{}.yml", std::process::id()));
+        fs::write(&config, yaml).expect("writes a config");
+        let output = tapas_command()
+            .arg("plan")
+            .arg(&config)
+            .args(args)
+            .output()
+            .expect("the tapas binary runs");
+        fs::remove_file(&config).expect("removes the config");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
 
-    let output = tapas_command()
-        .arg("plan")
-        .arg(&config)
-        .output()
-        .expect("the tapas binary runs");
-    fs::remove_file(&config).expect("removes the config");
-
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = plan("forecast", USERS, &[]);
     assert!(stdout.contains("users"), "the plan is printed: {stdout}");
     assert!(
         !stdout.contains("forecast:"),
         "nothing to estimate from: {stdout}"
+    );
+    assert!(
+        stdout.starts_with(note),
+        "following is the default: {stdout}"
+    );
+
+    let stdout = plan("fk-flag", USERS, &["--disable-foreign-keys"]);
+    assert!(!stdout.contains(note), "nothing to read: {stdout}");
+
+    let stdout = plan("fk-yaml", &format!("foreign_keys: false\n{USERS}"), &[]);
+    assert!(
+        !stdout.contains(note),
+        "the config turns it off too: {stdout}"
     );
 }
 
