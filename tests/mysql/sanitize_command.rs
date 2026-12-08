@@ -388,7 +388,10 @@ async fn a_dry_run_prints_the_sql_and_changes_nothing() -> Result<()> {
     let rules = config("dry", RULES)?;
     let before = db.texts("SELECT email FROM users ORDER BY id").await?;
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tapas"))
+    // nextest sets this at run time, remapped to where an unpacked archive put the binary.
+    let binary =
+        env::var("CARGO_BIN_EXE_tapas").unwrap_or_else(|_| env!("CARGO_BIN_EXE_tapas").to_string());
+    let output = std::process::Command::new(binary)
         .args(["sanitize", &rules, "--dry-run", "--target", &db.url])
         .env_remove("TAPAS_SANITIZE_SECRET")
         .output()?;
