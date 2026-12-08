@@ -637,9 +637,7 @@ pub async fn plan_command(
 ) -> Result<()> {
     let plan = &prepared.plan;
     let dialect = match source {
-        Some(url) => {
-            Dialect::from_url(url).context("--source must start with mysql:// or postgres://")?
-        }
+        Some(url) => dialect_of(url, "source")?,
         None => Dialect::MySql,
     };
     if prepared.foreign_keys_unread {
