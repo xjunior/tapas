@@ -18,7 +18,7 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Checkpoint, Conflict, Create, Message, Statement, Transaction};
+use crate::output::{Checkpoint, Conflict, Create, Message, OutputStopped, Statement, Transaction};
 use crate::plan::Plan;
 use crate::report::{self, Note};
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
@@ -475,17 +475,13 @@ fn send_checkpoint(
                 if let Some(activity) = &activity {
                     activity.commit_queued();
                 }
-                sent.map_err(|_| output_stopped())?;
+                sent.map_err(|_| OutputStopped)?;
                 Ok(Unit::Checkpoint)
             });
             Ok(())
         }
-        Err(TrySendError::Closed(_)) => Err(output_stopped()),
+        Err(TrySendError::Closed(_)) => Err(OutputStopped.into()),
     }
-}
-
-fn output_stopped() -> anyhow::Error {
-    anyhow!("the output stopped taking statements")
 }
 
 /// What a finished task did: extracted one sampler or a whole cycle of tables, or sent a
@@ -1068,7 +1064,7 @@ impl<'query> Batcher<'query> {
                 return Ok(());
             }
             Err(TrySendError::Full(message)) => message,
-            Err(TrySendError::Closed(_)) => return Err(output_stopped()),
+            Err(TrySendError::Closed(_)) => return Err(OutputStopped.into()),
         };
         if let Some(ticket) = self.ticket {
             ticket.waits_for_writer(true);
@@ -1080,7 +1076,7 @@ impl<'query> Batcher<'query> {
         if let Some(ticket) = self.ticket {
             ticket.waits_for_writer(false);
         }
-        sent.map_err(|_| output_stopped())?;
+        sent.map_err(|_| OutputStopped)?;
         context.report_queue();
         Ok(())
     }

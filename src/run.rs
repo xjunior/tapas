@@ -21,9 +21,9 @@ use crate::extract::{self, Options};
 use crate::init;
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
-use crate::output::{Create, Outcome, Output, Sink, Transaction};
+use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
-use crate::report::{self, Kept, Note};
+use crate::report::{self, Kept, Note, TwoFailures};
 use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
@@ -304,24 +304,30 @@ async fn run_on(
         Output::File(_) => Destination::File,
         Output::Database(_) => Destination::Database,
     };
+    // A writer that fails closes its queue. Watching for that stops the run at once, even while
+    // every query is still busy on the source and has nothing to send yet.
+    let watch = sender.clone();
     // Before the first row, so every table is ready for it.
     let prepared = tokio::select! {
         prepared = target_tables::prepare(
             &source, &tables, options.create, options.truncate, destination, &sender,
         ) => prepared,
         () = interrupt.first() => Err(Interrupted.into()),
+        () = watch.closed() => Err(OutputStopped.into()),
     };
     let extracted = match prepared {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
             () = interrupt.first() => Err(Interrupted.into()),
+            () = watch.closed() => Err(OutputStopped.into()),
         },
         Err(error) => {
-            // `finish` waits for every sender to drop.
             drop(sender);
             Err(error)
         }
     };
+    // `finish` waits for every sender to drop.
+    drop(watch);
     if let Some(board) = &board {
         board.activity().set_phase(Phase::Finishing);
     }
@@ -353,9 +359,7 @@ async fn run_on(
     )
     .await;
 
-    // A writer that fails stops taking statements, which fails the extraction too. Its own error
-    // says why, so it comes first.
-    let finished = written.and(extracted);
+    let finished = combine(written, extracted);
     // `main` prints the error after `close_display` gave the terminal back.
     finished.map_err(|error| {
         let kept = kept(output, dialect, &options);
@@ -367,6 +371,27 @@ async fn run_on(
             (None, Output::File(_)) => error,
         }
     })
+}
+
+/// The outcome of a run whose output ended with `written` and whose extraction ended with
+/// `extracted`. Of two failures, the one that stopped the run leads.
+fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
+    let Err(written) = written else {
+        return extracted;
+    };
+    let extracted = match extracted {
+        Ok(_) => return Err(written),
+        Err(extracted) => extracted,
+    };
+    // A writer that fails stops taking statements, which stops the extraction too.
+    if report::has::<OutputStopped>(&extracted) || report::has::<Interrupted>(&extracted) {
+        return Err(written);
+    }
+    if report::has::<Interrupted>(&written) {
+        return Err(extracted);
+    }
+    // The extraction failed on its own, before the writer did: a dead writer stops it at once.
+    Err(TwoFailures::new(extracted, written).into())
 }
 
 /// What a run that failed kept of what it wrote to `output`.
@@ -823,6 +848,53 @@ mod tests {
     use super::*;
     use crate::output::Transaction;
     use crate::report::render;
+
+    fn written(result: Result<()>) -> String {
+        match combine(result, Ok(7)) {
+            Ok(rows) => format!("ok {rows}"),
+            Err(error) => render(&error),
+        }
+    }
+
+    fn both(written: anyhow::Error, extracted: anyhow::Error) -> String {
+        render(&combine::<()>(Err(written), Err(extracted)).expect_err("both failed"))
+    }
+
+    #[test]
+    fn a_run_fails_with_whichever_side_stopped_it() {
+        assert_eq!(written(Ok(())), "ok 7");
+        assert_eq!(
+            written(Err(anyhow!("the target said no"))),
+            "Error: the target said no"
+        );
+        assert_eq!(
+            render(
+                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed")
+            ),
+            "Error: the source said no"
+        );
+        let stopped = anyhow::Error::new(OutputStopped).context("tapas.yml sampler #2 (orders)");
+        assert_eq!(
+            both(anyhow!("the target said no"), stopped),
+            "Error: the target said no",
+            "a writer that stopped says why itself"
+        );
+        assert_eq!(
+            both(anyhow!("the target said no"), Interrupted.into()),
+            "Error: the target said no",
+            "the writer failed while it rolled back after Ctrl+C"
+        );
+        assert_eq!(
+            both(Interrupted.into(), anyhow!("the source said no")),
+            "Error: the source said no",
+            "Ctrl+C while the writer rolled back doesn't hide why"
+        );
+        assert_eq!(
+            both(anyhow!("the target said no"), anyhow!("the source said no")),
+            "Error: the source said no\n\nalso: the target said no",
+            "the source failed first: otherwise its extraction would have stopped with the output"
+        );
+    }
 
     #[test]
     fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {

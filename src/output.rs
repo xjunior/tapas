@@ -84,6 +84,20 @@ pub enum Transaction {
     Table,
 }
 
+/// The error of a send to a writer that stopped taking statements, because it failed. Its own
+/// error says why.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputStopped;
+
+impl Display for OutputStopped {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("the output stopped taking statements")
+    }
+}
+
+impl std::error::Error for OutputStopped {}
+
 /// A statement for a writer to run, and what it holds. The writer tells an [`Activity`], when
 /// there is one, which rows it ran.
 #[derive(Debug, PartialEq)]

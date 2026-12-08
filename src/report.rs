@@ -319,6 +319,39 @@ pub fn note(error: anyhow::Error, note: Note) -> anyhow::Error {
     anyhow::Error::new(Noted { note, error })
 }
 
+/// Two failures of one run: the one that stopped it, and one that came of stopping. It reads as
+/// the first; [`render`] adds the second on a line of its own.
+#[must_use]
+#[derive(Debug)]
+pub struct TwoFailures {
+    first: anyhow::Error,
+    then: anyhow::Error,
+}
+
+impl TwoFailures {
+    pub fn new(first: anyhow::Error, then: anyhow::Error) -> Self {
+        Self { first, then }
+    }
+}
+
+impl Display for TwoFailures {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&*self.first, f)
+    }
+}
+
+impl StdError for TwoFailures {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.first.source()
+    }
+}
+
+/// Returns whether `error`, or an error it wraps, is an `E`. Of two failures, only the first
+/// counts.
+pub fn has<E: StdError + 'static>(error: &anyhow::Error) -> bool {
+    links_of(error).links.iter().any(|link| link.is::<E>())
+}
+
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cause {
@@ -765,24 +798,10 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
 /// what they wrap.
 #[must_use]
 pub fn render(error: &anyhow::Error) -> String {
-    let (links, notes) = links_of(error);
-    let at = links
-        .iter()
-        .find_map(|link| link.downcast_ref::<Located>())
-        .map(|located| &located.at);
-    let cause = cause_of(&links, at.map(|at| &at.step));
-    let mut shown: Vec<String> = links
-        .iter()
-        .filter(|link| !hidden(**link))
-        .map(ToString::to_string)
-        .collect();
-
-    let header = match at {
-        Some(at) if cause.is_some_and(Cause::lost) => at.lost(),
-        Some(at) => at.to_string(),
-        None if shown.is_empty() => error.to_string(),
-        None => shown.remove(0),
-    };
+    let links = links_of(error);
+    let at = located(&links.links);
+    let cause = cause_of(&links.links, at.map(|at| &at.step));
+    let (header, shown) = headline(error, &links.links, at, cause);
     let mut text = format!("Error: {header}");
     if !shown.is_empty() {
         text.push_str("\n\nCaused by:");
@@ -792,8 +811,11 @@ pub fn render(error: &anyhow::Error) -> String {
             write_indented(&mut text, cause, numbered.then_some(number));
         }
     }
+    if let Some(then) = links.then {
+        let _ = write!(text, "\n\nalso: {}", one_line(then));
+    }
     let parsing_url = error.downcast_ref::<ParsingUrl>().is_some();
-    let hints = hints(cause, at, &notes, parsing_url);
+    let hints = hints(cause, at, &links.notes, parsing_url);
     if !hints.is_empty() {
         text.push('\n');
     }
@@ -803,24 +825,85 @@ pub fn render(error: &anyhow::Error) -> String {
     text
 }
 
-/// Returns the links of `error`'s chain, outermost first, and the notes on it, which read as the
-/// error they wrap and so aren't links of their own.
-fn links_of(error: &anyhow::Error) -> (Vec<&(dyn StdError + 'static)>, Vec<&Note>) {
-    let mut links = Vec::new();
-    let mut notes = Vec::new();
+/// An error's chain, as [`links_of`] reads it.
+struct Links<'error> {
+    /// The links, outermost first.
+    links: Vec<&'error (dyn StdError + 'static)>,
+    /// The notes on them, which read as the error they wrap and so aren't links of their own.
+    notes: Vec<&'error Note>,
+    /// A failure that came after the one the links describe.
+    then: Option<&'error anyhow::Error>,
+}
+
+/// Returns the links of `error`'s chain, and its notes. Of two failures, the links are the
+/// first's.
+fn links_of(error: &anyhow::Error) -> Links<'_> {
+    let mut links = Links {
+        links: Vec::new(),
+        notes: Vec::new(),
+        then: None,
+    };
     let top: &(dyn StdError + Send + Sync + 'static) = error.as_ref();
     let mut next: Option<&(dyn StdError + 'static)> = Some(top);
     while let Some(link) = next {
-        if let Some(noted) = link.downcast_ref::<Noted>() {
-            notes.push(&noted.note);
-            let wrapped: &(dyn StdError + Send + Sync + 'static) = noted.error.as_ref();
-            next = Some(wrapped);
+        let wrapped = if let Some(noted) = link.downcast_ref::<Noted>() {
+            links.notes.push(&noted.note);
+            &noted.error
+        } else if let Some(two) = link.downcast_ref::<TwoFailures>() {
+            links.then = Some(&two.then);
+            &two.first
+        } else {
+            links.links.push(link);
+            next = link.source();
             continue;
-        }
-        links.push(link);
-        next = link.source();
+        };
+        let wrapped: &(dyn StdError + Send + Sync + 'static) = wrapped.as_ref();
+        next = Some(wrapped);
     }
-    (links, notes)
+    links
+}
+
+/// The place in `links`, if one says where the failure happened.
+fn located<'error>(links: &[&'error (dyn StdError + 'static)]) -> Option<&'error At> {
+    links
+        .iter()
+        .find_map(|link| link.downcast_ref::<Located>())
+        .map(|located| &located.at)
+}
+
+/// Returns the first line `error` shows, and the causes under it: the place when there is one,
+/// worded for a lost connection when that is the `cause`, or else the first link shown.
+fn headline(
+    error: &anyhow::Error,
+    links: &[&(dyn StdError + 'static)],
+    at: Option<&At>,
+    cause: Option<Cause>,
+) -> (String, Vec<String>) {
+    let mut shown: Vec<String> = links
+        .iter()
+        .filter(|link| !hidden(**link))
+        .map(ToString::to_string)
+        .collect();
+    let header = match at {
+        Some(at) if cause.is_some_and(Cause::lost) => at.lost(),
+        Some(at) => at.to_string(),
+        None if shown.is_empty() => error.to_string(),
+        None => shown.remove(0),
+    };
+    (header, shown)
+}
+
+/// `error` on one line: its first line and its causes, joined by `: `.
+fn one_line(error: &anyhow::Error) -> String {
+    let links = links_of(error);
+    let at = located(&links.links);
+    let cause = cause_of(&links.links, at.map(|at| &at.step));
+    let (header, shown) = headline(error, &links.links, at, cause);
+    let mut line = header;
+    for cause in shown {
+        let _ = write!(line, ": {cause}");
+    }
+    line.replace('\n', " ")
 }
 
 /// Writes `cause` as anyhow does: indented, after its number when there is one, with each
@@ -1448,6 +1531,55 @@ mod tests {
         assert!(
             shown.ends_with("\nhint: the target rolled back the whole run"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_second_failure_shows_on_one_line_after_the_first() {
+        let first = Err::<(), _>(reset())
+            .at(|| {
+                at(Step::Reading {
+                    table: "orders".to_string(),
+                })
+            })
+            .context("tapas.yml sampler #3 (orders)")
+            .expect_err("it failed");
+        let then = Err::<(), _>(reset())
+            .at(|| At {
+                side: Side::Target,
+                endpoint: endpoint(),
+                step: Step::CommittingRun,
+            })
+            .expect_err("it failed");
+        let error = note(
+            TwoFailures::new(first, then).into(),
+            Note::Kept(Kept::Nothing),
+        );
+        let shown = render(&error);
+        assert!(
+            shown.starts_with(
+                "Error: lost the connection to the source (mysql://db1:3306/shop) while reading \
+                 orders\n\
+                 \n\
+                 Caused by:\n    \
+                 0: tapas.yml sampler #3 (orders)\n    \
+                 1: Connection reset by peer\n\
+                 \n\
+                 also: lost the connection to the target (mysql://db1:3306/shop) while \
+                 committing the run: Connection reset by peer\n\
+                 \n\
+                 hint: the source server"
+            ),
+            "the first failure leads, with its hints: {shown}"
+        );
+        assert!(
+            shown.ends_with("then run again"),
+            "the hints are the first failure's, and a source's failure gets no note on what the \
+             target kept: {shown}"
+        );
+        assert!(
+            has::<io::Error>(&error),
+            "the first failure's cause is found"
         );
     }
 
