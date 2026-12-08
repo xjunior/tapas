@@ -6,6 +6,7 @@ use std::pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use mysql_async::consts::ColumnType;
 use mysql_async::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, Value};
 use tokio_postgres::SimpleQueryMessage;
 
@@ -570,7 +571,7 @@ async fn mysql_rows<S: RowSink>(
         .collect();
     let kinds: Vec<Kind> = columns
         .iter()
-        .map(|column| sql::mysql::column_kind(column.column_type(), column.character_set()))
+        .map(|column| column_kind(column.column_type(), column.character_set()))
         .collect();
     let mut sink = start(&names, &kinds)?;
 
@@ -673,6 +674,57 @@ async fn postgres_rows<S: RowSink>(
     })
 }
 
+/// The binary character set id, used by BLOB, BINARY and VARBINARY columns.
+const BINARY_CHARSET: u16 = 63;
+
+/// Picks how to write the values of a MySQL column with this type and character set.
+#[must_use]
+fn column_kind(column_type: ColumnType, charset: u16) -> Kind {
+    use ColumnType::*;
+    match column_type {
+        MYSQL_TYPE_TINY
+        | MYSQL_TYPE_SHORT
+        | MYSQL_TYPE_LONG
+        | MYSQL_TYPE_INT24
+        | MYSQL_TYPE_LONGLONG
+        | MYSQL_TYPE_FLOAT
+        | MYSQL_TYPE_DOUBLE
+        | MYSQL_TYPE_DECIMAL
+        | MYSQL_TYPE_NEWDECIMAL
+        | MYSQL_TYPE_YEAR => Kind::Number,
+        MYSQL_TYPE_BIT | MYSQL_TYPE_GEOMETRY => Kind::Binary,
+        // These report the binary charset but are written as text.
+        MYSQL_TYPE_DATE
+        | MYSQL_TYPE_NEWDATE
+        | MYSQL_TYPE_TIME
+        | MYSQL_TYPE_TIME2
+        | MYSQL_TYPE_DATETIME
+        | MYSQL_TYPE_DATETIME2
+        | MYSQL_TYPE_TIMESTAMP
+        | MYSQL_TYPE_TIMESTAMP2
+        | MYSQL_TYPE_JSON => Kind::Text,
+        MYSQL_TYPE_VARCHAR
+        | MYSQL_TYPE_VAR_STRING
+        | MYSQL_TYPE_STRING
+        | MYSQL_TYPE_ENUM
+        | MYSQL_TYPE_SET
+        | MYSQL_TYPE_TINY_BLOB
+        | MYSQL_TYPE_MEDIUM_BLOB
+        | MYSQL_TYPE_LONG_BLOB
+        | MYSQL_TYPE_BLOB
+        | MYSQL_TYPE_VECTOR
+        | MYSQL_TYPE_TYPED_ARRAY
+        | MYSQL_TYPE_NULL
+        | MYSQL_TYPE_UNKNOWN => {
+            if charset == BINARY_CHARSET {
+                Kind::Binary
+            } else {
+                Kind::Text
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +783,29 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert_eq!(keys["memberships"], ["tenant_id", "user_id"]);
         assert_eq!(keys["users"], ["id"]);
+    }
+
+    #[test]
+    fn picks_kinds() {
+        assert_eq!(
+            column_kind(ColumnType::MYSQL_TYPE_LONGLONG, 63),
+            Kind::Number
+        );
+        assert_eq!(
+            column_kind(ColumnType::MYSQL_TYPE_NEWDECIMAL, 63),
+            Kind::Number
+        );
+        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_DATETIME, 63), Kind::Text);
+        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_JSON, 63), Kind::Text);
+        assert_eq!(
+            column_kind(ColumnType::MYSQL_TYPE_VAR_STRING, 255),
+            Kind::Text
+        );
+        assert_eq!(
+            column_kind(ColumnType::MYSQL_TYPE_VAR_STRING, 63),
+            Kind::Binary
+        );
+        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_BLOB, 63), Kind::Binary);
+        assert_eq!(column_kind(ColumnType::MYSQL_TYPE_BIT, 63), Kind::Binary);
     }
 }

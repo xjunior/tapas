@@ -4,7 +4,7 @@ mod dialect;
 mod fake;
 mod insert;
 mod kind;
-pub mod mysql;
+mod mysql;
 mod postgres;
 mod prepare;
 mod select;
