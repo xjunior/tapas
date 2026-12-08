@@ -2,6 +2,16 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0](https://github.com/xjunior/tapas/compare/v2.0.0...v2.1.0) (2026-12-08)
+
+
+### Features
+
+* add --truncate, --create and --force-create for a target ([#60](https://github.com/xjunior/tapas/issues/60)) ([79ae778](https://github.com/xjunior/tapas/commit/79ae7784fcf0046def493d4bcb52ed26e77720fe))
+* add tapas sanitize to sanitize a database in place ([#63](https://github.com/xjunior/tapas/issues/63)) ([4bf7400](https://github.com/xjunior/tapas/commit/4bf74005a347a7bf15218250bd53c76f4f4a1b4c))
+* let --on-conflict apply to a SQL file ([#61](https://github.com/xjunior/tapas/issues/61)) ([85fbb73](https://github.com/xjunior/tapas/commit/85fbb73cee6acceeb0bb665e7b855ad367d05a2f))
+* show the writer on the Activity tab and fix a scheduler stall ([#64](https://github.com/xjunior/tapas/issues/64)) ([f32d622](https://github.com/xjunior/tapas/commit/f32d622848a179adb018fac355e3e8db1db861b3))
+
 ## [2.0.0](https://github.com/xjunior/tapas/compare/v1.7.0...v2.0.0) (2026-12-04)
 
 
