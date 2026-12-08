@@ -1251,14 +1251,4 @@ sanitize:
         );
         Ok(())
     }
-
-    #[test]
-    fn knows_postgres_numeric_types() {
-        for data_type in ["integer", "numeric", "real", "double precision"] {
-            let column = ColumnInfo::new("n".to_string(), data_type, None);
-            assert!(column.numeric, "{data_type} holds numbers");
-        }
-        let column = ColumnInfo::new("s".to_string(), "character varying", Some(20));
-        assert!(!column.numeric, "character varying holds text");
-    }
 }

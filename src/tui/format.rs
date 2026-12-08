@@ -36,3 +36,27 @@ pub(super) fn clock(elapsed: Duration) -> String {
         seconds % 60
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_fill_in_proportion_and_never_overflow() {
+        assert_eq!(bar(0.0, 10), "░░░░░░░░░░");
+        assert_eq!(bar(0.5, 10), "█████░░░░░");
+        assert_eq!(bar(1.0, 10), "██████████");
+        assert_eq!(bar(7.0, 4), "████", "more than all is all");
+        assert_eq!(bar(-1.0, 4), "░░░░", "less than nothing is nothing");
+    }
+
+    #[test]
+    fn numbers_get_commas_and_the_clock_counts_hours() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1_000), "1,000");
+        assert_eq!(thousands(1_284_903), "1,284,903");
+        assert_eq!(clock(Duration::from_secs(161)), "00:02:41");
+        assert_eq!(clock(Duration::from_secs(3_600 * 26 + 5)), "26:00:05");
+    }
+}

@@ -16,7 +16,7 @@ mod board;
 mod forecast;
 mod init;
 mod lint;
-mod prepare;
+mod make_ready;
 mod sanitize_command;
 mod sanitize_fakes;
 

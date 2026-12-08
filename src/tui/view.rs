@@ -17,10 +17,6 @@ use super::{activity_view, tables_view};
 use crate::plan::summarize_cycles;
 use crate::progress::activity::Snapshot;
 use crate::progress::board::{SamplerProgress, Summary};
-// The tests found these through this module's imports before the Activity tab moved out, and
-// do until they're fitted to the split.
-#[cfg(test)]
-use crate::progress::activity::{Busy, Work};
 
 const TOTAL_BAR: usize = 30;
 const HELP: &str = " type to filter · tab views · ↑↓ move · enter open · esc close/clear · ctrl+c stop (rolls back)";
@@ -147,8 +143,10 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
-    use crate::activity::{Commits, Finished, InFlight, LastCommit, Phase, QueryState, Writer};
-    use crate::board::State;
+    use crate::progress::activity::{
+        Busy, Commits, Finished, InFlight, LastCommit, Phase, QueryState, Work, Writer,
+    };
+    use crate::progress::board::State;
     use crate::tui::model::{SamplerInfo, TableInfo};
 
     fn sampler(state: State, queries: u64, queries_done: u64, written: u64) -> SamplerProgress {
@@ -1069,24 +1067,5 @@ mod tests {
     fn an_idle_activity_tab_says_no_query_runs() {
         let text = activity_screen(&mut App::default(), &Snapshot::default());
         assert!(text.contains("No queries in flight"), "{text}");
-    }
-
-    #[test]
-    fn bars_fill_in_proportion_and_never_overflow() {
-        assert_eq!(bar(0.0, 10), "░░░░░░░░░░");
-        assert_eq!(bar(0.5, 10), "█████░░░░░");
-        assert_eq!(bar(1.0, 10), "██████████");
-        assert_eq!(bar(7.0, 4), "████", "more than all is all");
-        assert_eq!(bar(-1.0, 4), "░░░░", "less than nothing is nothing");
-    }
-
-    #[test]
-    fn numbers_get_commas_and_the_clock_counts_hours() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1_000), "1,000");
-        assert_eq!(thousands(1_284_903), "1,284,903");
-        assert_eq!(clock(Duration::from_secs(161)), "00:02:41");
-        assert_eq!(clock(Duration::from_secs(3_600 * 26 + 5)), "26:00:05");
     }
 }

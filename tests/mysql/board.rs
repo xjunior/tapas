@@ -7,9 +7,9 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::activity::{Commits, Phase, QueryState, Snapshot};
-use tapas::board::{Board, SamplerProgress, State, Summary};
 use tapas::output::Transaction;
+use tapas::progress::activity::{Commits, Phase, QueryState, Snapshot};
+use tapas::progress::board::{Board, SamplerProgress, State, Summary};
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, url};

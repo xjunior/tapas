@@ -609,9 +609,9 @@ fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::advice::lint::schema_warnings;
     use crate::config::{ColumnRef, Columns, Config};
-    use crate::lint::schema_warnings;
-    use crate::plan::{ForeignKey, Plan};
+    use crate::plan::Plan;
     use crate::schema::{SourceColumn, SourceTable};
 
     fn table(columns: &[(&str, &str)], primary_key: &[&str], rows: Option<u64>) -> SourceTable {

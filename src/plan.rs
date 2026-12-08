@@ -7,8 +7,7 @@ use std::fmt::Display;
 use anyhow::{Result, bail};
 
 use crate::config::{ColumnRef, Columns, Config, Sampler, Sanitize};
-// Also re-exported until the tests import it from `schema`.
-pub(crate) use crate::schema::ForeignKey;
+use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::sql::{self, Allowed, Dep, Dialect};
 

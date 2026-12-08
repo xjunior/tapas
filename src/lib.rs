@@ -34,13 +34,6 @@ pub use run::{
 pub use schema::ForeignKey;
 pub use since::Since;
 
-// The old paths, until the tests use `progress`.
-pub use progress::{activity, board};
-
-// The old path a unit test uses, until it uses `advice`.
-#[cfg(test)]
-use advice::lint;
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -61,8 +54,6 @@ mod tests {
     /// What only code that does I/O names: the modules that talk to a database, a file, the
     /// terminal or the signals, the runtime, the drivers and the screen.
     const IO: &[&str] = &[
-        "crate::activity",
-        "crate::board",
         "crate::extract",
         "crate::interrupt",
         "crate::output",
