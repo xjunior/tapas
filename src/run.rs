@@ -1,15 +1,13 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use futures_util::{StreamExt, TryStreamExt, stream};
 
 use crate::activity::Phase;
@@ -21,7 +19,9 @@ use crate::extract::{self, Options};
 use crate::init;
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
-use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
+use crate::output::{
+    self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
+};
 use crate::plan::{ForeignKey, Plan};
 use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
 use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
@@ -825,19 +825,19 @@ pub async fn sanitize_command(
     })
 }
 
-/// Writes `text` to `path`, gzipped when it ends in `.gz`.
+/// Writes `text` to `path` the way a run's `--output` is written: through `<path>.partial`, and
+/// gzipped when `path` ends in `.gz`, in any case.
 fn write_script(path: &Path, text: &str) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let written = if path.extension().is_some_and(|extension| extension == "gz") {
-        let mut encoder = GzEncoder::new(file, Compression::default());
-        encoder
-            .write_all(text.as_bytes())
-            .and_then(|()| encoder.finish().map(drop))
-    } else {
-        let mut file = file;
-        file.write_all(text.as_bytes())
+    let (partial, mut file) = PartialFile::create(path)?;
+    let written = match partial.encoding {
+        Encoding::Plain => file.write_all(text.as_bytes()),
+        Encoding::Gzip => {
+            let mut out = output::gzip(file);
+            out.write_all(text.as_bytes())
+                .and_then(|()| out.finish().map(drop))
+        }
     };
-    written.with_context(|| format!("writing {}", path.display()))
+    partial.finish(written.map_err(anyhow::Error::from), Outcome::Keep)
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads

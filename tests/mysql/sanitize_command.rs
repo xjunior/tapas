@@ -1,9 +1,11 @@
 //! `tapas sanitize` against a real MySQL server: in place, as a script, and when it fails.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::{env, fs, process};
 
 use anyhow::Result;
+use flate2::read::GzDecoder;
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
 use tapas::report::render;
@@ -189,6 +191,34 @@ async fn the_same_secret_makes_the_same_fakes_and_another_does_not() -> Result<(
     assert_eq!(emails[0], emails[1], "same secret");
     assert_ne!(emails[0], emails[2], "another secret");
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_ending_in_gz_in_any_case_is_gzipped_and_leaves_no_partial_file() -> Result<()> {
+    let Some(base) = url() else { return Ok(()) };
+    let rules = config("script-gz", RULES)?;
+    let scripted = Fixture::new(&base, "script_gz").await?;
+    let path = env::temp_dir().join(format!("tapas-sanitize-{}.sql.GZ", process::id()));
+    let partial = PathBuf::from(format!("{}.partial", path.display()));
+
+    tapas::sanitize_command(&[rules], &scripted.url, &Mode::File(path.clone()), false, 7).await?;
+    let written = fs::read(&path)?;
+    fs::remove_file(&path)?;
+    assert!(
+        written.starts_with(&[0x1f, 0x8b]),
+        "a path ending in .GZ gets gzip, not plain text"
+    );
+    let mut script = String::new();
+    GzDecoder::new(written.as_slice()).read_to_string(&mut script)?;
+    assert!(
+        script.contains("SET @tapas_secret = '<your secret>';"),
+        "{script}"
+    );
+    assert!(
+        !partial.exists(),
+        "the script was written whole, then moved"
+    );
+    scripted.finish().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

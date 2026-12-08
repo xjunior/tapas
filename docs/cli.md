@@ -712,7 +712,7 @@ It is destructive, so it makes you say what to do with the SQL. Choose one of th
 | --- | --- |
 | `--yes` | Run the `UPDATE`s on `--target`. This changes its data for good, and needs `--secret`. |
 | `--dry-run` | Print the SQL that `--yes` would run to stdout, and change nothing. |
-| `-o`, `--output <FILE>` | Write the SQL to a script you run later, gzipped when the path ends in `.gz`. |
+| `-o`, `--output <FILE>` | Write the SQL to a script you run later. It lands on disk like a run's [`--output`](#the-output): through `<FILE>.partial`, gzipped when the path ends in `.gz`. |
 
 | Option | Meaning |
 | --- | --- |
