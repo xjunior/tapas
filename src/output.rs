@@ -38,7 +38,7 @@ impl Display for Output {
         match self {
             Output::File(path) => write!(f, "{}", path.display()),
             Output::Database(url) => {
-                let location = Endpoint::parse(url).map(|endpoint| endpoint.location());
+                let location = Endpoint::parse(url).and_then(|endpoint| endpoint.location());
                 f.write_str(location.as_deref().unwrap_or("the target database"))
             }
         }
