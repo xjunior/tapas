@@ -3,6 +3,7 @@
 use std::{env, fs, process};
 
 use anyhow::Result;
+use tapas::report::render;
 use tapas::rewrite::Mode;
 use tokio_postgres::Client;
 
@@ -172,6 +173,43 @@ async fn refuses_a_column_that_a_foreign_key_follows() -> Result<()> {
             .to_string()
             .contains("orders.user_id can't be sanitized, because a reference follows it"),
         "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_schema_has_nothing_to_sanitize_and_says_which_schema_tapas_reads() -> Result<()> {
+    let Some(base) = url() else { return Ok(()) };
+    let database = "tapas_sanitize_pg_empty";
+    let admin = connect(&format!("{base}/postgres")).await?;
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {database}"))
+        .await?;
+    admin
+        .batch_execute(&format!("CREATE DATABASE {database}"))
+        .await?;
+    let error = tapas::sanitize_command(
+        &[config("pg_empty", RULES)?],
+        &format!("{base}/{database}"),
+        &apply("k"),
+        false,
+        7,
+    )
+    .await
+    .expect_err("there are no tables");
+    let message = render(&error);
+    assert!(
+        message.ends_with(&format!(
+            "/{database}) has no tables, so there is nothing to sanitize\n\
+             \n\
+             hint: tapas reads the tables of current_schema(); for another schema, add \
+             ?options=-c%20search_path%3Dapp to the URL"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.starts_with("Error: the target (postgres://"),
+        "{message}"
     );
     Ok(())
 }

@@ -7,6 +7,7 @@ use std::{env, fs, process};
 use anyhow::{Context, Result, bail};
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
+use tapas::report::render;
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, recreate, scalar, url};
@@ -273,9 +274,12 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Only this test's target: another test's lock wait would send the signal too early.
     wait_for(
         &mut connection,
-        "SELECT COUNT(*) FROM performance_schema.data_lock_waits",
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = 'tapas_interrupt_target'",
         |waiting| waiting > 0,
     )
     .await?;
@@ -296,8 +300,15 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         "tapas exits with an error instead of dying to the signal: {stderr}"
     );
     assert!(
-        stderr.contains("interrupted"),
-        "says why it stopped: {stderr}"
+        stderr.contains(
+            "Error: interrupted by Ctrl+C; the target rolled back everything: no table had \
+             committed before the run stopped"
+        ),
+        "says why it stopped and what was kept: {stderr}"
+    );
+    assert!(
+        !stderr.contains("writing to the target"),
+        "Ctrl+C isn't a write that failed: {stderr}"
     );
 
     assert_eq!(
@@ -378,10 +389,24 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
     let finished = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .context("tapas hung after the target closed its connection")??;
-    let message = format!("{:#}", finished.expect_err("the target went away"));
+    let message = render(&finished.expect_err("the target went away"));
     assert!(
-        message.contains("writing to the target") && message.contains("connection closed"),
+        message.starts_with(&format!(
+            "Error: lost the connection to the target (mysql://{}/tapas_dropped_target) while \
+             writing users\n",
+            base.rsplit('@').next().expect("the URL has a host")
+        )),
         "says the target's connection closed: {message}"
+    );
+    assert!(!message.contains(&base), "no user or password: {message}");
+    assert!(
+        message.ends_with(
+            "\n\nhint: the target server, or something between, closed the connection: a KILL, a \
+             restart or a network drop. Check the target's error log\n\
+             hint: the target rolled back everything: no table had committed before the run \
+             stopped"
+        ),
+        "says what to check and what was kept: {message}"
     );
 
     // The source still sends the rest of the cut-off query, which would hold up the DROP.
@@ -393,6 +418,284 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
     }
     connection
         .query_drop("DROP DATABASE tapas_dropped_source; DROP DATABASE tapas_dropped_target")
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let mut connection = connect(&base).await?;
+    for database in ["tapas_packet_source", "tapas_packet_target"] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name VARCHAR(255))"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop(
+            "INSERT INTO tapas_packet_source.users VALUES (1, REPEAT('a', 255)), \
+             (2, REPEAT('b', 255)), (3, REPEAT('c', 255)), (4, REPEAT('d', 255)), \
+             (5, REPEAT('e', 255))",
+        )
+        .await?;
+    // The client refuses a packet over its limit, which the URL sets as low as it goes. With
+    // --debug, the rows aren't run again on the connection the refusal closed.
+    for debug in [false, true] {
+        let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+        let target = Output::Database(format!(
+            "{base}/tapas_packet_target?max_allowed_packet=1024"
+        ));
+        let error = tapas::run(
+            Plan::try_new(config, None)?,
+            &format!("{base}/tapas_packet_source"),
+            1,
+            &target,
+            Options {
+                debug,
+                ..Options::default()
+            },
+        )
+        .await
+        .expect_err("five wide rows don't fit in 1024 bytes");
+        let message = render(&error);
+        let server = base.rsplit('@').next().expect("the URL has a host");
+        assert!(
+            message.starts_with(&format!(
+                "Error: writing users to the target (mysql://{server}/tapas_packet_target)\n"
+            )),
+            "debug {debug}: {message}"
+        );
+        assert_eq!(
+            message
+                .matches("Packet is larger than max_allowed_packet")
+                .count(),
+            1,
+            "debug {debug}: {message}"
+        );
+        assert!(
+            !message.contains("Connection to the server is closed"),
+            "debug {debug}: {message}"
+        );
+        assert!(
+            message.contains(
+                "\nhint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or \
+                 --batch-rows, or raise max_allowed_packet on the target"
+            ),
+            "debug {debug}: {message}"
+        );
+    }
+
+    connection
+        .query_drop("DROP DATABASE tapas_packet_source; DROP DATABASE tapas_packet_target")
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+/// Takes about 15 seconds: the source's query has to wait more than ten seconds for the target
+/// before its connection is killed, which is when the hint blames the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_lost_while_it_waited_for_the_target_blames_the_target() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let (source, target) = ("tapas_stall_source", "tapas_stall_target");
+    let mut connection = connect(&base).await?;
+    for database in [source, target] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.users (id BIGINT PRIMARY KEY, name TEXT)"
+            ))
+            .await?;
+    }
+    // 40 MB of rows: far more than the writer's queue and the sockets' buffers hold, so the
+    // source is still sending when its session is killed.
+    connection
+        .query_drop(format!(
+            "SET SESSION cte_max_recursion_depth = 40000;
+             INSERT INTO {source}.users
+               WITH RECURSIVE n (id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 40000)
+               SELECT id, REPEAT('a', 1000) FROM n;"
+        ))
+        .await?;
+
+    // Another session holds an uncommitted user 1, so the writer's first INSERT waits for it,
+    // its queue fills, and the query waits for room.
+    let mut blocker = connect(&base).await?;
+    blocker
+        .query_drop(format!(
+            "START TRANSACTION; INSERT INTO {target}.users VALUES (1, 'held')"
+        ))
+        .await?;
+
+    let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source_url = format!("{base}/{source}");
+    let output = Output::Database(format!("{base}/{target}"));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 1, &output, options).await });
+
+    let waits = format!(
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l \
+           ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = '{target}'"
+    );
+    wait_for(&mut connection, &waits, |waiting| waiting > 0).await?;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let ids: Vec<u64> = connection
+        .query(format!(
+            "SELECT id FROM information_schema.processlist WHERE db = '{source}'"
+        ))
+        .await?;
+    for id in ids {
+        connection.query_drop(format!("KILL {id}")).await?;
+    }
+    blocker.query_drop("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung after the source closed its connection")??;
+    let message = render(&finished.expect_err("the source went away"));
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (mysql://{server}/{source}) while reading \
+             users\n"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains("\nhint: before this, the query waited 1")
+            && message.contains("s at once for the target to take its rows."),
+        "blames the wait for the target: {message}"
+    );
+
+    blocker.disconnect().await?;
+    connection
+        .query_drop(format!("DROP DATABASE {source}; DROP DATABASE {target}"))
+        .await?;
+    connection.disconnect().await?;
+    Ok(())
+}
+
+/// Once the run fails, the writer runs nothing it still has queued: not the rows, and not the
+/// commit of a table that finished before the failure but waited behind a slow statement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_commits_nothing_it_still_had_queued() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let (source, target) = ("tapas_stop_source", "tapas_stop_target");
+    let mut connection = connect(&base).await?;
+    for database in [source, target] {
+        recreate(&mut connection, database).await?;
+        connection
+            .query_drop(format!(
+                "CREATE TABLE {database}.early (id BIGINT PRIMARY KEY);
+                 CREATE TABLE {database}.queued (id BIGINT PRIMARY KEY, early_id BIGINT);
+                 CREATE TABLE {database}.sleeper (id BIGINT PRIMARY KEY);"
+            ))
+            .await?;
+    }
+    connection
+        .query_drop(format!(
+            "INSERT INTO {source}.early VALUES (1), (2), (3);
+             INSERT INTO {source}.queued VALUES (1, 1), (2, 1), (3, 2), (4, 3), (5, 3);
+             INSERT INTO {source}.sleeper VALUES (1);"
+        ))
+        .await?;
+
+    // Another session holds an uncommitted queued 1, so the writer waits on it once early has
+    // committed, while the rest of queued and its commit wait in the queue behind it.
+    let mut blocker = connect(&base).await?;
+    blocker
+        .query_drop(format!(
+            "START TRANSACTION; INSERT INTO {target}.queued VALUES (1, 0)"
+        ))
+        .await?;
+
+    // sleeper's query sits in the source until it is killed: the failure.
+    let config: Config = "samplers:
+  - table: early
+    limit: all
+  - table: queued
+    of:
+      early_id: early.id
+  - table: sleeper
+    where: SLEEP(60) = 0
+    limit: all
+"
+    .parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source_url = format!("{base}/{source}");
+    let output = Output::Database(format!("{base}/{target}"));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 3, &output, options).await });
+
+    let waits = format!(
+        "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+         JOIN performance_schema.data_locks l \
+           ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+         WHERE l.OBJECT_SCHEMA = '{target}'"
+    );
+    wait_for(&mut connection, &waits, |waiting| waiting > 0).await?;
+    // Let queued finish reading, so its commit is queued too.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let sleepers: Vec<u64> = connection
+        .query(format!(
+            "SELECT id FROM information_schema.processlist \
+             WHERE db = '{source}' AND info LIKE '%SLEEP(60)%'"
+        ))
+        .await?;
+    assert_eq!(sleepers.len(), 1, "sleeper's query runs");
+    connection
+        .query_drop(format!("KILL {}", sleepers[0]))
+        .await?;
+    // Let tapas see the failure, then free the statement the writer is stuck on.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    blocker.query_drop("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung after the source failed")??;
+    let message = render(&finished.expect_err("the source failed"));
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (mysql://{server}/{source}) while reading \
+             sleeper\n"
+        )),
+        "the source's failure, not the output's: {message}"
+    );
+    let count = |table: &str| format!("SELECT COUNT(*) FROM {target}.{table}");
+    assert_eq!(
+        scalar(&mut connection, &count("early")).await?,
+        3,
+        "early committed before the failure, so it stays"
+    );
+    assert_eq!(
+        scalar(&mut connection, &count("queued")).await?,
+        0,
+        "queued's commit waited in the queue when the run failed, so it never ran"
+    );
+
+    blocker.disconnect().await?;
+    connection
+        .query_drop(format!("DROP DATABASE {source}; DROP DATABASE {target}"))
         .await?;
     connection.disconnect().await?;
     Ok(())

@@ -6,6 +6,7 @@ use std::{env, fs, process};
 use anyhow::Result;
 use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
+use tapas::report::render;
 use tapas::rewrite::Mode;
 
 use super::support::{connect, recreate, scalar, url};
@@ -312,7 +313,23 @@ async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails() -> R
     let error = tapas::sanitize_command(&[rules], &db.url, &apply("k"), false, 50_000)
         .await
         .expect_err("b_unique fails");
-    assert!(error.to_string().contains("Duplicate entry"), "{error:#}");
+    let message = render(&error);
+    let target = target_of(&db.url);
+    assert!(
+        message.starts_with(&format!(
+            "Error: sanitizing b_unique on the target ({target})\n\
+             \n\
+             Caused by:\n    \
+             0: running statement 2 of 2: UPDATE `b_unique` SET …\n    \
+             1: ERROR 1062 (23000): Duplicate entry"
+        )),
+        "{message}"
+    );
+    assert!(
+        message
+            .ends_with("\n\nhint: nothing was changed: --transaction run rolls back every table"),
+        "{message}"
+    );
     assert_eq!(
         scalar(
             &mut db.connection,
@@ -333,7 +350,7 @@ async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails() -> R
 async fn a_table_by_table_run_keeps_the_tables_it_finished() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
     let (mut db, rules) = failing(&base, "by_table").await?;
-    tapas::sanitize_command(
+    let error = tapas::sanitize_command(
         std::slice::from_ref(&rules),
         &db.url,
         &apply("k"),
@@ -342,6 +359,13 @@ async fn a_table_by_table_run_keeps_the_tables_it_finished() -> Result<()> {
     )
     .await
     .expect_err("b_unique fails");
+    let message = render(&error);
+    assert!(
+        message.ends_with(
+            "\n\nhint: a_first was committed and noted in _tapas_sanitized; a re-run skips it"
+        ),
+        "{message}"
+    );
     assert_eq!(
         scalar(
             &mut db.connection,
@@ -372,13 +396,58 @@ async fn refuses_a_rule_for_a_table_the_database_lacks() -> Result<()> {
     let error = tapas::sanitize_command(&[rules], &db.url, &apply("k"), false, 50_000)
         .await
         .expect_err("no table userz");
+    let target = target_of(&db.url);
     assert!(
-        error
-            .to_string()
-            .contains("sanitize.tables.userz: the database has no table userz"),
+        error.to_string().ends_with(&format!(
+            "sanitize.tables.userz: the target ({target}) has no table userz"
+        )),
         "{error}"
     );
     db.finish().await
+}
+
+/// `mysql://host:port/database`, as errors name a target: the URL without its user and password.
+fn target_of(url: &str) -> String {
+    let (_, place) = url.rsplit_once('@').expect("the URL names a user");
+    format!("mysql://{place}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_database_has_nothing_to_sanitize() -> Result<()> {
+    let Some(base) = url() else { return Ok(()) };
+    let database = "tapas_sanitize_empty";
+    let mut connection = connect(&base).await?;
+    recreate(&mut connection, database).await?;
+    let rules = config("empty", RULES)?;
+    let empty = format!("{base}/{database}");
+    let error =
+        tapas::sanitize_command(std::slice::from_ref(&rules), &empty, &apply("k"), false, 7)
+            .await
+            .expect_err("there are no tables");
+    assert_eq!(
+        render(&error),
+        format!(
+            "Error: the target ({}) has no tables, so there is nothing to sanitize",
+            target_of(&empty)
+        )
+    );
+
+    let error = tapas::sanitize_command(&[rules], &base, &apply("k"), false, 7)
+        .await
+        .expect_err("no database, so no tables");
+    assert_eq!(
+        render(&error),
+        format!(
+            "Error: the target ({}) has no tables, so there is nothing to sanitize\n\
+             \n\
+             hint: the URL names no database; add it, as in mysql://user@host:3306/shop",
+            target_of(&base)
+        )
+    );
+    connection
+        .query_drop(format!("DROP DATABASE {database}"))
+        .await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

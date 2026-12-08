@@ -18,8 +18,9 @@ use crate::activity::{Phase, QueryTicket};
 use crate::board::Board;
 use crate::config::{Columns, Sampler};
 use crate::heartbeat::{self, Heartbeat, Progress};
-use crate::output::{Conflict, Create, Message, Statement, Transaction};
+use crate::output::{Checkpoint, Conflict, Create, Message, OutputStopped, Statement, Transaction};
 use crate::plan::Plan;
+use crate::report::{self, Note};
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
 use crate::sql::{self, Allowed, Dep, Kind, OnConflict};
@@ -404,13 +405,14 @@ pub async fn extract(
                 .collect(),
             Unit::Checkpoint => continue,
         };
-        for table in finished_tables {
+        for &table in &finished_tables {
             let rows = lock(&context.tables[table]).rows;
             log(&context, &format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
-        send_checkpoint(&context, &mut running)?;
+        let finished = finished_tables.iter().map(ToString::to_string).collect();
+        send_checkpoint(&context, &mut running, finished)?;
         start_ready(&context, &done, &mut started, &mut running);
     }
 
@@ -442,11 +444,19 @@ async fn primary_keys(
         .collect())
 }
 
-/// Sends a checkpoint to the writer. When its queue is full, a task in `running` waits for room
-/// in its place, so a slow writer doesn't stop waiting tables from starting. The task keeps the
-/// checkpoint's turn in the queue, and `extract` waits for it before it returns.
-fn send_checkpoint(context: &Shared, running: &mut JoinSet<Result<Unit>>) -> Result<()> {
-    match context.output.try_send(Message::Checkpoint) {
+/// Sends a checkpoint for the `finished` tables to the writer. When its queue is full, a task in
+/// `running` waits for room in its place, so a slow writer doesn't stop waiting tables from
+/// starting. The task keeps the checkpoint's turn in the queue, and `extract` waits for it before
+/// it returns.
+fn send_checkpoint(
+    context: &Shared,
+    running: &mut JoinSet<Result<Unit>>,
+    finished: Vec<String>,
+) -> Result<()> {
+    match context
+        .output
+        .try_send(Message::Checkpoint(Checkpoint::Tables(finished)))
+    {
         Ok(()) => {
             context.report_queue();
             Ok(())
@@ -465,17 +475,13 @@ fn send_checkpoint(context: &Shared, running: &mut JoinSet<Result<Unit>>) -> Res
                 if let Some(activity) = &activity {
                     activity.commit_queued();
                 }
-                sent.map_err(|_| output_stopped())?;
+                sent.map_err(|_| OutputStopped)?;
                 Ok(Unit::Checkpoint)
             });
             Ok(())
         }
-        Err(TrySendError::Closed(_)) => Err(output_stopped()),
+        Err(TrySendError::Closed(_)) => Err(OutputStopped.into()),
     }
-}
-
-fn output_stopped() -> anyhow::Error {
-    anyhow!("the output stopped taking statements")
 }
 
 /// What a finished task did: extracted one sampler or a whole cycle of tables, or sent a
@@ -801,6 +807,7 @@ async fn run_query(
         .as_ref()
         .map(|board| board.activity().begin_query(index, chunk.number, chunk.of));
     let table = context.plan.samplers[index].table.as_str();
+    let writer_wait = WriterWait::default();
     let batcher = context
         .source
         .query(
@@ -811,7 +818,9 @@ async fn run_query(
                     ticket.connected();
                 }
             },
-            |names, kinds| Batcher::try_new(context, index, names, kinds, ticket.as_ref()),
+            |names, kinds| {
+                Batcher::try_new(context, index, names, kinds, ticket.as_ref(), &writer_wait)
+            },
         )
         .await;
     let mut waited = Duration::ZERO;
@@ -852,11 +861,40 @@ async fn run_query(
         if error.is::<RowCapExceeded>() {
             return error;
         }
-        error.context(format!(
+        let error = error.context(format!(
             "running {}",
             shown_query(context, index, &query, limit)
-        ))
+        ));
+        match writer_wait.longest() {
+            Some(waited) => report::note(error, Note::Waited(waited)),
+            None => error,
+        }
     })
+}
+
+/// The longest a query waited for the writer to take one of its statements, which explains a
+/// source that dropped a query it couldn't send. Atomic, since its batcher holds it across
+/// `.await`s; it is touched once per batch that has to wait, never per row.
+#[derive(Debug, Default)]
+struct WriterWait {
+    /// In milliseconds; 0 until a send waits.
+    longest: AtomicU64,
+}
+
+impl WriterWait {
+    /// Notes that a send waited `waited`.
+    fn record(&self, waited: Duration) {
+        let millis = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX).max(1);
+        self.longest.fetch_max(millis, Ordering::Relaxed);
+    }
+
+    /// Returns the longest a send waited, if one did.
+    fn longest(&self) -> Option<Duration> {
+        match self.longest.load(Ordering::Relaxed) {
+            0 => None,
+            millis => Some(Duration::from_millis(millis)),
+        }
+    }
 }
 
 /// Which of a sampler's queries one is.
@@ -926,18 +964,22 @@ struct Batcher<'query> {
     returned: u64,
     /// Where to count the rows the query has received, when something shows them.
     ticket: Option<&'query QueryTicket<'query>>,
+    /// Where to note how long a send waited for the writer.
+    writer_wait: &'query WriterWait,
 }
 
 impl<'query> Batcher<'query> {
     /// Starts on the rows of a query of sampler `index`, whose columns are `names`, with values
-    /// written as `kinds`. Counts the rows it receives on `ticket`, when there is one. Fails if
-    /// the query lacks a column that other samplers or a sanitize rule need.
+    /// written as `kinds`. Counts the rows it receives on `ticket`, when there is one, and notes
+    /// on `writer_wait` how long a send waits for the writer. Fails if the query lacks a column
+    /// that other samplers or a sanitize rule need.
     fn try_new(
         context: &'query Shared,
         index: usize,
         names: &[String],
         kinds: &[Kind],
         ticket: Option<&'query QueryTicket<'query>>,
+        writer_wait: &'query WriterWait,
     ) -> Result<Self> {
         let sampler = &context.plan.samplers[index];
         let table = sampler.table.as_str();
@@ -970,6 +1012,7 @@ impl<'query> Batcher<'query> {
             batch_rows,
             returned: 0,
             ticket,
+            writer_wait,
         })
     }
 
@@ -1021,17 +1064,19 @@ impl<'query> Batcher<'query> {
                 return Ok(());
             }
             Err(TrySendError::Full(message)) => message,
-            Err(TrySendError::Closed(_)) => return Err(output_stopped()),
+            Err(TrySendError::Closed(_)) => return Err(OutputStopped.into()),
         };
         if let Some(ticket) = self.ticket {
             ticket.waits_for_writer(true);
         }
         context.report_queue();
+        let blocked = Instant::now();
         let sent = context.output.send(message).await;
+        self.writer_wait.record(blocked.elapsed());
         if let Some(ticket) = self.ticket {
             ticket.waits_for_writer(false);
         }
-        sent.map_err(|_| output_stopped())?;
+        sent.map_err(|_| OutputStopped)?;
         context.report_queue();
         Ok(())
     }
@@ -1461,7 +1506,8 @@ for a connection: SELECT 1"
         let names = vec!["id".to_string(), "status".to_string()];
         let kinds = [Kind::Number, Kind::Text];
         for (sampler, status) in [(0, &b"'idle'"[..]), (1, second_status)] {
-            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds, None)?;
+            let wait = WriterWait::default();
+            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds, None, &wait)?;
             batcher.push_row(row(&[b"1", status])).await?;
             batcher.finish().await?;
         }

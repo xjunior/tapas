@@ -3,10 +3,11 @@
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
-use tokio::sync::{Semaphore, SemaphorePermit};
-use tokio_postgres::config::Host;
+use anyhow::Result;
+use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
+use tokio::time;
 use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -15,33 +16,64 @@ pub fn config(url: &str) -> Result<Config> {
     Ok(Config::from_str(url)?)
 }
 
-/// Returns where `config` connects, as `host:port/database`, with Postgres's defaults filled
-/// in: port 5432, and a database named after the user.
-#[must_use]
-pub fn location(config: &Config) -> String {
-    let host = match config.get_hosts().first() {
-        Some(Host::Tcp(name)) => name.clone(),
-        #[cfg(unix)]
-        Some(Host::Unix(path)) => path.display().to_string(),
-        None => "localhost".to_string(),
-    };
-    let port = config.get_ports().first().copied().unwrap_or(5432);
-    let database = config
-        .get_dbname()
-        .or(config.get_user())
-        .unwrap_or_default();
-    format!("{host}:{port}/{database}")
-}
+/// How long a failed query waits for the reason the server gave for ending the connection. The
+/// connection closes its channels before it hands the reason over, so the two race.
+const REASON_WAIT: Duration = Duration::from_millis(200);
 
 /// Connects with `config`, over TLS if the server offers it, unless its `sslmode` says
 /// otherwise. The connection closes once the client is dropped.
-pub async fn connect(config: &Config) -> Result<Client> {
+pub async fn connect(config: &Config) -> Result<Connected> {
     let (client, connection) = config
         .connect(MakeRustlsConnect::with_webpki_roots())
         .await?;
-    // Its errors also fail the client's next query, which reports them.
-    tokio::spawn(connection);
-    Ok(client)
+    let (sender, ended) = oneshot::channel();
+    // A query on a connection that ended fails with only "connection closed"; the connection
+    // itself has the server's reason, such as an idle timeout or a terminated backend.
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            let _ = sender.send(error);
+        }
+    });
+    Ok(Connected {
+        client,
+        ended: Mutex::new(Some(ended)),
+    })
+}
+
+/// A client, and the reason its connection ended once it has.
+pub struct Connected {
+    client: Client,
+    ended: Mutex<Option<oneshot::Receiver<tokio_postgres::Error>>>,
+}
+
+impl Connected {
+    /// Returns the reason the server gave for ending the connection, if `error` says the
+    /// connection closed and the server gave one; otherwise `error`.
+    pub async fn why_closed(&self, error: tokio_postgres::Error) -> tokio_postgres::Error {
+        if !error.is_closed() {
+            return error;
+        }
+        let ended = self
+            .ended
+            .lock()
+            .expect("no thread panics while it holds the receiver")
+            .take();
+        let Some(ended) = ended else {
+            return error;
+        };
+        match time::timeout(REASON_WAIT, ended).await {
+            Ok(Ok(reason)) => reason,
+            Ok(Err(_)) | Err(_) => error,
+        }
+    }
+}
+
+impl Deref for Connected {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
 }
 
 /// Connections to one database, opened as they're needed, at most a set number at once, and
@@ -53,7 +85,7 @@ pub struct Pool {
 
 struct Inner {
     config: Config,
-    idle: Mutex<Vec<Client>>,
+    idle: Mutex<Vec<Connected>>,
     permits: Semaphore,
 }
 
@@ -81,9 +113,7 @@ impl Pool {
         let idle = lock(&self.inner.idle).pop();
         let client = match idle {
             Some(client) if !client.is_closed() => client,
-            Some(_) | None => connect(&self.inner.config)
-                .await
-                .context("connecting to the source")?,
+            Some(_) | None => connect(&self.inner.config).await?,
         };
         Ok(Connection {
             pool: self,
@@ -98,7 +128,7 @@ impl Pool {
     }
 }
 
-fn lock(idle: &Mutex<Vec<Client>>) -> MutexGuard<'_, Vec<Client>> {
+fn lock(idle: &Mutex<Vec<Connected>>) -> MutexGuard<'_, Vec<Connected>> {
     idle.lock()
         .expect("no thread panics while it holds the idle connections")
 }
@@ -107,14 +137,14 @@ fn lock(idle: &Mutex<Vec<Client>>) -> MutexGuard<'_, Vec<Client>> {
 pub struct Connection<'pool> {
     pool: &'pool Pool,
     // Only `None` while dropped.
-    client: Option<Client>,
+    client: Option<Connected>,
     _permit: SemaphorePermit<'pool>,
 }
 
 impl Deref for Connection<'_> {
-    type Target = Client;
+    type Target = Connected;
 
-    fn deref(&self) -> &Client {
+    fn deref(&self) -> &Connected {
         self.client
             .as_ref()
             .expect("a connection has its client until it's dropped")

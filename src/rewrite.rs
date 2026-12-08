@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
-use tokio_postgres::{Client, SimpleQueryMessage};
+use tokio_postgres::SimpleQueryMessage;
 
-use crate::postgres;
+use crate::endpoint::{Endpoint, Side};
+use crate::postgres::{self, Connected};
+use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
 use crate::schema::SourceColumn;
 use crate::sql::{self, Dialect, KeyRange};
 
@@ -26,93 +28,163 @@ pub enum Mode {
     File(PathBuf),
 }
 
-/// One connection to the database being sanitized.
-pub enum Session {
+/// One connection to the database being sanitized, the target.
+pub struct Session {
+    connection: Connection,
+    endpoint: Endpoint,
+}
+
+/// A connection to a server of either dialect.
+enum Connection {
     /// A MySQL server.
     MySql(Conn),
     /// A Postgres server.
-    Postgres(Client),
+    Postgres(Connected),
 }
 
 impl Session {
     /// Connects to the `dialect` database at `url`.
     pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
-        match dialect {
+        let endpoint = Endpoint::parse(url).context(ParsingUrl(Side::Target))?;
+        let at = |step| At {
+            side: Side::Target,
+            endpoint: endpoint.clone(),
+            step,
+        };
+        let connection = match dialect {
             Dialect::MySql => {
-                let options = Opts::from_url(url).context("parsing the database URL")?;
+                let options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
                 let mut connection = Conn::new(options)
                     .await
-                    .context("connecting to the database")?;
+                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
                 connection
                     .query_drop("SET NAMES utf8mb4")
                     .await
-                    .context("setting up the connection")?;
-                Ok(Self::MySql(connection))
+                    .at(|| at(Step::SettingUp))?;
+                Connection::MySql(connection)
             }
             Dialect::Postgres => {
-                let config = postgres::config(url).context("parsing the database URL")?;
+                let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
                 let client = postgres::connect(&config)
                     .await
-                    .context("connecting to the database")?;
-                Ok(Self::Postgres(client))
+                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
+                Connection::Postgres(client)
             }
+        };
+        Ok(Self {
+            connection,
+            endpoint,
+        })
+    }
+
+    /// Says where a failure at `step` happened.
+    fn at(&self, step: Step) -> At {
+        At {
+            side: Side::Target,
+            endpoint: self.endpoint.clone(),
+            step,
         }
     }
 
-    /// Runs `statement`.
-    pub async fn execute(&mut self, statement: &str) -> Result<()> {
-        match self {
-            Self::MySql(connection) => connection.query_drop(statement).await?,
-            Self::Postgres(client) => client.batch_execute(statement).await?,
+    /// Runs `statement`, the work of `step`.
+    pub async fn execute(&mut self, statement: &str, step: Step) -> Result<()> {
+        self.run(statement).await.at(|| self.at(step))
+    }
+
+    /// Runs `statement`, and returns the driver's error.
+    async fn run(&mut self, statement: &str) -> Result<()> {
+        match &mut self.connection {
+            Connection::MySql(connection) => connection.query_drop(statement).await?,
+            Connection::Postgres(client) => {
+                if let Err(error) = client.batch_execute(statement).await {
+                    return Err(client.why_closed(error).await.into());
+                }
+            }
         }
         Ok(())
     }
 
-    /// Returns the first column of every row `query` returns, leaving out NULLs.
-    pub async fn column_of(&mut self, query: &str) -> Result<Vec<String>> {
-        match self {
-            Self::MySql(connection) => Ok(connection.query(query).await?),
-            Self::Postgres(client) => {
-                let mut values = Vec::new();
-                for message in client.simple_query(query).await? {
-                    if let SimpleQueryMessage::Row(row) = message
-                        && let Some(value) = row.get(0)
-                    {
-                        values.push(value.to_string());
-                    }
-                }
-                Ok(values)
-            }
-        }
+    /// Returns the first column of every row `query`, the work of `step`, returns, leaving out
+    /// NULLs.
+    pub async fn column_of(&mut self, query: &str, step: Step) -> Result<Vec<String>> {
+        let values = match &mut self.connection {
+            Connection::MySql(connection) => connection.query(query).await.map_err(Into::into),
+            Connection::Postgres(client) => match client.simple_query(query).await {
+                Ok(messages) => Ok(messages
+                    .iter()
+                    .filter_map(|message| match message {
+                        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
+                        _ => None,
+                    })
+                    .collect()),
+                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
+            },
+        };
+        values.at(|| self.at(step))
     }
 
-    /// Returns the two columns of the first row `query` returns, as text.
-    pub async fn pair(&mut self, query: &str) -> Result<Option<(Option<String>, Option<String>)>> {
-        match self {
-            Self::MySql(connection) => Ok(connection.query_first(query).await?),
-            Self::Postgres(client) => {
-                for message in client.simple_query(query).await? {
-                    if let SimpleQueryMessage::Row(row) = message {
+    /// Returns the two columns of the first row `query`, the work of `step`, returns, as text.
+    pub async fn pair(
+        &mut self,
+        query: &str,
+        step: Step,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        let pair = match &mut self.connection {
+            Connection::MySql(connection) => {
+                connection.query_first(query).await.map_err(Into::into)
+            }
+            Connection::Postgres(client) => match client.simple_query(query).await {
+                Ok(messages) => Ok(messages.iter().find_map(|message| match message {
+                    SimpleQueryMessage::Row(row) => {
                         let text = |index: usize| row.get(index).map(str::to_string);
-                        return Ok(Some((text(0), text(1))));
+                        Some((text(0), text(1)))
                     }
-                }
-                Ok(None)
-            }
-        }
+                    _ => None,
+                })),
+                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
+            },
+        };
+        pair.at(|| self.at(step))
     }
 
-    /// Runs `statements` in one transaction, which a failure rolls back.
-    pub async fn transaction(&mut self, dialect: Dialect, statements: &[&str]) -> Result<()> {
-        self.execute(sql::begin(dialect)).await?;
-        for statement in statements {
-            if let Err(error) = self.execute(statement).await {
+    /// Runs the statements of `tables` in one transaction, which a failure rolls back.
+    pub async fn transaction(&mut self, dialect: Dialect, tables: &[&TableWork]) -> Result<()> {
+        self.execute(sql::begin(dialect), Step::StartingTransaction)
+            .await?;
+        for work in tables {
+            let count = work.statements.len();
+            for (index, statement) in work.statements.iter().enumerate() {
+                let Err(error) = self.run(statement).await else {
+                    continue;
+                };
                 // A dropped connection rolls back too; this just doesn't wait for it.
-                self.execute("ROLLBACK").await.ok();
-                return Err(error);
+                self.run("ROLLBACK").await.ok();
+                let error = error.context(format!(
+                    "running statement {} of {count}: {}",
+                    index + 1,
+                    shown(statement)
+                ));
+                return Err(self
+                    .at(Step::Sanitizing {
+                        table: work.table.clone(),
+                    })
+                    .wrap(error));
             }
         }
-        self.execute("COMMIT").await
+        let tables = tables.iter().map(|work| work.table.clone()).collect();
+        self.execute("COMMIT", Step::Committing { tables }).await
+    }
+}
+
+/// A sanitize statement as an error shows it: an `UPDATE` without its assignments, which hold
+/// the rules' expressions, but with the `WHERE` that says which slice it was on.
+fn shown(statement: &str) -> String {
+    let Some((head, rest)) = statement.split_once(" SET ") else {
+        return statement.to_string();
+    };
+    match rest.rfind(" WHERE ") {
+        Some(start) => format!("{head} SET …{}", &rest[start..]),
+        None => format!("{head} SET …"),
     }
 }
 
@@ -130,9 +202,13 @@ pub async fn slice_ends(
     loop {
         let query = sql::slice_end_query(dialect, table, key, after, slice_rows);
         let found = session
-            .pair(&query)
-            .await
-            .with_context(|| format!("cutting {table} into slices"))?;
+            .pair(
+                &query,
+                Step::Slicing {
+                    table: table.to_string(),
+                },
+            )
+            .await?;
         let Some((Some(end), Some(count))) = found else {
             return Ok(ends);
         };
@@ -217,21 +293,29 @@ pub fn table_work(
     }
 }
 
-/// Groups the statements of `work` by the transaction they run in: one for each table when
+/// Groups the tables of `work` by the transaction they run in: one for each table when
 /// `commit_each_table`, else one for all.
 #[must_use]
-pub fn transactions(work: &[TableWork], commit_each_table: bool) -> Vec<Vec<&str>> {
+pub fn groups(work: &[TableWork], commit_each_table: bool) -> Vec<Vec<&TableWork>> {
     if commit_each_table {
-        work.iter()
-            .map(|table| table.statements.iter().map(String::as_str).collect())
-            .collect()
+        work.iter().map(|table| vec![table]).collect()
     } else {
-        let all = work
-            .iter()
-            .flat_map(|table| table.statements.iter().map(String::as_str))
-            .collect();
-        vec![all]
+        vec![work.iter().collect()]
     }
+}
+
+/// Groups the statements of `work` by the transaction they run in, as [`groups`] does.
+#[must_use]
+pub fn transactions(work: &[TableWork], commit_each_table: bool) -> Vec<Vec<&str>> {
+    groups(work, commit_each_table)
+        .into_iter()
+        .map(|group| {
+            group
+                .into_iter()
+                .flat_map(|table| table.statements.iter().map(String::as_str))
+                .collect()
+        })
+        .collect()
 }
 
 /// Writes `work` as a SQL script. The secret isn't in it: the script says where to set it.
@@ -273,6 +357,26 @@ mod tests {
             name: name.to_string(),
             data_type: data_type.to_string(),
         }
+    }
+
+    #[test]
+    fn a_failed_statement_shows_its_slice_but_not_the_rules_expressions() {
+        let range = KeyRange {
+            key: "id",
+            after: Some(100),
+            through: Some(200),
+        };
+        let sets = [("email", "CONCAT('person', `id`, '@x.com')")];
+        assert_eq!(
+            shown(&sql::update(Dialect::MySql, "users", &sets, Some(range))),
+            "UPDATE `users` SET … WHERE `id` > 100 AND `id` <= 200"
+        );
+        assert_eq!(
+            shown(&sql::update(Dialect::Postgres, "users", &sets, None)),
+            "UPDATE \"users\" SET …"
+        );
+        let note = sql::note_done(Dialect::MySql, "users");
+        assert_eq!(shown(&note), note, "it holds nothing to hide");
     }
 
     #[test]

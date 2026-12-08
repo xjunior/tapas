@@ -5,9 +5,11 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use clap::ValueEnum;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -17,9 +19,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
+use crate::postgres::Connected;
+
 use crate::activity::{Activity, Commits};
-use crate::interrupt::Interrupt;
+use crate::endpoint::{Endpoint, Side};
+use crate::interrupt::{Interrupt, Interrupted};
 use crate::postgres;
+use crate::report::{self, At, AtExt, Note, ParsingUrl, Purpose, Step};
 use crate::sql::{self, Dialect};
 
 /// Where the sample goes.
@@ -37,20 +43,7 @@ impl Display for Output {
         match self {
             Output::File(path) => write!(f, "{}", path.display()),
             Output::Database(url) => {
-                let location = match Dialect::from_url(url) {
-                    Some(Dialect::MySql) => Opts::from_url(url).ok().map(|connection_options| {
-                        format!(
-                            "{}:{}/{}",
-                            connection_options.ip_or_hostname(),
-                            connection_options.tcp_port(),
-                            connection_options.db_name().unwrap_or_default()
-                        )
-                    }),
-                    Some(Dialect::Postgres) => postgres::config(url)
-                        .ok()
-                        .map(|config| postgres::location(&config)),
-                    None => None,
-                };
+                let location = Endpoint::parse(url).and_then(|endpoint| endpoint.location());
                 f.write_str(location.as_deref().unwrap_or("the target database"))
             }
         }
@@ -86,11 +79,25 @@ pub enum Create {
 pub enum Transaction {
     /// Once, when the whole run worked. A failure or Ctrl+C leaves the target as it was.
     Run,
-    /// As each table finishes, and together for the tables of a dependency cycle. A failure rolls
-    /// back only what isn't committed yet, so the tables already committed stay. The default,
-    /// since a run-long transaction holds its locks for the whole run.
+    /// As each table finishes, and together for the tables of a dependency cycle. Once the run
+    /// fails, nothing more commits: the tables committed before stay and the rest rolls back. The
+    /// default, since a run-long transaction holds its locks for the whole run.
     Table,
 }
+
+/// The error of a send to a writer that stopped taking statements, because it failed. Its own
+/// error says why.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputStopped;
+
+impl Display for OutputStopped {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("the output stopped taking statements")
+    }
+}
+
+impl std::error::Error for OutputStopped {}
 
 /// A statement for a writer to run, and what it holds. The writer tells an [`Activity`], when
 /// there is one, which rows it ran.
@@ -122,9 +129,71 @@ impl Statement {
 pub enum Message {
     /// A statement to write: an INSERT, or one that makes the tables ready.
     Statement(Statement),
-    /// Every statement of the tables that just finished was sent. A target that commits per table
-    /// does it now; every other writer ignores this.
-    Checkpoint,
+    /// Every statement of what just finished was sent. A target that commits per table does it
+    /// now; every other writer ignores this.
+    Checkpoint(Checkpoint),
+}
+
+/// What finished when a checkpoint was sent, which its commit's errors name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Checkpoint {
+    /// These tables: one, or the tables of a cycle.
+    Tables(Vec<String>),
+    /// The statements that drop, create or empty the tables before the first row.
+    Prepared,
+}
+
+/// A target database, and the table each sampler writes, which its errors name.
+#[derive(Debug, Clone)]
+struct TargetPlace {
+    endpoint: Endpoint,
+    /// By index into `Plan::samplers`.
+    sampler_tables: Vec<String>,
+}
+
+impl TargetPlace {
+    /// Reads where the target at `url` is, which writes the tables of `sampler_tables`.
+    fn try_new(url: &str, sampler_tables: &[&str]) -> Result<Self> {
+        Ok(Self {
+            endpoint: Endpoint::parse(url).context(ParsingUrl(Side::Target))?,
+            sampler_tables: sampler_tables.iter().map(ToString::to_string).collect(),
+        })
+    }
+
+    /// Says a failure of `step` happened on the target.
+    fn at(&self, step: Step) -> At {
+        At {
+            side: Side::Target,
+            endpoint: self.endpoint.clone(),
+            step,
+        }
+    }
+
+    /// Says a failure happened running `statement`: writing a sampler's rows, or making the
+    /// tables ready.
+    fn running(&self, statement: &Statement) -> At {
+        let step = match statement.sampler {
+            Some(sampler) => Step::Writing {
+                table: self
+                    .sampler_tables
+                    .get(sampler)
+                    .expect("every sampler has a table")
+                    .clone(),
+            },
+            None => Step::Preparing,
+        };
+        self.at(step)
+    }
+
+    /// Says a failure happened committing what `checkpoint` finished.
+    fn committing(&self, checkpoint: &Checkpoint) -> At {
+        self.at(match checkpoint {
+            Checkpoint::Tables(tables) => Step::Committing {
+                tables: tables.clone(),
+            },
+            Checkpoint::Prepared => Step::CommittingPrepared,
+        })
+    }
 }
 
 /// The most statements waiting for a writer. When it is full, the queries wait for the writer
@@ -212,16 +281,18 @@ pub enum Sink {
 }
 
 impl Sink {
-    /// Opens `output` for the INSERTs into `tables`, written in `dialect`. With `debug`, a
-    /// statement the target refuses shows in full in the error. A target database commits as
-    /// `transaction` says, and stops and rolls back what it hasn't committed when `interrupt`
-    /// fires. The writer tells `activity`, when there is one, how many
-    /// statements wait and which one it runs. Returns the sink and the sender to send statements
-    /// through.
+    /// Opens `output` for the INSERTs into `tables`, written in `dialect`. `sampler_tables` holds
+    /// the table of each sampler, by index into `Plan::samplers`, which a target's errors name.
+    /// With `debug`, a statement the target refuses shows in full in the error. A target database
+    /// commits as `transaction` says, and stops and rolls back what it hasn't committed when
+    /// `interrupt` fires. The writer tells `activity`, when there is one, how many statements wait
+    /// and which one it runs. Returns the sink and the sender to send statements through.
+    #[allow(clippy::too_many_arguments)]
     pub async fn open(
         output: &Output,
         dialect: Dialect,
         tables: &[&str],
+        sampler_tables: &[&str],
         debug: bool,
         transaction: Transaction,
         interrupt: Interrupt,
@@ -233,32 +304,57 @@ impl Sink {
                 (Sink::File(file), sender)
             }
             (Output::Database(url), Dialect::MySql) => {
+                let place = TargetPlace::try_new(url, sampler_tables)?;
                 let (target, sender) =
-                    MySqlTarget::connect(url, debug, transaction, interrupt, activity).await?;
+                    MySqlTarget::connect(url, place, debug, transaction, interrupt, activity)
+                        .await?;
                 (Sink::MySql(target), sender)
             }
             (Output::Database(url), Dialect::Postgres) => {
-                let (target, sender) =
-                    PostgresTarget::connect(url, tables, debug, transaction, interrupt, activity)
-                        .await?;
+                let place = TargetPlace::try_new(url, sampler_tables)?;
+                let (target, sender) = PostgresTarget::connect(
+                    url,
+                    place,
+                    tables,
+                    debug,
+                    transaction,
+                    interrupt,
+                    activity,
+                )
+                .await?;
                 (Sink::Postgres(target), sender)
             }
         })
     }
 
     /// Waits for every statement to be written, then keeps or discards them as `outcome` says.
-    /// Drop all senders first.
+    /// Drop all senders first. With `Outcome::Discard` the run failed, so the writer runs nothing
+    /// more it has queued: it finishes the statement it runs, and stops.
     ///
     /// # Panics
     ///
     /// Panics if the thread or task that writes the statements panicked.
-    pub async fn finish(self, outcome: Outcome) -> Result<()> {
+    pub async fn finish(self, outcome: Outcome) -> Finished {
         match self {
-            Sink::File(file) => file.finish(outcome),
+            Sink::File(file) => Finished {
+                written: file.finish(outcome),
+                committed: Vec::new(),
+            },
             Sink::MySql(target) => target.finish(outcome).await,
             Sink::Postgres(target) => target.finish(outcome).await,
         }
     }
+}
+
+/// How a sink finished.
+#[must_use]
+#[derive(Debug)]
+pub struct Finished {
+    /// Whether the statements were written, and kept or discarded as asked.
+    pub written: Result<()>,
+    /// The tables a target that commits per table committed, in order. Empty for a SQL file, and
+    /// for a target that commits only at the end.
+    pub committed: Vec<String>,
 }
 
 /// Writes INSERT statements to `<path>.partial` on its own thread, gzipped when `path` ends in
@@ -269,6 +365,7 @@ pub struct SqlFile {
     path: PathBuf,
     partial: PathBuf,
     thread: JoinHandle<Result<()>>,
+    stop: Stop,
 }
 
 impl SqlFile {
@@ -292,21 +389,25 @@ impl SqlFile {
         let header = sql::file_header(dialect);
         let footer = sql::file_footer(dialect, tables);
         let report = WriterReport { activity };
+        let stop = Stop::default();
 
-        let thread = thread::spawn(move || -> Result<()> {
-            let out = BufWriter::with_capacity(1 << 20, file);
-            match encoding {
-                Encoding::Plain => {
-                    write_statements(out, header, &footer, receiver, &report)?.flush()?
+        let thread = thread::spawn({
+            let stop = stop.clone();
+            move || -> Result<()> {
+                let out = BufWriter::with_capacity(1 << 20, file);
+                match encoding {
+                    Encoding::Plain => {
+                        write_statements(out, header, &footer, receiver, &report, &stop)?.flush()?
+                    }
+                    Encoding::Gzip => {
+                        let gzip = GzEncoder::new(out, Compression::fast());
+                        write_statements(gzip, header, &footer, receiver, &report, &stop)?
+                            .finish()?
+                            .flush()?
+                    }
                 }
-                Encoding::Gzip => {
-                    let gzip = GzEncoder::new(out, Compression::fast());
-                    write_statements(gzip, header, &footer, receiver, &report)?
-                        .finish()?
-                        .flush()?
-                }
+                Ok(())
             }
-            Ok(())
         });
 
         Ok((
@@ -314,18 +415,23 @@ impl SqlFile {
                 path: path.to_path_buf(),
                 partial,
                 thread,
+                stop,
             },
             sender,
         ))
     }
 
     /// Waits for every statement to be written, then moves the file to its path, or removes it
-    /// unless the `outcome` is `Keep`. Drop all senders first.
+    /// unless the `outcome` is `Keep`. With `Discard`, it writes nothing more it has queued.
+    /// Drop all senders first.
     ///
     /// # Panics
     ///
     /// Panics if the thread that writes the file panicked.
     pub fn finish(self, outcome: Outcome) -> Result<()> {
+        if outcome == Outcome::Discard {
+            self.stop.stop();
+        }
         let written = self
             .thread
             .join()
@@ -340,7 +446,7 @@ impl SqlFile {
         } else {
             let _ = fs::remove_file(&self.partial);
         }
-        written.context("writing the SQL file")
+        written.with_context(|| format!("writing {}", self.partial.display()))
     }
 }
 
@@ -362,17 +468,47 @@ impl Encoding {
     }
 }
 
+/// What a target's writer task ends with.
+struct Ended<C> {
+    /// The connection `C`, and when it last finished a statement or a commit; or why the writer
+    /// failed.
+    written: Result<(C, Instant)>,
+    /// The tables it committed, in order.
+    committed: Vec<String>,
+}
+
+/// Tells a writer that the run failed, so it runs nothing more it receives.
+#[derive(Debug, Clone, Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    /// Tells the writer to stop.
+    fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Returns whether the writer was told to stop.
+    fn stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// Writes `header`, every statement `receiver` gets, and `footer` to `out`, and returns `out` for
-/// the caller to flush or finish. Tells `report` what it does.
+/// the caller to flush or finish. Once `stop` says so, it writes nothing more. Tells `report`
+/// what it does.
 fn write_statements<W: io::Write>(
     mut out: W,
     header: &[u8],
     footer: &[u8],
     mut receiver: mpsc::Receiver<Message>,
     report: &WriterReport,
+    stop: &Stop,
 ) -> io::Result<W> {
     out.write_all(header)?;
     while let Some(message) = receiver.blocking_recv() {
+        if stop.stopped() {
+            return Ok(out);
+        }
         let Message::Statement(statement) = message else {
             continue;
         };
@@ -391,102 +527,146 @@ fn write_statements<W: io::Write>(
 /// failure, or Ctrl+C, rolls back what isn't committed and closes the connection.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct MySqlTarget {
-    task: TaskHandle<Result<Conn>>,
+    task: TaskHandle<Ended<Conn>>,
     report: WriterReport,
+    place: TargetPlace,
+    stop: Stop,
 }
 
 impl MySqlTarget {
-    /// Connects to the database at `url`, starts a transaction, and starts the task that runs
-    /// the statements. With `debug`, a refused statement shows in full in the error. When
-    /// `interrupt` fires, it finishes the statement it runs, rolls back and stops. The task tells
-    /// `activity`, when there is one, what it does. Returns the target and the sender to send
-    /// statements through.
-    pub async fn connect(
+    /// Connects to the database at `url`, which `place` names in errors, starts a transaction,
+    /// and starts the task that runs the statements. With `debug`, a refused statement shows in
+    /// full in the error. When `interrupt` fires, it finishes the statement it runs, rolls back
+    /// and stops. The task tells `activity`, when there is one, what it does. Returns the target
+    /// and the sender to send statements through.
+    async fn connect(
         url: &str,
+        place: TargetPlace,
         debug: bool,
         transaction: Transaction,
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let connection_options = Opts::from_url(url).context("parsing the target URL")?;
+        let connection_options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
         let mut connection = Conn::new(connection_options)
             .await
-            .context("connecting to the target")?;
+            .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
         connection
             .query_drop("SET NAMES utf8mb4")
             .await
-            .context("setting up the target")?;
+            .at(|| place.at(Step::SettingUp))?;
         connection
             .query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0")
             .await
-            .context("setting up the target")?;
+            .at(|| place.at(Step::SettingUp))?;
         connection
             .query_drop("START TRANSACTION")
             .await
-            .context("starting a transaction on the target")?;
+            .at(|| place.at(Step::StartingTransaction))?;
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
         let report = WriterReport { activity };
         report.commits(transaction.into());
+        let stop = Stop::default();
         let task = tokio::spawn({
             let report = report.clone();
+            let place = place.clone();
+            let stop = stop.clone();
             async move {
-                loop {
-                    let message = tokio::select! {
-                        biased;
-                        () = interrupt.first() => {
-                            return Err(abandon_mysql(connection, anyhow!("interrupted")).await);
-                        }
-                        message = receiver.recv() => message,
-                    };
-                    let statement = match message {
-                        None => return Ok(connection),
-                        Some(Message::Statement(statement)) => statement,
-                        Some(Message::Checkpoint) => {
-                            if transaction == Transaction::Table {
-                                report.committing();
-                                if let Err(error) = commit_mysql(&mut connection).await {
-                                    return Err(abandon_mysql(connection, error).await);
-                                }
-                                report.committed();
+                let mut committed = Vec::new();
+                let written = async {
+                    loop {
+                        let waiting = Instant::now();
+                        let message = tokio::select! {
+                            biased;
+                            () = interrupt.first() => {
+                                return Err(abandon_mysql(connection, Interrupted.into()).await);
                             }
-                            continue;
+                            message = receiver.recv() => message,
+                        };
+                        let idle = Note::Idle(waiting.elapsed());
+                        // Once the run failed, nothing more goes to the target, not even a commit.
+                        let message = match message {
+                            Some(message) if !stop.stopped() => message,
+                            Some(_) | None => return Ok((connection, waiting)),
+                        };
+                        let statement = match message {
+                            Message::Statement(statement) => statement,
+                            Message::Checkpoint(checkpoint) => {
+                                if transaction == Transaction::Table {
+                                    report.committing();
+                                    let commit =
+                                        commit_mysql(&mut connection, &place, &checkpoint).await;
+                                    if let Err(error) = commit {
+                                        let error = report::note(error, idle);
+                                        return Err(abandon_mysql(connection, error).await);
+                                    }
+                                    report.committed();
+                                    if let Checkpoint::Tables(tables) = checkpoint {
+                                        committed.extend(tables);
+                                    }
+                                }
+                                continue;
+                            }
+                        };
+                        report.waiting(receiver.len());
+                        report.began(&statement);
+                        let ran = connection.query_drop(statement.sql.as_slice()).await;
+                        report.ended(&statement);
+                        if let Err(error) = ran {
+                            let refusal =
+                                mysql_refusal(&mut connection, &statement, error, debug).await;
+                            let refusal =
+                                report::note(place.running(&statement).wrap(refusal), idle);
+                            return Err(abandon_mysql(connection, refusal).await);
                         }
-                    };
-                    report.waiting(receiver.len());
-                    report.began(&statement);
-                    let ran = connection.query_drop(statement.sql.as_slice()).await;
-                    report.ended(&statement);
-                    if let Err(error) = ran {
-                        let refusal =
-                            mysql_refusal(&mut connection, &statement.sql, error, debug).await;
-                        return Err(abandon_mysql(connection, refusal).await);
                     }
                 }
+                .await;
+                Ended { written, committed }
             }
         });
-        Ok((Self { task, report }, sender))
+        Ok((
+            Self {
+                task,
+                report,
+                place,
+                stop,
+            },
+            sender,
+        ))
     }
 
     /// Waits for every statement to run, then commits, or rolls back unless the `outcome` is
-    /// `Keep`. Drop all senders first.
+    /// `Keep`. With `Discard`, it runs nothing more it has queued. Drop all senders first.
     ///
     /// # Panics
     ///
     /// Panics if the task that runs the statements panicked.
-    pub async fn finish(self, outcome: Outcome) -> Result<()> {
-        let mut connection = self
-            .task
+    pub async fn finish(mut self, outcome: Outcome) -> Finished {
+        if outcome == Outcome::Discard {
+            self.stop.stop();
+        }
+        let Ended { written, committed } = (&mut self.task)
             .await
-            .expect("the target writer task only returns errors, it doesn't panic")
-            .context("writing to the target")?;
+            .expect("the target writer task only returns errors, it doesn't panic");
+        Finished {
+            written: self.end(written, outcome).await,
+            committed,
+        }
+    }
+
+    /// Commits or rolls back the transaction the writer `written` left open, as `outcome` says.
+    async fn end(&self, written: Result<(Conn, Instant)>, outcome: Outcome) -> Result<()> {
+        let (mut connection, active) = written?;
         match outcome {
             Outcome::Keep => {
                 self.report.committing();
-                connection
-                    .query_drop("COMMIT")
-                    .await
-                    .context("committing to the target")?;
+                let idle = Note::Idle(active.elapsed());
+                if let Err(error) = connection.query_drop("COMMIT").await {
+                    let error = self.place.at(Step::CommittingRun).wrap(error);
+                    return Err(report::note(error, idle));
+                }
                 self.report.committed();
             }
             Outcome::Discard => {
@@ -503,99 +683,126 @@ impl MySqlTarget {
 /// tables' sequences move past the copied rows before the commit.
 #[must_use = "call `finish` to wait for the statements and commit or roll them back"]
 pub struct PostgresTarget {
-    task: TaskHandle<Result<Client>>,
+    task: TaskHandle<Ended<Connected>>,
     footer: String,
     report: WriterReport,
+    place: TargetPlace,
+    stop: Stop,
 }
 
 impl PostgresTarget {
-    /// Connects to the database at `url`, starts a transaction, and starts the task that runs
-    /// the INSERTs into `tables`. With `debug`, a refused statement shows in full in the error.
-    /// When `interrupt` fires, it finishes the statement it runs, rolls back and stops. The task
-    /// tells `activity`, when there is one, what it does. Returns the target and the sender to
-    /// send statements through.
-    pub async fn connect(
+    /// Connects to the database at `url`, which `place` names in errors, starts a transaction,
+    /// and starts the task that runs the INSERTs into `tables`. With `debug`, a refused statement
+    /// shows in full in the error. When `interrupt` fires, it finishes the statement it runs,
+    /// rolls back and stops. The task tells `activity`, when there is one, what it does. Returns
+    /// the target and the sender to send statements through.
+    async fn connect(
         url: &str,
+        place: TargetPlace,
         tables: &[&str],
         debug: bool,
         transaction: Transaction,
         mut interrupt: Interrupt,
         activity: Option<Arc<Activity>>,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
-        let config = postgres::config(url).context("parsing the target URL")?;
+        let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
         let client = postgres::connect(&config)
             .await
-            .context("connecting to the target")?;
+            .at(|| place.at(Step::Connecting(Purpose::Writing)))?;
         let header = str::from_utf8(sql::file_header(Dialect::Postgres))
             .expect("the Postgres header is ASCII");
-        client.batch_execute(header).await.context(
-            "setting up the target. Skipping its foreign key checks takes a superuser, or on \
-             Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user",
-        )?;
+        client
+            .batch_execute(header)
+            .await
+            .at(|| place.at(Step::SettingUp))?;
         client
             .batch_execute("BEGIN")
             .await
-            .context("starting a transaction on the target")?;
+            .at(|| place.at(Step::StartingTransaction))?;
         let footer = String::from_utf8(sql::file_footer(Dialect::Postgres, tables))
             .expect("the footer holds table names, which are UTF-8");
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
         let report = WriterReport { activity };
         report.commits(transaction.into());
+        let stop = Stop::default();
         let task = tokio::spawn({
             let report = report.clone();
+            let place = place.clone();
+            let stop = stop.clone();
             async move {
-                loop {
-                    let message = tokio::select! {
-                        biased;
-                        () = interrupt.first() => {
-                            return Err(abandon_postgres(&client, anyhow!("interrupted")).await);
-                        }
-                        message = receiver.recv() => message,
-                    };
-                    let statement = match message {
-                        None => return Ok(client),
-                        Some(Message::Statement(statement)) => statement,
-                        Some(Message::Checkpoint) => {
-                            if transaction == Transaction::Table {
-                                report.committing();
-                                if let Err(error) = client.batch_execute("COMMIT; BEGIN").await {
-                                    let error = anyhow::Error::new(error)
-                                        .context("committing a table to the target");
-                                    return Err(abandon_postgres(&client, error).await);
-                                }
-                                report.committed();
+                let mut committed = Vec::new();
+                let written = async {
+                    loop {
+                        let waiting = Instant::now();
+                        let message = tokio::select! {
+                            biased;
+                            () = interrupt.first() => {
+                                return Err(abandon_postgres(&client, Interrupted.into()).await);
                             }
-                            continue;
+                            message = receiver.recv() => message,
+                        };
+                        let idle = Note::Idle(waiting.elapsed());
+                        // Once the run failed, nothing more goes to the target, not even a commit.
+                        let message = match message {
+                            Some(message) if !stop.stopped() => message,
+                            Some(_) | None => return Ok((client, waiting)),
+                        };
+                        let statement = match message {
+                            Message::Statement(statement) => statement,
+                            Message::Checkpoint(checkpoint) => {
+                                if transaction == Transaction::Table {
+                                    report.committing();
+                                    if let Err(error) = client.batch_execute("COMMIT; BEGIN").await
+                                    {
+                                        let error = client.why_closed(error).await;
+                                        let error = place.committing(&checkpoint).wrap(error);
+                                        let error = report::note(error, idle);
+                                        return Err(abandon_postgres(&client, error).await);
+                                    }
+                                    report.committed();
+                                    if let Checkpoint::Tables(tables) = checkpoint {
+                                        committed.extend(tables);
+                                    }
+                                }
+                                continue;
+                            }
+                        };
+                        // Postgres sends text, so its values, and the statements made of them, are
+                        // UTF-8.
+                        let sql = match str::from_utf8(&statement.sql) {
+                            Ok(sql) => sql,
+                            Err(error) => {
+                                let error =
+                                    anyhow::Error::new(error).context("a statement isn't UTF-8");
+                                let error = place.running(&statement).wrap(error);
+                                return Err(abandon_postgres(&client, error).await);
+                            }
+                        };
+                        report.waiting(receiver.len());
+                        report.began(&statement);
+                        // A refused statement aborts the transaction. With debug, a savepoint before
+                        // it lets its rows run again one at a time.
+                        let ran = if debug {
+                            client
+                                .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{sql}"))
+                                .await
+                        } else {
+                            client.batch_execute(sql).await
+                        };
+                        report.ended(&statement);
+                        if let Err(error) = ran {
+                            let error = client.why_closed(error).await;
+                            let refusal =
+                                postgres_refusal(&client, &statement, sql, error, debug).await;
+                            let refusal =
+                                report::note(place.running(&statement).wrap(refusal), idle);
+                            return Err(abandon_postgres(&client, refusal).await);
                         }
-                    };
-                    // Postgres sends text, so its values, and the statements made of them, are
-                    // UTF-8.
-                    let sql = match str::from_utf8(&statement.sql) {
-                        Ok(sql) => sql,
-                        Err(error) => {
-                            let error =
-                                anyhow::Error::new(error).context("a statement isn't UTF-8");
-                            return Err(abandon_postgres(&client, error).await);
-                        }
-                    };
-                    report.waiting(receiver.len());
-                    report.began(&statement);
-                    // A refused statement aborts the transaction. With debug, a savepoint before
-                    // it lets its rows run again one at a time.
-                    let ran = if debug {
-                        client
-                            .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{sql}"))
-                            .await
-                    } else {
-                        client.batch_execute(sql).await
-                    };
-                    report.ended(&statement);
-                    if let Err(error) = ran {
-                        let refusal = postgres_refusal(&client, sql, error, debug).await;
-                        return Err(abandon_postgres(&client, refusal).await);
                     }
                 }
+                .await;
+                Ended { written, committed }
             }
         });
         Ok((
@@ -603,34 +810,51 @@ impl PostgresTarget {
                 task,
                 footer,
                 report,
+                place,
+                stop,
             },
             sender,
         ))
     }
 
     /// Waits for every statement to run, then moves the sequences and commits, or rolls back
-    /// unless the `outcome` is `Keep`. Drop all senders first.
+    /// unless the `outcome` is `Keep`. With `Discard`, it runs nothing more it has queued. Drop
+    /// all senders first.
     ///
     /// # Panics
     ///
     /// Panics if the task that runs the statements panicked.
-    pub async fn finish(self, outcome: Outcome) -> Result<()> {
-        let client = self
-            .task
+    pub async fn finish(mut self, outcome: Outcome) -> Finished {
+        if outcome == Outcome::Discard {
+            self.stop.stop();
+        }
+        let Ended { written, committed } = (&mut self.task)
             .await
-            .expect("the target writer task only returns errors, it doesn't panic")
-            .context("writing to the target")?;
+            .expect("the target writer task only returns errors, it doesn't panic");
+        Finished {
+            written: self.end(written, outcome).await,
+            committed,
+        }
+    }
+
+    /// Moves the sequences and commits, or rolls back, the transaction the writer `written` left
+    /// open, as `outcome` says.
+    async fn end(&self, written: Result<(Connected, Instant)>, outcome: Outcome) -> Result<()> {
+        let (client, active) = written?;
         match outcome {
             Outcome::Keep => {
                 self.report.committing();
-                client
-                    .batch_execute(&self.footer)
-                    .await
-                    .context("moving the target's sequences past the copied rows")?;
-                client
-                    .batch_execute("COMMIT")
-                    .await
-                    .context("committing to the target")?;
+                let idle = Note::Idle(active.elapsed());
+                if let Err(error) = client.batch_execute(&self.footer).await {
+                    let error = client.why_closed(error).await;
+                    let error = self.place.at(Step::MovingSequences).wrap(error);
+                    return Err(report::note(error, idle));
+                }
+                if let Err(error) = client.batch_execute("COMMIT").await {
+                    let error = client.why_closed(error).await;
+                    let error = self.place.at(Step::CommittingRun).wrap(error);
+                    return Err(report::note(error, idle));
+                }
                 self.report.committed();
             }
             Outcome::Discard => {
@@ -641,17 +865,21 @@ impl PostgresTarget {
     }
 }
 
-/// Commits `connection`'s transaction, which holds the tables finished since the last commit, and
-/// starts the next one.
-async fn commit_mysql(connection: &mut Conn) -> Result<()> {
+/// Commits `connection`'s transaction, which holds what `checkpoint` finished since the last
+/// commit, and starts the next one. `place` names the target in errors.
+async fn commit_mysql(
+    connection: &mut Conn,
+    place: &TargetPlace,
+    checkpoint: &Checkpoint,
+) -> Result<()> {
     connection
         .query_drop("COMMIT")
         .await
-        .context("committing a table to the target")?;
+        .at(|| place.committing(checkpoint))?;
     connection
         .query_drop("START TRANSACTION")
         .await
-        .context("starting a transaction on the target")
+        .at(|| place.at(Step::StartingTransaction))
 }
 
 /// Rolls back and closes `connection`, so a failed or interrupted run leaves no transaction
@@ -669,45 +897,52 @@ async fn abandon_postgres(client: &Client, error: anyhow::Error) -> anyhow::Erro
     error
 }
 
+/// Returns whether a refused `statement` runs again row by row: with `debug`, for a sampler's
+/// INSERT, unless the failure was `fatal` to the connection.
+fn replays_rows(statement: &Statement, debug: bool, fatal: bool) -> bool {
+    debug && !fatal && statement.sampler.is_some()
+}
+
 /// The savepoint a Postgres target sets before each statement with `debug`.
 const SAVEPOINT: &str = "tapas_debug";
 
-/// The error for a `statement` the MySQL target refused with `error`. With `debug`, it runs the
-/// statement's rows one at a time, and shows the first one the target refuses, with its reason.
+/// The error for a `statement` the MySQL target refused with `error`. When its rows run again
+/// (see `replays_rows`), it shows the first row the target refuses, with its reason.
 async fn mysql_refusal(
     connection: &mut Conn,
-    statement: &[u8],
+    statement: &Statement,
     error: mysql_async::Error,
     debug: bool,
 ) -> anyhow::Error {
-    if debug {
+    if replays_rows(statement, debug, error.is_fatal()) {
         // MySQL undoes a refused statement whole, so none of its rows went in yet.
-        for row in sql::split_insert(Dialect::MySql, statement) {
+        for row in sql::split_insert(Dialect::MySql, &statement.sql) {
             if let Err(row_error) = connection.query_drop(row.as_slice()).await {
                 return anyhow::Error::new(row_error)
                     .context(format!("running {}", refused(&row, debug)));
             }
         }
     }
-    anyhow::Error::new(error).context(format!("running {}", refused(statement, debug)))
+    anyhow::Error::new(error).context(format!("running {}", refused(&statement.sql, debug)))
 }
 
-/// The error for a `statement` the Postgres target refused with `error`. With `debug`, it goes
-/// back to the savepoint set before the statement, runs its rows one at a time, and shows the
-/// first one the target refuses, with its reason.
+/// The error for a `statement` the Postgres target refused with `error`, given its SQL as `text`. When its rows run again
+/// (see `replays_rows`), it goes back to the savepoint set before the statement and shows the
+/// first row the target refuses, with its reason.
 async fn postgres_refusal(
     client: &Client,
-    statement: &str,
+    statement: &Statement,
+    text: &str,
     error: tokio_postgres::Error,
     debug: bool,
 ) -> anyhow::Error {
-    let rolled_back = debug
+    let rolled_back = replays_rows(statement, debug, error.is_closed())
         && client
             .batch_execute(&format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}"))
             .await
             .is_ok();
     if rolled_back {
-        for row in sql::split_insert(Dialect::Postgres, statement.as_bytes()) {
+        for row in sql::split_insert(Dialect::Postgres, text.as_bytes()) {
             let row =
                 String::from_utf8(row).expect("splitting UTF-8 at ASCII bytes keeps it UTF-8");
             if let Err(row_error) = client.batch_execute(&row).await {
@@ -716,21 +951,24 @@ async fn postgres_refusal(
             }
         }
     }
-    anyhow::Error::new(error).context(format!("running {}", refused(statement.as_bytes(), debug)))
+    anyhow::Error::new(error).context(format!("running {}", refused(text.as_bytes(), debug)))
 }
 
-/// A refused INSERT statement, as its error shows it: in full with `debug`, or else its first
-/// line, which names its table and columns, followed by `…` for the rows, so the error holds no
-/// values.
+/// A refused statement, as its error shows it: in full with `debug`, or else its first line,
+/// which names the table (and an INSERT's columns), followed by `…` when more follows, so the
+/// error holds no values.
 fn refused(statement: &[u8], debug: bool) -> String {
     if debug {
         return String::from_utf8_lossy(statement).trim_end().to_owned();
     }
-    let end = statement
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .unwrap_or(statement.len());
-    format!("{} …", String::from_utf8_lossy(&statement[..end]))
+    let Some(end) = statement.iter().position(|&byte| byte == b'\n') else {
+        return String::from_utf8_lossy(statement).trim_end().to_owned();
+    };
+    let first = String::from_utf8_lossy(&statement[..end]);
+    if statement[end..].iter().all(u8::is_ascii_whitespace) {
+        return first.trim_end().to_owned();
+    }
+    format!("{first} …")
 }
 
 #[cfg(test)]
@@ -766,6 +1004,24 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         env::temp_dir().join(format!("tapas-output-{name}-{}.sql", process::id()))
+    }
+
+    #[test]
+    fn a_stopped_writer_writes_nothing_more() -> Result<()> {
+        let (sender, receiver) = mpsc::channel(4);
+        sender.try_send(statement_of(b"INSERT 1;\n"))?;
+        sender.try_send(statement_of(b"INSERT 2;\n"))?;
+        drop(sender);
+        let stop = Stop::default();
+        stop.stop();
+        let report = WriterReport { activity: None };
+        let out = write_statements(Vec::new(), b"head\n", b"foot\n", receiver, &report, &stop)?;
+        assert_eq!(
+            String::from_utf8(out)?,
+            "head\n",
+            "the run failed: the queued statements and the footer are left out"
+        );
+        Ok(())
     }
 
     #[test]
@@ -819,7 +1075,7 @@ mod tests {
         let path = temp_path("checkpoint");
         let (file, sender) = SqlFile::create(&path, Dialect::MySql, &[], None)?;
         sender.blocking_send(statement_of(b"INSERT 1;\n"))?;
-        sender.blocking_send(Message::Checkpoint)?;
+        sender.blocking_send(Message::Checkpoint(Checkpoint::Prepared))?;
         sender.blocking_send(statement_of(b"INSERT 2;\n"))?;
         drop(sender);
         file.finish(Outcome::Keep)?;
@@ -875,6 +1131,44 @@ mod tests {
         .concat();
         assert_eq!(written, expected);
         Ok(())
+    }
+
+    #[test]
+    fn a_refused_statement_shows_its_first_line_and_marks_what_it_leaves_out() {
+        let insert = b"INSERT INTO `users` (`id`) VALUES\n(1),\n(2);\n";
+        assert_eq!(
+            refused(insert, false),
+            "INSERT INTO `users` (`id`) VALUES …"
+        );
+        assert_eq!(
+            refused(b"DROP TABLE IF EXISTS `users`, `orders`", false),
+            "DROP TABLE IF EXISTS `users`, `orders`",
+            "nothing follows, so nothing is left out"
+        );
+        assert_eq!(
+            refused(b"TRUNCATE TABLE `users`;\n", false),
+            "TRUNCATE TABLE `users`;"
+        );
+    }
+
+    #[test]
+    fn only_a_sampler_s_insert_runs_again_row_by_row() {
+        let insert = Statement {
+            sql: b"INSERT INTO `users` (`id`) VALUES\n(1),\n(2);\n".to_vec(),
+            sampler: Some(0),
+            rows: 2,
+        };
+        let create = Statement::without_rows(b"CREATE TABLE `users` (\n  `id` int\n)".to_vec());
+        assert!(replays_rows(&insert, true, false));
+        assert!(!replays_rows(&insert, false, false), "only with --debug");
+        assert!(
+            !replays_rows(&insert, true, true),
+            "not on a connection the failure closed"
+        );
+        assert!(
+            !replays_rows(&create, true, false),
+            "a statement without rows would split into fragments"
+        );
     }
 
     #[test]

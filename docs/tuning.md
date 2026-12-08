@@ -427,7 +427,7 @@ $ tapas tapas.yml --since '2 weeks' --target mysql://root:tapas@127.0.0.1:3398/s
        59949  rows in 1.10s -> 127.0.0.1:3398/shop_dev
 ```
 
-A target commits each table as it finishes, so a failed run keeps the tables it finished. Run the same command again
+A target commits each table as it finishes, so a failed run keeps the tables that committed before the failure. Run the same command again
 to complete it: rows the target already has are skipped. That works only if every run fakes a value the same way, so
 with `fake` rules a target run needs [`--sanitize-seed`](cli.md#--sanitize-seed), here from `TAPAS_SANITIZE_SEED`.
 [`--transaction run`](cli.md#--transaction) loads all or nothing instead.
@@ -677,7 +677,117 @@ The loop is the same. What differs:
 
 ## Troubleshooting
 
-The errors you're most likely to meet, as tapas prints them, and the fix.
+The errors you're most likely to meet, as tapas prints them, and the fix. Each error starts with where it happened:
+the source or the target, its host, port and database (never the user or password), and what tapas was doing. When
+tapas recognises the cause, a `hint:` line says what to do.
+
+### Connecting to the source or the target
+
+```text
+Error: connecting to the source (mysql://db.internal:3306/shop) to read its tables
+
+Caused by:
+    Connection refused (os error 61)
+
+hint: nothing accepted the connection at db.internal:3306. Check the host and port in --source (or TAPAS_SOURCE_URL), and that the server is up and reachable from here
+```
+
+The hint depends on the cause:
+
+- Nothing listens at the host and port: check them, and that the server is up.
+- The connection timed out: a firewall, security group or VPN that isn't up. tapas has no connect timeout of its own,
+  so this takes as long as the system waits.
+- The host didn't resolve: check its spelling, and your VPN or DNS.
+- `Access denied` (MySQL 1045) or `password authentication failed` (Postgres): check the user and password, and
+  percent-encode special characters in the password: `@` as `%40`, `/` as `%2F`, `#` as `%23`. An unencoded `/` or `@`
+  makes part of the password read as the host or the database, so tapas shows no location at all and says so.
+- An unknown database: check the name at the end of the URL.
+- A certificate that isn't from a public authority, such as Amazon RDS's: tapas trusts only public ones. On Postgres,
+  `?sslmode=disable` connects without TLS, if your network allows it.
+
+### Too many connections
+
+```text
+Error: connecting to the source (mysql://db.internal:3306/shop) to read users
+
+Caused by:
+    0: tapas.yml sampler #2 (users)
+    1: running SELECT * FROM `users` WHERE (id % 3 = 0)
+    2: ERROR 1226 (42000): User 'tapas' has exceeded the 'max_user_connections' resource (current value: 2)
+
+hint: the source refused another connection; lower --connections, or raise max_connections or max_user_connections on it
+```
+
+tapas opens up to [`--connections`](cli.md#--connections) connections to the source, and one to the target. Lower
+`--connections`, or ask the DBA for more.
+
+### Lost the connection to the source
+
+```text
+Error: lost the connection to the source (mysql://db.internal:3306/shop) while reading orders
+
+Caused by:
+    0: tapas.yml sampler #3 (orders)
+    1: running SELECT * FROM `orders` WHERE `user_id` IN (<users.id>)
+    2: bytes remaining on stream
+
+hint: the source server, or something between, closed the connection: a KILL, a restart, a failover, or a network or proxy timeout. Check the source's error log, then run again
+```
+
+The source closed a query's connection. Check its error log, then run again.
+
+A slow target can cause it. A source query streams its rows to tapas, and while the target is slow to take them, tapas
+stops reading. MySQL closes a connection that isn't read for longer than `net_write_timeout` (60s by default), and a
+Postgres `statement_timeout` cancels a query that runs too long either way. When the query had waited 10s or more for
+the target, the hint says how long:
+
+```text
+hint: before this, the query waited 1m12s at once for the target to take its rows. MySQL closes a connection whose client doesn't read for longer than net_write_timeout (60s by default), so the slow side is likely the target. Ask the source's DBA to raise the global net_write_timeout, or lower --connections so the target keeps up
+```
+
+Find out why the target is slow (a lock, a busy server), lower `--connections`, or have the timeout raised.
+
+### Lost the connection to the target
+
+```text
+Error: lost the connection to the target (mysql://localhost:3306/shop_dev) while writing orders
+
+Caused by:
+    0: running INSERT INTO `orders` (`id`, `user_id`, `total`) VALUES …
+    1: connection closed
+
+hint: the target server, or something between, closed the connection: a KILL, a restart or a network drop. Check the target's error log
+hint: the target kept countries and users, committed before the run stopped, and rolled back the rest
+```
+
+The second hint says what the target kept. With the default `--transaction table`, the tables that committed before
+the failure stay, and running again completes the sample.
+
+A target can also close a connection that waited too long for the source's rows. On Postgres the reason shows:
+
+```text
+Error: lost the connection to the target (postgres://localhost:5432/shop_dev) while writing users
+
+Caused by:
+    0: running INSERT INTO "users" ("id", "email", "admin") OVERRIDING SYSTEM VALUE VALUES …
+    1: FATAL: terminating connection due to idle-in-transaction timeout
+
+hint: tapas keeps a transaction open on the target while it waits for the other side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
+```
+
+On MySQL the server's `wait_timeout`, or a proxy's idle timeout, does the same. When the connection had sat idle for
+10s or more, the hint says how long.
+
+### Can't tell whether this commit landed
+
+```text
+hint: tapas can't tell whether this commit landed; check those tables on the target before you run again
+```
+
+The connection was lost while the target committed, so the tables named in the error may or may not hold their rows.
+Look at them before you run again. A re-run skips or overwrites rows that clash on a key, as
+[`--on-conflict`](cli.md#--on-conflict) says, but a table without a unique key gets its rows twice.
 
 ### Have a limit with since
 
@@ -744,11 +854,11 @@ A sanitize rule names a column the table lacks. Fix the name. A run checks this 
 ### Table doesn't exist
 
 ```text
-Error: tapas.yml sampler #1 (userz)
+Error: reading userz from the source (mysql://host:3306/shop)
 
 Caused by:
-    0: running SELECT * FROM `userz`
-    1: Server error: `ERROR 1146 (42S02): Table 'shop.userz' doesn't exist'
+    0: tapas.yml sampler #1 (userz)
+    1: running SELECT * FROM `userz`
     2: ERROR 1146 (42S02): Table 'shop.userz' doesn't exist
 ```
 
@@ -766,12 +876,13 @@ A target run commits per table by default, and a re-run must fake each value the
 ### Cannot be null
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES …
-    1: Server error: `ERROR 1048 (23000): Column 'password_digest' cannot be null'
-    2: ERROR 1048 (23000): Column 'password_digest' cannot be null
+    1: ERROR 1048 (23000): Column 'password_digest' cannot be null
+
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`.
@@ -779,12 +890,13 @@ A `null` rule on a `NOT NULL` column. Use a value, such as `{ value: Redacted }`
 ### Unknown column
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`, `recovery_email`) VALUES …
-    1: Server error: `ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list''
-    2: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
+    1: ERROR 1054 (42S22): Unknown column 'recovery_email' in 'field list'
+
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 The target's schema is behind the source's. Run the migrations on the target, then run tapas again.
@@ -792,13 +904,14 @@ The target's schema is behind the source's. Run the migrations on the target, th
 ### Packet is larger than max_allowed_packet
 
 ```text
-Error: writing to the target
+Error: writing events to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `events` (`id`, `user_id`, `name`, `payload`, `created_at`) VALUES …
-    1: Input/output error: Input/output error: Packet is larger than max_allowed_packet
-    2: Input/output error: Packet is larger than max_allowed_packet
-    3: Packet is larger than max_allowed_packet
+    1: Packet is larger than max_allowed_packet
+
+hint: put fewer rows in each INSERT: `batch_rows: 50` for that table, or --batch-rows, or raise max_allowed_packet on the target
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 An `INSERT` is bigger than the MySQL target accepts. Put fewer rows in each, for that table with `batch_rows: 50`, or
@@ -807,12 +920,12 @@ for all with [`--batch-rows`](cli.md#--batch-rows). Or raise `max_allowed_packet
 ### operator does not exist: boolean = integer
 
 ```text
-Error: cycle addresses, users
+Error: reading users from the source (postgres://host:5432/shop)
 
 Caused by:
-    0: tapas.yml sampler #6 (users)
-    1: running SELECT * FROM "users" WHERE (admin = 1)
-    2: db error
+    0: cycle addresses, users
+    1: tapas.yml sampler #6 (users)
+    2: running SELECT * FROM "users" WHERE (admin = 1)
     3: ERROR: operator does not exist: boolean = integer
        HINT: No operator matches the given name and argument types. You might need to add explicit type casts.
 ```
@@ -822,11 +935,12 @@ A `where` written for MySQL ran on Postgres. Write it in Postgres's SQL: `where:
 ### permission denied to set parameter "session_replication_role"
 
 ```text
-Error: setting up the target. Skipping its foreign key checks takes a superuser, or on Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user
+Error: setting up the target (postgres://localhost:5432/shop_dev)
 
 Caused by:
-    0: db error
-    1: ERROR: permission denied to set parameter "session_replication_role"
+    ERROR: permission denied to set parameter "session_replication_role"
+
+hint: skipping the target's foreign key checks takes a superuser, or on Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user
 ```
 
 Run as a superuser, or grant the parameter to the target's user, here `writer`:

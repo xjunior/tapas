@@ -1,9 +1,9 @@
 //! Makes a target database's tables ready for the sample: creates, replaces or empties them.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use tokio::sync::mpsc;
 
-use crate::output::{Create, Message, Statement};
+use crate::output::{Checkpoint, Create, Message, OutputStopped, Statement};
 use crate::source::Source;
 use crate::sql::{self, Dialect};
 
@@ -101,7 +101,6 @@ pub async fn prepare(
         Create::Never => Vec::new(),
         Create::Missing | Create::Replace => source.definitions(tables).await?,
     };
-    let stopped = || anyhow!("the output stopped before its tables were ready");
     match destination {
         Destination::File => {
             let text = file_statements(source.dialect(), tables, create, truncate, &definitions);
@@ -111,7 +110,7 @@ pub async fn prepare(
             sender
                 .send(Message::Statement(Statement::without_rows(text)))
                 .await
-                .map_err(|_| stopped())
+                .map_err(|_| OutputStopped.into())
         }
         Destination::Database => {
             let statements = statements(source.dialect(), tables, create, truncate, &definitions);
@@ -124,12 +123,12 @@ pub async fn prepare(
                         statement.into_bytes(),
                     )))
                     .await
-                    .map_err(|_| stopped())?;
+                    .map_err(|_| OutputStopped)?;
             }
             sender
-                .send(Message::Checkpoint)
+                .send(Message::Checkpoint(Checkpoint::Prepared))
                 .await
-                .map_err(|_| stopped())
+                .map_err(|_| OutputStopped.into())
         }
     }
 }

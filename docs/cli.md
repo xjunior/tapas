@@ -110,16 +110,17 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
 
 - Its tables must already exist, unless you pass [`--create` or `--force-create`](#preparing-the-tables). Without
   `--truncate`, `--create` or `--force-create`, tapas only inserts: it never empties, creates or drops anything.
-- Each table commits as it finishes, so a failed run keeps the tables it finished, and running it again completes the
-  sample. [`--transaction run`](#--transaction) commits once instead.
+- Each table commits as it finishes, so a failed run keeps the tables that committed before the failure, and running it
+  again completes the sample. Once the run fails, tapas sends nothing more to the target. [`--transaction run`](#--transaction) commits once instead.
 - A target that has some of the sample already takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
-- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error. tapas first lets the
-  statement it's running finish, which can take a while if that statement waits on a lock. A second Ctrl+C stops
-  waiting and exits, and the target rolls back once it notices the closed connection.
+- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error that says what was
+  kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
+  A second Ctrl+C stops waiting and exits, and the target rolls back once it notices the closed connection.
 - If the target closes the connection during a run (a `KILL`, a restart, a network drop), tapas notices at the next
-  statement it sends, fails with `writing to the target`, and exits with an error. It doesn't wait for the source to
-  finish the queries the failure cut off.
+  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with an
+  error. It doesn't wait for the source to finish the queries the failure cut off. See
+  [Lost the connection to the target](tuning.md#lost-the-connection-to-the-target).
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
 
@@ -138,9 +139,15 @@ rows your application inserts next don't clash with copied ones. MySQL's `AUTO_I
 When a `--target` run commits.
 
 `table`, the default, commits each table as it finishes. A table is finished when all its samplers are, and the tables
-of a dependency cycle finish together, so they commit together. A failure or Ctrl+C rolls back only what isn't
-committed yet, and the tables already committed stay. A table whose commit still waits behind a slow writer counts as
-not committed. Fix the problem and run the same command again: the rows that are there are skipped or overwritten, and
+of a dependency cycle finish together, so they commit together. Once the run fails, or on Ctrl+C, tapas lets the
+statement in flight finish, then sends nothing more: no queued statement and no queued commit. The tables that committed
+before stay, and the rest rolls back. The error names them:
+
+```text
+hint: the target kept countries and users, committed before the run stopped, and rolled back the rest
+```
+
+A table whose commit still waited behind a slow writer counts as not committed. Fix the problem and run the same command again: the rows that are there are skipped or overwritten, and
 the rest go in. Short transactions hold their locks briefly, queue fewer queries
 behind them and roll back fast, which matters on a shared target.
 
@@ -336,12 +343,12 @@ Without it, tapas keeps the sample's values out of its errors, so they're safe i
 - When the target refuses a statement, the error shows only its table and columns.
 
 ```text
-Error: cycle addresses, users
+Error: reading addresses from the source (mysql://host:3306/shop)
 
 Caused by:
-    0: bad-where.yml sampler #2 (addresses)
-    1: running SELECT * FROM `addresses` WHERE (no_such_column = 1) AND `user_id` IN (<users.id>)
-    2: Server error: `ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause''
+    0: cycle addresses, users
+    1: bad-where.yml sampler #2 (addresses)
+    2: running SELECT * FROM `addresses` WHERE (no_such_column = 1) AND `user_id` IN (<users.id>)
     3: ERROR 1054 (42S22): Unknown column 'no_such_column' in 'where clause'
 ```
 
@@ -349,19 +356,24 @@ With `--debug`, a failed query shows its values. When the target refuses a state
 a time, and shows the first row the target refuses, with the target's reason:
 
 ```text
-Error: writing to the target
+Error: writing users to the target (mysql://localhost:3306/shop_dev)
 
 Caused by:
     0: running INSERT INTO `users` (`id`, `email`, `first_name`, `last_name`, `phone`, `date_of_birth`, `password_digest`, `country_id`, `referred_by_id`, `admin`, `created_at`, `updated_at`) VALUES
        (49, 'victor.schmidt.28lm5atp9utkj@example.com', 'Ivan', 'Baker', '592-555-0163', '1981-09-06', NULL, 12, NULL, 0, '2023-12-06 01:13:36', '2023-12-06 02:13:36')
        ON DUPLICATE KEY UPDATE `id` = `id`;
-    1: Server error: `ERROR 1048 (23000): Column 'password_digest' cannot be null'
-    2: ERROR 1048 (23000): Column 'password_digest' cannot be null
+    1: ERROR 1048 (23000): Column 'password_digest' cannot be null
+
+hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 
 The rows are as tapas writes them, so [sanitized](sanitization.md) columns hold their replacements. If every row goes in
 on its own, as when two rows of the statement clash with each other, the error shows the whole statement instead. On
 Postgres, running the rows again takes a savepoint before each statement.
+
+tapas runs the rows again only for a sampler's `INSERT`, and only while the connection is still open. A failure that
+closed it, such as an `INSERT` over `max_allowed_packet` or a lost connection, shows the target's own error, and a
+statement that prepares the tables shows in full.
 
 `--debug=full` also logs each query as it finishes, so you can find the slow ones. Each line gives the query's place in
 its sampler, its rows, its time once it had a connection, the wait for that connection, and its SQL with every value:
@@ -734,6 +746,18 @@ sanitized 3 tables in 41.20s
   table.
 - Stopping tapas, or losing the connection, rolls back what isn't committed. With `--transaction run` that is
   everything.
+- A failed statement names its table and its slice, but not the rules' expressions, and the hint says what was
+  committed, here with `--transaction table`:
+
+  ```text
+  Error: sanitizing users on the target (mysql://qa-db:3306/shop)
+
+  Caused by:
+      0: running statement 2 of 5: UPDATE `users` SET … WHERE `id` <= 50000
+      1: ERROR 1062 (23000): Duplicate entry 'redacted@example.com' for key 'users.email'
+
+  hint: accounts was committed and noted in _tapas_sanitized; a re-run skips it
+  ```
 
 ## `tapas init`
 
@@ -759,7 +783,8 @@ Each choice in the draft has a comment saying why, such as
 [the tuning guide](tuning.md#2-edit-the-draft) what to review.
 
 - An existing `<FILE>` stops tapas before it connects, with `tapas.yml already exists; pass --force to overwrite it`.
-- A source with no tables is an error.
+- A source with no tables is an error. On Postgres, check that the URL picks the schema you mean (see
+  [`--source`](#--source)).
 - Views, and on Postgres partitions, aren't tables, so the draft leaves them out and says so.
 
 ## Environment variables
@@ -783,7 +808,7 @@ The flag wins when you set both. A set `TAPAS_SOURCE_URL` makes `plan` and `vali
 | Status | Means |
 | --- | --- |
 | `0` | Success. |
-| `1` | An error. tapas prints it and its causes, naming the file and sampler it came from when there is one, as in `tapas.yml sampler #2 (orders)`. |
+| `1` | An error. tapas prints where it happened (the source or the target, its host, port and database, and what it was doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a `hint:` when it recognises the cause. See [Troubleshooting](tuning.md#troubleshooting). |
 | `2` | A mistake on the command line, such as an unknown flag or a bad value. tapas prints the usage. |
 
 ## Upgrading from the mode flags

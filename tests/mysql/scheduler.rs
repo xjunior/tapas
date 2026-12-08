@@ -132,7 +132,7 @@ async fn a_checkpoint_that_waited_for_the_writer_still_arrives_after_its_stateme
         .map(|message| match message {
             Message::Statement(statement) if statement.sql.starts_with(b"INSERT") => "statement",
             Message::Statement(_) => "other statement",
-            Message::Checkpoint => "checkpoint",
+            Message::Checkpoint(_) => "checkpoint",
         })
         .collect();
     assert_eq!(

@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod board;
 pub mod config;
+pub mod endpoint;
 pub mod explain;
 pub mod extract;
 pub mod fake;
@@ -15,6 +16,7 @@ pub mod lint;
 pub mod output;
 pub mod plan;
 pub mod postgres;
+pub mod report;
 pub mod rewrite;
 mod run;
 pub mod sanitize;

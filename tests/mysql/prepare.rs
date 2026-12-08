@@ -271,8 +271,9 @@ async fn a_failed_run_in_one_transaction_leaves_the_new_tables_empty() -> Result
     let name = "prep_rollback";
     let mut connection = databases(&base, name, "").await?;
 
-    // MySQL commits a CREATE TABLE as it runs, so the tables stay. The rows the run wrote after
-    // them must still roll back with the run.
+    // MySQL commits a CREATE TABLE as it runs, so a table it created stays, but the rows the run
+    // wrote must still roll back with the run. The cap can stop the run before the writer reached
+    // the CREATEs, and then it never runs them.
     let options = Options {
         create: Create::Missing,
         transaction: Transaction::Run,
@@ -287,9 +288,25 @@ async fn a_failed_run_in_one_transaction_leaves_the_new_tables_empty() -> Result
         "unexpected error: {error:#}"
     );
 
-    assert_eq!(count(&mut connection, name, "users").await?, 0);
-    assert_eq!(count(&mut connection, name, "orders").await?, 0);
+    assert_eq!(rows_if_created(&mut connection, name, "users").await?, 0);
+    assert_eq!(rows_if_created(&mut connection, name, "orders").await?, 0);
     finish(connection, name).await
+}
+
+/// Returns how many rows `table` holds in the target, or 0 when it doesn't exist.
+async fn rows_if_created(connection: &mut Conn, name: &str, table: &str) -> Result<u64> {
+    let exists = scalar(
+        connection,
+        &format!(
+            "SELECT COUNT(*) FROM information_schema.tables \
+             WHERE table_schema = 'tapas_{name}_target' AND table_name = '{table}'"
+        ),
+    )
+    .await?;
+    match exists {
+        0 => Ok(0),
+        _ => count(connection, name, table).await,
+    }
 }
 
 /// Samples the source into a SQL file, and returns what the file holds.

@@ -497,3 +497,145 @@ fn sanitize_yes_refuses_to_run_without_a_secret() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--secret <SECRET>"), "{stderr}");
 }
+
+#[test]
+fn a_refused_connection_is_reported_once() {
+    // Nothing listens on port 1.
+    let output = tapas(&["init", "--source", "mysql://u:s3ntinel@127.0.0.1:1/shop"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("Input/output error"),
+        "the driver's wrappers add nothing: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("Connection refused").count(),
+        1,
+        "the reason shows once: {stderr}"
+    );
+    assert!(!stderr.contains("s3ntinel"), "{stderr}");
+}
+
+#[test]
+fn a_refused_source_is_named_with_its_side_endpoint_and_step() {
+    for (url, shown) in [
+        (
+            "mysql://u:s3ntinel@127.0.0.1:1/shop",
+            "mysql://127.0.0.1:1/shop",
+        ),
+        (
+            "postgres://u:s3ntinel@127.0.0.1:1/shop",
+            "postgres://127.0.0.1:1/shop",
+        ),
+    ] {
+        let output = tapas(&["init", "--source", url]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with(&format!(
+                "Error: connecting to the source ({shown}) to read its tables\n"
+            )),
+            "{stderr}"
+        );
+        assert!(stderr.contains("Connection refused"), "{stderr}");
+        assert!(
+            stderr.trim_end().ends_with(
+                "\n\nhint: nothing accepted the connection at 127.0.0.1:1. Check the host and port \
+                 in --source (or TAPAS_SOURCE_URL), and that the server is up and reachable from \
+                 here"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("s3ntinel") && !stderr.contains("u:"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_target_is_named_with_its_side_endpoint_and_step() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("target-refused.yml");
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    // Without sanitize rules or foreign keys to read, the target is reached before the source.
+    let output = tapas(&[
+        "run",
+        config.to_str().expect("the path is UTF-8"),
+        "--disable-foreign-keys",
+        "--source",
+        "mysql://127.0.0.1:1/shop",
+        "--target",
+        "mysql://u:s3ntinel@127.0.0.1:1/t",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(
+            "Error: connecting to the target (mysql://127.0.0.1:1/t) to write the sample\n"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("s3ntinel"), "{stderr}");
+}
+
+#[test]
+fn a_refused_sanitize_target_is_named_with_its_endpoint_and_step() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("sanitize-refused.yml");
+    fs::write(&config, "sanitize:\n  columns:\n    email: { value: x }\n")
+        .expect("writes a config");
+    let output = tapas(&[
+        "sanitize",
+        config.to_str().expect("the path is UTF-8"),
+        "--target",
+        "mysql://u:s3ntinel@127.0.0.1:1/shop",
+        "--dry-run",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(
+            "Error: connecting to the target (mysql://127.0.0.1:1/shop) to read its tables\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Check the host and port in --target (or TAPAS_TARGET_URL)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("s3ntinel"), "{stderr}");
+}
+
+#[test]
+fn a_sql_file_in_a_missing_folder_says_so() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("missing-folder.yml");
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    let missing = dir.join("no-such-folder").join("sample.sql");
+    // Nothing reaches the source: the file opens first.
+    let output = tapas(&[
+        "run",
+        config.to_str().expect("the path is UTF-8"),
+        "--disable-foreign-keys",
+        "--source",
+        "mysql://127.0.0.1:1/shop",
+        "-o",
+        missing.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!("Error: creating {}.partial\n", missing.display())),
+        "{stderr}"
+    );
+    assert!(
+        stderr.trim_end().ends_with(
+            "\n\nhint: that folder doesn't exist; create it, or pick another path with -o"
+        ),
+        "{stderr}"
+    );
+}

@@ -1,0 +1,263 @@
+//! Where a database is, read from its URL without the user or password, and which side of a run
+//! it is on.
+
+use std::fmt::{self, Display, Formatter};
+
+use mysql_async::Opts;
+use tokio_postgres::config::Host;
+
+use crate::postgres;
+use crate::sql::Dialect;
+
+/// Which side of a run a database is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The database tapas reads.
+    Source,
+    /// The database tapas writes, or sanitizes in place.
+    Target,
+}
+
+impl Side {
+    /// The option, and its environment variable, that gives this side's URL.
+    #[must_use]
+    pub fn flag(self) -> &'static str {
+        match self {
+            Side::Source => "--source (or TAPAS_SOURCE_URL)",
+            Side::Target => "--target (or TAPAS_TARGET_URL)",
+        }
+    }
+}
+
+impl Display for Side {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Side::Source => "the source",
+            Side::Target => "the target",
+        })
+    }
+}
+
+/// Where a database is: its kind, host, port and database, and never its user or password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    dialect: Dialect,
+    /// Nothing when an unencoded `/` or `@` in the user or password moved part of them into the
+    /// host or the database, so no part can be shown safely.
+    address: Option<Address>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Address {
+    host: String,
+    port: u16,
+    /// The database the URL names.
+    database: Option<String>,
+    /// The database Postgres connects to when the URL names none: the user's name. Only compared,
+    /// never shown.
+    implied_database: Option<String>,
+}
+
+impl Endpoint {
+    /// Reads where the database at `url` is. Returns nothing for a URL that isn't `mysql://` or
+    /// `postgres://`, or doesn't parse.
+    #[must_use]
+    pub fn parse(url: &str) -> Option<Self> {
+        let dialect = Dialect::from_url(url)?;
+        let address = match dialect {
+            Dialect::MySql => {
+                let options = Opts::from_url(url).ok()?;
+                Address {
+                    host: options.ip_or_hostname().to_string(),
+                    port: options.tcp_port(),
+                    database: options.db_name().map(str::to_string),
+                    implied_database: None,
+                }
+            }
+            Dialect::Postgres => {
+                let config = postgres::config(url).ok()?;
+                let host = match config.get_hosts().first() {
+                    Some(Host::Tcp(name)) => name.clone(),
+                    #[cfg(unix)]
+                    Some(Host::Unix(path)) => path.display().to_string(),
+                    None => "localhost".to_string(),
+                };
+                Address {
+                    host,
+                    port: config.get_ports().first().copied().unwrap_or(5432),
+                    database: config.get_dbname().map(str::to_string),
+                    implied_database: config.get_user().map(str::to_string),
+                }
+            }
+        };
+        // MySQL ends the password at a `/`, and Postgres at its first `@`: what follows lands in
+        // the database or the host.
+        let garbled = address.host.contains('@')
+            || address
+                .database
+                .as_deref()
+                .is_some_and(|database| database.contains('@'));
+        Some(Self {
+            dialect,
+            address: (!garbled).then_some(address),
+        })
+    }
+
+    /// Returns `host:port/database`, or `host:port` when the URL names no database. Nothing when
+    /// the URL's password needs percent-encoding, since part of it would show.
+    #[must_use]
+    pub fn location(&self) -> Option<String> {
+        let address = self.address.as_ref()?;
+        Some(match &address.database {
+            Some(database) => format!("{}:{}/{database}", address.host, address.port),
+            None => format!("{}:{}", address.host, address.port),
+        })
+    }
+
+    /// Returns `host:port`, or nothing when the URL's password needs percent-encoding.
+    #[must_use]
+    pub fn address(&self) -> Option<String> {
+        let address = self.address.as_ref()?;
+        Some(format!("{}:{}", address.host, address.port))
+    }
+
+    /// Returns whether the URL names a database. A URL whose password needs percent-encoding
+    /// counts as naming one, since what it names can't be told.
+    #[must_use]
+    pub fn names_database(&self) -> bool {
+        self.address
+            .as_ref()
+            .is_none_or(|address| address.database.is_some())
+    }
+
+    /// Returns the SQL the database speaks.
+    #[must_use]
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    /// Returns whether the URL's user or password needs percent-encoding: an unencoded `/` or
+    /// `@` in it made part of it read as the host or the database.
+    #[must_use]
+    pub fn needs_encoding(&self) -> bool {
+        self.address.is_none()
+    }
+
+    /// Returns whether `other` is the same database on the same server.
+    #[must_use]
+    pub fn is_same_database(&self, other: &Endpoint) -> bool {
+        let (Some(first), Some(second)) = (&self.address, &other.address) else {
+            return false;
+        };
+        let database = |address: &Address| {
+            address
+                .database
+                .clone()
+                .or_else(|| address.implied_database.clone())
+        };
+        self.dialect == other.dialect
+            && first.host == second.host
+            && first.port == second.port
+            && database(first) == database(second)
+    }
+}
+
+impl Display for Endpoint {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let scheme = match self.dialect {
+            Dialect::MySql => "mysql",
+            Dialect::Postgres => "postgres",
+        };
+        match self.location() {
+            Some(location) => write!(f, "{scheme}://{location}"),
+            None => write!(
+                f,
+                "a {scheme}:// URL that needs its user or password percent-encoded"
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn location(url: &str) -> String {
+        Endpoint::parse(url)
+            .and_then(|endpoint| endpoint.location())
+            .expect("the URL parses")
+    }
+
+    #[test]
+    fn reads_the_host_port_and_database() {
+        assert_eq!(location("mysql://root:secret@db:3307/shop"), "db:3307/shop");
+        assert_eq!(location("mysql://db/shop"), "db:3306/shop");
+        assert_eq!(
+            location("postgres://root:secret@db:5433/shop"),
+            "db:5433/shop"
+        );
+        assert_eq!(location("postgresql://db/shop"), "db:5432/shop");
+    }
+
+    #[test]
+    fn shows_no_part_of_a_password_or_user() {
+        let shown = |url: &str| {
+            let endpoint = Endpoint::parse(url).expect("the URL parses");
+            (endpoint.to_string(), endpoint.location())
+        };
+        assert_eq!(
+            shown("mysql://u:s3ntinel@db:3307/shop?max_allowed_packet=1024"),
+            (
+                "mysql://db:3307/shop".to_string(),
+                Some("db:3307/shop".to_string())
+            ),
+            "the query string isn't shown"
+        );
+        assert_eq!(
+            shown("postgres://u:s3ntinel@db/shop?sslmode=disable"),
+            (
+                "postgres://db:5432/shop".to_string(),
+                Some("db:5432/shop".to_string())
+            )
+        );
+        assert_eq!(
+            shown("postgres://alice@db"),
+            (
+                "postgres://db:5432".to_string(),
+                Some("db:5432".to_string())
+            ),
+            "Postgres connects to the database named after the user, which isn't shown"
+        );
+        assert_eq!(
+            shown("mysql://u@db"),
+            ("mysql://db:3306".to_string(), Some("db:3306".to_string()))
+        );
+        // A `/` ends the user and password early, and an `@` in Postgres's ends it at the first.
+        for url in [
+            "mysql://u:1234/s3ntinel@db/shop",
+            "postgres://u:p@s3ntinel@db/shop",
+        ] {
+            let (text, location) = shown(url);
+            assert!(
+                !text.contains("s3ntinel") && !text.contains("1234") && !text.contains("u:"),
+                "{url} shows {text}"
+            );
+            assert_eq!(location, None, "{url}");
+        }
+        assert_eq!(
+            shown("mysql://u:1234/s3ntinel@db/shop").0,
+            "a mysql:// URL that needs its user or password percent-encoded"
+        );
+        assert_eq!(
+            Endpoint::parse("mysql://u:p#ss@db/shop"),
+            None,
+            "MySQL refuses a # in the password"
+        );
+    }
+
+    #[test]
+    fn refuses_urls_of_other_kinds() {
+        assert_eq!(Endpoint::parse("sqlite://secret.db"), None);
+        assert_eq!(Endpoint::parse("not a url"), None);
+    }
+}

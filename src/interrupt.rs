@@ -1,5 +1,6 @@
 //! Ctrl+C handling: counts the interrupts a run gets, and lets tasks wait for them.
 
+use std::fmt;
 use std::sync::Arc;
 
 use tokio::signal;
@@ -65,6 +66,19 @@ impl Presses {
         self.0.send_modify(|count| *count = (*count + 1).min(2));
     }
 }
+
+/// The error of a run Ctrl+C stopped.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interrupted;
+
+impl fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("interrupted")
+    }
+}
+
+impl std::error::Error for Interrupted {}
 
 /// Waits for Ctrl+C. The first one asks a run to roll back and stop; a second one gives up
 /// waiting for that.

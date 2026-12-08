@@ -792,26 +792,49 @@ impl Config {
     /// Loads and merges every file the paths or glob patterns name. A pattern must match at least
     /// one file; a file named twice is loaded once. Fails when no file has a sampler.
     pub fn load(patterns: &[String]) -> Result<Self> {
-        let merged = Self::load_files(patterns)?;
+        let (merged, files) = Self::load_files(patterns)?;
         if merged.samplers.is_empty() {
-            bail!("no samplers defined");
+            let files = files.join(", ");
+            if merged.sanitize.is_empty() {
+                bail!("no samplers defined in {files}: add a `samplers:` list");
+            }
+            bail!(
+                "no samplers defined in {files}: add a `samplers:` list; a file with only \
+                 `sanitize:` rules is for `tapas sanitize`"
+            );
         }
         Ok(merged)
     }
 
-    /// Like [`Config::load`], and a config with no sampler is fine, since sanitizing in place
-    /// reads only the rules.
+    /// Like [`Config::load`], for sanitizing in place: a config with no sampler is fine, since
+    /// that reads only the rules, but one with no sanitize rule fails.
     pub fn load_rules(patterns: &[String]) -> Result<Self> {
-        Self::load_files(patterns)
+        let (merged, files) = Self::load_files(patterns)?;
+        if merged.sanitize.is_empty() {
+            bail!(
+                "no sanitize rules in {}: add a `sanitize:` section",
+                files.join(", ")
+            );
+        }
+        Ok(merged)
     }
 
-    fn load_files(patterns: &[String]) -> Result<Self> {
+    /// Loads and merges the files `patterns` name, and returns them with their paths.
+    fn load_files(patterns: &[String]) -> Result<(Self, Vec<String>)> {
         let mut merged = Self::default();
+        let mut files = Vec::new();
         // The file that set `foreign_keys` first, so a file that disagrees can name it.
         let mut foreign_keys_file: Option<String> = None;
         for path in expand(patterns)? {
             let text =
                 fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            if is_blank(&text) {
+                bail!(
+                    "{} is empty: add `samplers:` or `sanitize:`, or leave it out",
+                    path.display()
+                );
+            }
+            files.push(path.display().to_string());
             let config = Self::parse_named(&text, &path.display().to_string())
                 .with_context(|| format!("parsing {}", path.display()))?;
             merged.samplers.extend(config.samplers);
@@ -830,7 +853,7 @@ impl Config {
                 }
             }
         }
-        Ok(merged)
+        Ok((merged, files))
     }
 
     fn parse_named(text: &str, name: &str) -> Result<Self> {
@@ -875,6 +898,14 @@ impl FromStr for Config {
         }
         Ok(config)
     }
+}
+
+/// Returns whether a config file's `text` holds nothing but blank lines and comments.
+fn is_blank(text: &str) -> bool {
+    text.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    })
 }
 
 fn expand(patterns: &[String]) -> Result<Vec<PathBuf>> {
@@ -1619,8 +1650,28 @@ sanitize:
     fn rejects_when_no_file_has_samplers() -> Result<()> {
         let dir = TempDir::new("all-empty")?;
         dir.write("a.yml", "samplers: []\n")?;
+        let b = dir.write("b.yml", "samplers: []\n")?;
         let error = Config::load(&[dir.pattern("*.yml")]).expect_err("a.yml has no samplers");
-        assert_eq!(error.to_string(), "no samplers defined");
+        let a = dir.pattern("a.yml");
+        assert_eq!(
+            error.to_string(),
+            format!("no samplers defined in {a}, {b}: add a `samplers:` list")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_file_says_so() -> Result<()> {
+        let dir = TempDir::new("empty-file")?;
+        for text in ["", "\n", "# samplers to come\n\n  # and rules\n"] {
+            let path = dir.write("tapas.yml", text)?;
+            let error = Config::load(slice::from_ref(&path)).expect_err("the file is empty");
+            assert_eq!(
+                error.to_string(),
+                format!("{path} is empty: add `samplers:` or `sanitize:`, or leave it out"),
+                "{text:?}"
+            );
+        }
         Ok(())
     }
 
@@ -1666,8 +1717,25 @@ sanitize:
     #[test]
     fn a_run_still_needs_samplers() -> Result<()> {
         let path = write_config("samplers", RULES_ONLY)?;
-        let error = Config::load(&[path]).expect_err("no samplers");
-        assert_eq!(error.to_string(), "no samplers defined");
+        let error = Config::load(slice::from_ref(&path)).expect_err("no samplers");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "no samplers defined in {path}: add a `samplers:` list; a file with only \
+                 `sanitize:` rules is for `tapas sanitize`"
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sanitizing_needs_rules() -> Result<()> {
+        let path = write_config("no-rules", "samplers:\n  - table: users\n    limit: all\n")?;
+        let error = Config::load_rules(slice::from_ref(&path)).expect_err("no rules");
+        assert_eq!(
+            error.to_string(),
+            format!("no sanitize rules in {path}: add a `sanitize:` section")
+        );
         Ok(())
     }
 }

@@ -11,20 +11,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use mysql_async::Opts;
 
 use crate::activity::Phase;
 use crate::board::Board;
 use crate::config::Config;
+use crate::endpoint::{Endpoint, Side};
 use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
 use crate::init;
-use crate::interrupt::CtrlC;
+use crate::interrupt::{CtrlC, Interrupted};
 use crate::lint::schema_warnings;
-use crate::output::{Outcome, Output, Sink, Transaction};
+use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
 use crate::plan::{ForeignKey, Plan};
-use crate::postgres;
-use crate::rewrite::{Mode, Session, script, slice_ends, slicing_key, table_work, transactions};
+use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
+use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::since::Since;
 use crate::source::Source;
@@ -254,6 +254,11 @@ async fn run_on(
         }
     };
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
+    let sampler_tables: Vec<&str> = plan
+        .samplers
+        .iter()
+        .map(|sampler| sampler.table.as_str())
+        .collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
     let board = match (board, screen) {
@@ -281,6 +286,7 @@ async fn run_on(
         output,
         dialect,
         &tables,
+        &sampler_tables,
         options.debug,
         options.transaction,
         ctrl_c.interrupt(),
@@ -298,24 +304,30 @@ async fn run_on(
         Output::File(_) => Destination::File,
         Output::Database(_) => Destination::Database,
     };
+    // A writer that fails closes its queue. Watching for that stops the run at once, even while
+    // every query is still busy on the source and has nothing to send yet.
+    let watch = sender.clone();
     // Before the first row, so every table is ready for it.
     let prepared = tokio::select! {
         prepared = target_tables::prepare(
             &source, &tables, options.create, options.truncate, destination, &sender,
         ) => prepared,
-        () = interrupt.first() => Err(anyhow!("interrupted")),
+        () = interrupt.first() => Err(Interrupted.into()),
+        () = watch.closed() => Err(OutputStopped.into()),
     };
     let extracted = match prepared {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
-            () = interrupt.first() => Err(anyhow!("interrupted")),
+            () = interrupt.first() => Err(Interrupted.into()),
+            () = watch.closed() => Err(OutputStopped.into()),
         },
         Err(error) => {
-            // `finish` waits for every sender to drop.
             drop(sender);
             Err(error)
         }
     };
+    // `finish` waits for every sender to drop.
+    drop(watch);
     if let Some(board) = &board {
         board.activity().set_phase(Phase::Finishing);
     }
@@ -324,12 +336,14 @@ async fn run_on(
     } else {
         Outcome::Discard
     };
-    let written = tokio::select! {
-        written = sink.finish(outcome) => written,
+    // What a target committed per table, unless a second Ctrl+C stopped waiting to find out.
+    let (written, committed) = tokio::select! {
+        finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
         () = interrupt.second() => {
-            Err(anyhow!(
+            let error = anyhow!(
                 "interrupted again, so the target rolls back once it notices the closed connection"
-            ))
+            );
+            (Err(error), None)
         }
     };
     if extracted.is_ok() {
@@ -347,10 +361,60 @@ async fn run_on(
     )
     .await;
 
-    // A writer that fails stops taking statements, which fails the extraction too. Its own error
-    // says why, so it comes first.
-    written?;
-    extracted
+    let finished = combine(written, extracted);
+    // `main` prints the error after `close_display` gave the terminal back.
+    finished.map_err(|error| {
+        let Some(committed) = committed else {
+            return error;
+        };
+        let kept = kept(output, dialect, &options, committed);
+        match (error.downcast_ref::<Interrupted>(), output) {
+            (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
+                anyhow!("interrupted by Ctrl+C; {kept}")
+            }
+            (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
+            (None, Output::File(_)) => error,
+        }
+    })
+}
+
+/// The outcome of a run whose output ended with `written` and whose extraction ended with
+/// `extracted`. Of two failures, the one that stopped the run leads.
+fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
+    let Err(written) = written else {
+        return extracted;
+    };
+    let extracted = match extracted {
+        Ok(_) => return Err(written),
+        Err(extracted) => extracted,
+    };
+    // A writer that fails stops taking statements, which stops the extraction too.
+    if report::has::<OutputStopped>(&extracted) || report::has::<Interrupted>(&extracted) {
+        return Err(written);
+    }
+    if report::has::<Interrupted>(&written) {
+        return Err(extracted);
+    }
+    // The extraction failed on its own, before the writer did: a dead writer stops it at once.
+    Err(TwoFailures::new(extracted, written).into())
+}
+
+/// What a run that failed kept of what it wrote to `output`, given the tables a target that
+/// commits per table had `committed`.
+#[must_use]
+fn kept(output: &Output, dialect: Dialect, options: &Options, committed: Vec<String>) -> Kept {
+    let made_tables = options.create != Create::Never || options.truncate;
+    match (output, options.transaction, dialect) {
+        (Output::File(path), _, _) => Kept::File(path.display().to_string()),
+        (Output::Database(_), Transaction::Table, _) => Kept::Committed(committed),
+        // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
+        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => {
+            Kept::PreparedTables
+        }
+        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
+            Kept::Nothing
+        }
+    }
 }
 
 /// Gives the terminal back, if a display took it, and prints the log lines kept while it had
@@ -426,9 +490,18 @@ pub async fn init_config(
     }
     let dialect = dialect_of(source_url, "source")?;
     let source = Source::try_new(dialect, source_url, 1)?;
+    let endpoint = source.endpoint().clone();
     let schema = source.schema().await;
     source.disconnect().await;
     let schema = schema?;
+    if schema.tables.is_empty() {
+        return Err(NoTables {
+            side: Side::Source,
+            endpoint,
+            task: "sample",
+        }
+        .into());
+    }
     let text = init::draft(&schema, dialect)?;
     match output {
         Some(path) => {
@@ -646,11 +719,10 @@ pub async fn sanitize_command(
     slice_rows: u64,
 ) -> Result<Sanitized> {
     let config = Config::load_rules(configs)?;
-    if config.sanitize.is_empty() {
-        bail!("no sanitize rules: add a `sanitize:` section to a config file");
-    }
     let dialect = dialect_of(target, "--target")?;
-    let source = Source::try_new(dialect, target, 1)?;
+    // Read like a source, but it is the target: its errors say so.
+    let source = Source::try_new_with_side(Side::Target, dialect, target, 1)?;
+    let endpoint = source.endpoint().clone();
     let schema = source.schema().await?;
     let names: Vec<&str> = schema
         .tables
@@ -658,6 +730,15 @@ pub async fn sanitize_command(
         .map(String::as_str)
         .filter(|name| *name != sql::DONE_TABLE)
         .collect();
+    if names.is_empty() {
+        source.disconnect().await;
+        return Err(NoTables {
+            side: Side::Target,
+            endpoint,
+            task: "sanitize",
+        }
+        .into());
+    }
     let columns = source.columns(&names).await?;
     source.disconnect().await;
 
@@ -667,7 +748,7 @@ pub async fn sanitize_command(
             && !columns.contains_key(table)
         {
             bail!(
-                "{}: sanitize.tables.{table}: the database has no table {table}",
+                "{}: sanitize.tables.{table}: the target ({endpoint}) has no table {table}",
                 rule.file
             );
         }
@@ -690,8 +771,12 @@ pub async fn sanitize_command(
     let mut session = Session::connect(dialect, target).await?;
     let mut done = BTreeSet::new();
     if matches!(mode, Mode::Apply { .. }) {
-        session.execute(&sql::create_done_table(dialect)).await?;
-        let found = session.column_of(&sql::done_tables_query(dialect)).await?;
+        session
+            .execute(&sql::create_done_table(dialect), Step::CreatingDoneTable)
+            .await?;
+        let found = session
+            .column_of(&sql::done_tables_query(dialect), Step::ReadingDone)
+            .await?;
         done.extend(found);
     }
     let mut work = Vec::new();
@@ -717,9 +802,20 @@ pub async fn sanitize_command(
 
     match mode {
         Mode::Apply { secret } => {
-            session.execute(&sql::set_secret(dialect, secret)).await?;
-            for group in transactions(&work, commit_each_table) {
-                session.transaction(dialect, &group).await?;
+            // The step, not the statement, names what failed: the statement holds the secret.
+            session
+                .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
+                .await?;
+            let mut committed = Vec::new();
+            for group in groups(&work, commit_each_table) {
+                if let Err(error) = session.transaction(dialect, &group).await {
+                    let progress = SanitizeProgress {
+                        committed,
+                        each_table: commit_each_table,
+                    };
+                    return Err(report::note(error, Note::Sanitize(progress)));
+                }
+                committed.extend(group.iter().map(|table| table.table.clone()));
             }
         }
         Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
@@ -777,26 +873,9 @@ fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
 /// Returns whether two URLs point at the same database on the same server.
 #[must_use]
 fn same_database(first: &str, second: &str) -> bool {
-    match (Dialect::from_url(first), Dialect::from_url(second)) {
-        (Some(Dialect::MySql), Some(Dialect::MySql)) => {
-            let (Ok(first), Ok(second)) = (Opts::from_url(first), Opts::from_url(second)) else {
-                return false;
-            };
-            first.ip_or_hostname() == second.ip_or_hostname()
-                && first.tcp_port() == second.tcp_port()
-                && first.db_name() == second.db_name()
-        }
-        (Some(Dialect::Postgres), Some(Dialect::Postgres)) => {
-            let (Ok(first), Ok(second)) = (postgres::config(first), postgres::config(second))
-            else {
-                return false;
-            };
-            postgres::location(&first) == postgres::location(&second)
-        }
-        (Some(Dialect::MySql), Some(Dialect::Postgres))
-        | (Some(Dialect::Postgres), Some(Dialect::MySql))
-        | (None, _)
-        | (_, None) => false,
+    match (Endpoint::parse(first), Endpoint::parse(second)) {
+        (Some(first), Some(second)) => first.is_same_database(&second),
+        (None, _) | (_, None) => false,
     }
 }
 
@@ -806,6 +885,54 @@ mod tests {
 
     use super::*;
     use crate::output::Transaction;
+    use crate::report::render;
+
+    fn written(result: Result<()>) -> String {
+        match combine(result, Ok(7)) {
+            Ok(rows) => format!("ok {rows}"),
+            Err(error) => render(&error),
+        }
+    }
+
+    fn both(written: anyhow::Error, extracted: anyhow::Error) -> String {
+        render(&combine::<()>(Err(written), Err(extracted)).expect_err("both failed"))
+    }
+
+    #[test]
+    fn a_run_fails_with_whichever_side_stopped_it() {
+        assert_eq!(written(Ok(())), "ok 7");
+        assert_eq!(
+            written(Err(anyhow!("the target said no"))),
+            "Error: the target said no"
+        );
+        assert_eq!(
+            render(
+                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed")
+            ),
+            "Error: the source said no"
+        );
+        let stopped = anyhow::Error::new(OutputStopped).context("tapas.yml sampler #2 (orders)");
+        assert_eq!(
+            both(anyhow!("the target said no"), stopped),
+            "Error: the target said no",
+            "a writer that stopped says why itself"
+        );
+        assert_eq!(
+            both(anyhow!("the target said no"), Interrupted.into()),
+            "Error: the target said no",
+            "the writer failed while it rolled back after Ctrl+C"
+        );
+        assert_eq!(
+            both(Interrupted.into(), anyhow!("the source said no")),
+            "Error: the source said no",
+            "Ctrl+C while the writer rolled back doesn't hide why"
+        );
+        assert_eq!(
+            both(anyhow!("the target said no"), anyhow!("the source said no")),
+            "Error: the source said no\n\nalso: the target said no",
+            "the source failed first: otherwise its extraction would have stopped with the output"
+        );
+    }
 
     #[test]
     fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {
@@ -823,6 +950,75 @@ mod tests {
             !follows_foreign_keys(true, Some(true)),
             "the command line wins over the config"
         );
+    }
+
+    #[test]
+    fn ctrl_c_says_what_the_output_kept() {
+        let said = |output: &Output, dialect, transaction, create, truncate| {
+            let options = Options {
+                transaction,
+                create,
+                truncate,
+                ..Options::default()
+            };
+            let committed = vec!["users".to_string()];
+            format!(
+                "interrupted by Ctrl+C; {}",
+                kept(output, dialect, &options, committed)
+            )
+        };
+        let file = Output::File(PathBuf::from("sample.sql"));
+        let target = Output::Database("mysql://db/copy".to_string());
+        assert_eq!(
+            said(
+                &file,
+                Dialect::MySql,
+                Transaction::Run,
+                Create::Never,
+                false
+            ),
+            "interrupted by Ctrl+C; sample.sql wasn't written"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::MySql,
+                Transaction::Table,
+                Create::Missing,
+                false
+            ),
+            "interrupted by Ctrl+C; the target kept users, committed before the run stopped, and \
+             rolled back the rest"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::Postgres,
+                Transaction::Run,
+                Create::Replace,
+                true
+            ),
+            "interrupted by Ctrl+C; the target rolled back the whole run",
+            "Postgres rolls back DDL too"
+        );
+        assert_eq!(
+            said(
+                &target,
+                Dialect::MySql,
+                Transaction::Run,
+                Create::Never,
+                false
+            ),
+            "interrupted by Ctrl+C; the target rolled back the whole run"
+        );
+        for (create, truncate) in [(Create::Missing, false), (Create::Never, true)] {
+            assert_eq!(
+                said(&target, Dialect::MySql, Transaction::Run, create, truncate),
+                "interrupted by Ctrl+C; the target rolled back the rows, but a table that \
+                 --create, --force-create or --truncate had already changed stays changed, since \
+                 MySQL commits those at once"
+            );
+        }
     }
 
     #[test]
@@ -963,16 +1159,34 @@ mod tests {
         );
 
         // With a seed, or with rules that don't use one, the run goes on to connect.
+        // Sanitize rules read the source's columns first; without any, the target opens first.
         let seed: Seed = "pepper".parse().map_err(anyhow::Error::msg)?;
-        for (why, plan, seed) in [
-            ("a seed", plan(fakes)?, Some(seed)),
-            ("no fakes", plan(others)?, None),
-            ("no rules", plan("")?, None),
+        for (why, plan, seed, reached) in [
+            (
+                "a seed",
+                plan(fakes)?,
+                Some(seed),
+                "connecting to the source (mysql://127.0.0.1:1/shop)",
+            ),
+            (
+                "no fakes",
+                plan(others)?,
+                None,
+                "connecting to the source (mysql://127.0.0.1:1/shop)",
+            ),
+            (
+                "no rules",
+                plan("")?,
+                None,
+                "connecting to the target (mysql://127.0.0.1:1/copy) to write the sample",
+            ),
         ] {
             let error = run(plan, seed).await.expect_err("nothing listens");
+            let shown = render(&error);
+            assert!(!shown.contains("--sanitize-seed"), "{why}: {shown}");
             assert!(
-                !error.to_string().contains("--sanitize-seed"),
-                "{why}: {error}"
+                shown.starts_with(&format!("Error: {reached}")),
+                "{why}: {shown}"
             );
         }
         Ok(())
@@ -995,9 +1209,14 @@ mod tests {
         )
         .await
         .expect_err("nothing listens");
+        let shown = render(&error);
         assert!(
-            !error.to_string().contains("--sanitize-seed"),
-            "a file has no re-run, so no seed is needed: {error}"
+            !shown.contains("--sanitize-seed"),
+            "a file has no re-run, so no seed is needed: {shown}"
+        );
+        assert!(
+            shown.starts_with("Error: connecting to the source (mysql://127.0.0.1:1/shop)"),
+            "{shown}"
         );
         Ok(())
     }

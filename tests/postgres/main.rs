@@ -365,10 +365,20 @@ async fn says_what_a_target_user_needs_to_skip_foreign_key_checks() -> Result<()
     let error = tapas::run(plan.clone(), &source_url, 2, &target, Options::default())
         .await
         .expect_err("an ordinary user can't skip foreign key checks");
-    assert_eq!(
-        error.to_string(),
-        "setting up the target. Skipping its foreign key checks takes a superuser, or on \
-         Postgres 15 and later, GRANT SET ON PARAMETER session_replication_role TO the user"
+    let message = tapas::report::render(&error);
+    assert!(
+        message.starts_with(&format!(
+            "Error: setting up the target (postgres://{server}/{})\n",
+            databases[1]
+        )),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "\nhint: skipping the target's foreign key checks takes a superuser, or on Postgres 15 \
+             and later, GRANT SET ON PARAMETER session_replication_role TO the user"
+        ),
+        "{message}"
     );
 
     admin
@@ -706,12 +716,12 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         .stderr(Stdio::piped())
         .spawn()?;
 
-    wait_for(
-        &admin,
-        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
-        |waiting| waiting > 0,
-    )
-    .await?;
+    // Only this test's target: another test's lock wait would send the signal too early.
+    let waiting = format!(
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
+        databases[1]
+    );
+    wait_for(&admin, &waiting, |waiting| waiting > 0).await?;
     let signalled = Command::new("kill")
         .args(["-INT", &tapas.id().to_string()])
         .status()?;
@@ -730,8 +740,11 @@ async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> 
         "tapas exits with an error instead of dying to the signal: {stderr}"
     );
     assert!(
-        stderr.contains("interrupted"),
-        "says why it stopped: {stderr}"
+        stderr.contains(
+            "Error: interrupted by Ctrl+C; the target rolled back everything: no table had \
+             committed before the run stopped"
+        ),
+        "says why it stopped and what was kept: {stderr}"
     );
 
     let target = connect(&format!("{base}/{}", databases[1])).await?;
@@ -1072,6 +1085,285 @@ async fn a_sql_file_with_skip_or_update_loads_onto_rows_that_exist() -> Result<(
     );
     assert_eq!(count(&target, "countries").await?, "5");
 
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_the_source_and_table_when_the_source_ends_the_connection() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_source_lost", "tapas_pg_source_lost_unused"];
+    let admin = create_databases(&base, databases).await?;
+
+    // Each row takes a while, so the query still runs when its backend is terminated.
+    let config: Config =
+        "samplers:\n  - table: users\n    limit: all\n    where: pg_sleep(0.05) IS NOT NULL\n"
+            .parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source = format!("{base}/{}", databases[0]);
+    let output =
+        Output::File(env::temp_dir().join(format!("tapas-pg-source-lost-{}.sql", process::id())));
+    let run =
+        tokio::spawn(
+            async move { tapas::run(plan, &source, 1, &output, Options::default()).await },
+        );
+
+    let running = format!(
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND query LIKE 'SELECT%' \
+         AND pid <> pg_backend_pid()",
+        databases[0]
+    );
+    wait_for(&admin, &running, |active| active > 0).await?;
+    admin
+        .batch_execute(&format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}' \
+             AND pid <> pg_backend_pid()",
+            databases[0]
+        ))
+        .await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .context("tapas hung after the source ended its connection")??;
+    let message = tapas::report::render(&finished.expect_err("the source went away"));
+    assert!(
+        message.starts_with(&format!(
+            "Error: lost the connection to the source (postgres://{}/{}) while reading users\n",
+            base.rsplit('@').next().expect("the URL has a host"),
+            databases[0]
+        )),
+        "{message}"
+    );
+    assert!(
+        !message.contains("postgres:tapas@"),
+        "no user or password: {message}"
+    );
+
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_idle_source", "tapas_pg_idle_target"];
+    let admin = create_databases(&base, databases).await?;
+
+    // The target waits in its transaction longer than its idle timeout for the slow source.
+    let config: Config =
+        "samplers:\n  - table: users\n    limit: all\n    where: id <= 2 AND pg_sleep(1) IS NOT NULL\n"
+            .parse()?;
+    let target = Output::Database(format!(
+        "{base}/{}?options=-c%20idle_in_transaction_session_timeout%3D500",
+        databases[1]
+    ));
+    let error = tapas::run(
+        Plan::try_new(config, None)?,
+        &format!("{base}/{}", databases[0]),
+        1,
+        &target,
+        Options::default(),
+    )
+    .await
+    .expect_err("the target ends the idle transaction");
+    let message = tapas::report::render(&error);
+    assert!(
+        message.contains("FATAL: terminating connection due to idle-in-transaction timeout"),
+        "gives the server's reason, not just that the connection closed: {message}"
+    );
+    assert!(
+        message.contains(
+            "\nhint: tapas keeps a transaction open on the target while it waits for the other \
+             side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's \
+             user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "the target (postgres://{}/{})",
+            base.rsplit('@').next().expect("the URL has a host"),
+            databases[1]
+        )),
+        "{message}"
+    );
+
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}
+
+/// Takes about 15 seconds: the source's query has to wait more than ten seconds for the target,
+/// past its statement_timeout, before the hint blames the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_target() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_stall_source", "tapas_pg_stall_target"];
+    let admin = create_databases(&base, databases).await?;
+    for database in databases {
+        connect(&format!("{base}/{database}"))
+            .await?
+            .batch_execute("CREATE TABLE wide (id bigint PRIMARY KEY, body text)")
+            .await?;
+    }
+    // 40 MB of rows: far more than the writer's queue and the sockets' buffers hold, so the
+    // source is still sending when its statement_timeout passes.
+    connect(&format!("{base}/{}", databases[0]))
+        .await?
+        .batch_execute(
+            "INSERT INTO wide SELECT i, repeat('a', 1000) FROM generate_series(1, 40000) i",
+        )
+        .await?;
+    // Another session holds an uncommitted row 1, so the writer's first INSERT waits for it.
+    let blocker = connect(&format!("{base}/{}", databases[1])).await?;
+    blocker
+        .batch_execute("BEGIN; INSERT INTO wide VALUES (1, 'held')")
+        .await?;
+
+    let config: Config = "samplers:\n  - table: wide\n    limit: all\n".parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source = format!(
+        "{base}/{}?options=-c%20statement_timeout%3D2000",
+        databases[0]
+    );
+    let target = Output::Database(format!("{base}/{}", databases[1]));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source, 1, &target, options).await });
+
+    let waiting = format!(
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
+        databases[1]
+    );
+    wait_for(&admin, &waiting, |waiting| waiting > 0).await?;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    blocker.batch_execute("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung")??;
+    let message = tapas::report::render(&finished.expect_err("the source cancels the query"));
+    assert!(
+        message.contains("canceling statement due to statement timeout"),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "\nhint: the source cancelled the query after its statement_timeout, and it had \
+             waited 1"
+        ),
+        "blames the wait for the target: {message}"
+    );
+
+    drop(blocker);
+    drop_databases(&admin, databases).await?;
+    Ok(())
+}
+
+/// Once the run fails, the writer runs nothing it still has queued: not the rows, and not the
+/// commit of a table that finished before the failure but waited behind a slow statement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_run_commits_nothing_it_still_had_queued() -> Result<()> {
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let databases = ["tapas_pg_stop_source", "tapas_pg_stop_target"];
+    let admin = create_databases(&base, databases).await?;
+    let tables = "CREATE TABLE early (id bigint PRIMARY KEY);
+                  CREATE TABLE queued (id bigint PRIMARY KEY, early_id bigint);
+                  CREATE TABLE sleeper (id bigint PRIMARY KEY);";
+    for database in databases {
+        connect(&format!("{base}/{database}"))
+            .await?
+            .batch_execute(tables)
+            .await?;
+    }
+    connect(&format!("{base}/{}", databases[0]))
+        .await?
+        .batch_execute(
+            "INSERT INTO early VALUES (1), (2), (3);
+             INSERT INTO queued VALUES (1, 1), (2, 1), (3, 2), (4, 3), (5, 3);
+             INSERT INTO sleeper VALUES (1);",
+        )
+        .await?;
+    // Another session holds an uncommitted queued 1, so the writer waits on it once early has
+    // committed, while the rest of queued and its commit wait in the queue behind it.
+    let blocker = connect(&format!("{base}/{}", databases[1])).await?;
+    blocker
+        .batch_execute("BEGIN; INSERT INTO queued VALUES (1, 0)")
+        .await?;
+
+    // sleeper's query sits in the source until it is terminated: the failure.
+    let config: Config = "samplers:
+  - table: early
+    limit: all
+  - table: queued
+    of:
+      early_id: early.id
+  - table: sleeper
+    where: (SELECT 1 FROM pg_sleep(60)) = 1
+    limit: all
+"
+    .parse()?;
+    let plan = Plan::try_new(config, None)?;
+    let source = format!("{base}/{}", databases[0]);
+    let target = Output::Database(format!("{base}/{}", databases[1]));
+    let options = Options {
+        batch_rows: 1,
+        ..Options::default()
+    };
+    let run = tokio::spawn(async move { tapas::run(plan, &source, 3, &target, options).await });
+
+    let waiting = format!(
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
+        databases[1]
+    );
+    wait_for(&admin, &waiting, |waiting| waiting > 0).await?;
+    // Let queued finish reading, so its commit is queued too.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let terminated = scalar(
+        &admin,
+        &format!(
+            "SELECT COUNT(pg_terminate_backend(pid)) FROM pg_stat_activity \
+             WHERE datname = '{}' AND query LIKE '%pg_sleep(60)%' AND pid <> pg_backend_pid()",
+            databases[0]
+        ),
+    )
+    .await?;
+    assert_eq!(terminated, "1", "sleeper's query runs");
+    // Let tapas see the failure, then free the statement the writer is stuck on.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    blocker.batch_execute("ROLLBACK").await?;
+
+    let finished = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .context("tapas hung after the source failed")??;
+    let message = tapas::report::render(&finished.expect_err("the source failed"));
+    assert!(
+        message.starts_with("Error: lost the connection to the source (postgres://")
+            && message.contains(") while reading sleeper\n"),
+        "the source's failure, not the output's: {message}"
+    );
+    let written = connect(&format!("{base}/{}", databases[1])).await?;
+    assert_eq!(
+        count(&written, "early").await?,
+        "3",
+        "early committed before the failure, so it stays"
+    );
+    assert_eq!(
+        count(&written, "queued").await?,
+        "0",
+        "queued's commit waited in the queue when the run failed, so it never ran"
+    );
+
+    drop((blocker, written));
     drop_databases(&admin, databases).await?;
     Ok(())
 }

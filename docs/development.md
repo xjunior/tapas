@@ -44,8 +44,8 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/repeated_requests.rs` | Samplers that ask a table for the same values don't ask twice. |
 | `mysql/batch_rows.rs` | A table's own `batch_rows` sets how many rows go into one `INSERT`, whatever `--batch-rows` says. |
 | `mysql/max_rows.rs` | `--max-rows` stops a run that writes too much, and leaves nothing that looks like a sample. |
-| `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, and what errors show of a refused statement. |
-| `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`. |
+| `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, what errors show of a refused statement, a lost target, an `INSERT` over `max_allowed_packet` with and without `--debug`, and a source lost while it waited for the target. |
+| `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`, a source that drops the connection, and a wrong password that is hinted and never shown. |
 | `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and the default `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
 | `mysql/prepare.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/prepare.rs` does the same on Postgres, where the tables are built from the catalogs. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
@@ -56,10 +56,10 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
 | `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
 | `mysql/sanitize_fakes.rs` | The SQL a fake becomes: same value in any case, same secret, shapes such as a Luhn-valid card. `postgres/sanitize_fakes.rs` does the same on Postgres. |
-| `mysql/sanitize_command.rs` | `tapas sanitize`: in place with joins intact, the same secret, a script that makes what running in place makes, a dry run that changes nothing, a second run refused, one transaction against one per table, and refusing a reference or a missing table. `postgres/sanitize_command.rs` covers Postgres. |
+| `mysql/sanitize_command.rs` | `tapas sanitize`: in place with joins intact, the same secret, a script that makes what running in place makes, a dry run that changes nothing, a second run refused, one transaction against one per table, and refusing a reference or a missing table. Its errors name the target, the table and the statement, say what was committed, and say when the target has no tables. `postgres/sanitize_command.rs` covers Postgres. |
 | `mysql/init.rs` | `tapas init`: the draft passes `validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
-| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. |
-| `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
+| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. Also the printed error of a refused source, target or sanitize target, and of a SQL file in a missing folder. |
+| `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. Also the server's reason when it ends a source or target connection, and a `statement_timeout` after the source waited for the target. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
 
 Each one creates its own databases and drops them when it passes.
 
@@ -120,6 +120,8 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
 | `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
+| `endpoint` | Says which side a database is on, and where it is without the URL's user and password. |
+| `report` | Says where an error happened, prints it once with its causes, and adds the hints. See [Errors](#errors). |
 | `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row, as statements for a target database or as text for a SQL file. `source` reads the definitions, and `sql` builds the statements. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database, in one transaction or one per table (the default). |
 | `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
@@ -242,8 +244,9 @@ worked, unless the target commits per table: see [The output](cli.md#the-output)
 `extract` sends a `Message::Checkpoint` each time a table, or a cycle of tables, finishes, after every statement of it.
 A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits, then
 begins again. When the queue is full, a task waits for room in the checkpoint's place, so a slow writer doesn't stop the
-tables that follow from starting, and the queue still bounds what waits. A failure drops a checkpoint that still waits,
-and its table rolls back with the rest.
+tables that follow from starting, and the queue still bounds what waits. Once the run fails, `Sink::finish(Outcome::Discard)`
+sets a stop flag that the writer checks after each message it takes, so it runs no queued statement or checkpoint after
+the one in flight, then rolls back. The writer returns the tables it committed, for the error's kept hint.
 Statements of other tables sit between checkpoints and may commit early, which is safe because every statement is
 idempotent: `sql::insert` ends a statement with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
 `ON CONFLICT`). `--on-conflict update` makes `extract` read the source's primary keys, since Postgres names them. A SQL
@@ -262,6 +265,28 @@ From Postgres, every value is read as text with the simple query protocol and wr
 doubled, such as `'42'`, `'t'` or `'\x00ff'`. Postgres turns each literal into its column's type as the row goes in, so
 tapas needs no list of types: arrays, enums and `jsonb` work too. Source connections set `DateStyle=ISO`,
 `extra_float_digits=1` and `standard_conforming_strings=on`, so the text reads back as exactly the same value.
+
+### Errors
+
+`main` prints an error with `report::render`, never with `{:?}`. An error says where it happened, its causes once
+each, and hints.
+
+- **Where.** Wrap a database call with `.at(|| At { side, endpoint, step })` (`report::AtExt`), or `Source::at` and the
+  target's `TargetPlace`. The closure runs only on an error, so a per-row call costs nothing when it works. `Endpoint`
+  holds a URL's scheme, host, port and database, never its user or password, and shows nothing when an unencoded `/`
+  or `@` in the password moved part of it into the host or database.
+- **Causes.** `render` drops the drivers' wrappers that repeat what they wrap (`mysql_async::Error`, `IoError`,
+  `tokio_postgres::Error` with a source). A header says `lost the connection to …` when the cause is a closed
+  connection.
+- **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
+  driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
+  chain can't say: what the output kept, how long a source query waited for the target, how long the target sat
+  idle, what a sanitize committed. A note reads as the error it wraps, so `{:#}` doesn't change.
+- **Two failures.** When the source and the target both fail, `run::combine` reports the one that stopped the run, and
+  `TwoFailures` prints the other as `also:`.
+
+Test an error through `render`, as users see it, and with a sentinel password such as `s3ntinel` that the output
+must not contain.
 
 ## Rules
 

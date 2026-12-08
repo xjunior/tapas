@@ -184,9 +184,16 @@ async fn refuses_a_source_with_no_tables() -> Result<()> {
 
     let output = tapas(&["init", "--source", &source])?;
     assert!(!output.status.success());
+    let (_, server) = base.rsplit_once('@').expect("the URL names a user");
     assert_eq!(
         text(&output.stderr).trim(),
-        "Error: the source has no tables, so there is nothing to sample"
+        format!(
+            "Error: the source (postgres://{server}/{database}) has no tables, so there is \
+             nothing to sample\n\
+             \n\
+             hint: tapas reads the tables of current_schema(); for another schema, add \
+             ?options=-c%20search_path%3Dapp to the URL"
+        )
     );
     assert!(output.stdout.is_empty());
     admin
