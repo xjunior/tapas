@@ -131,10 +131,15 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `load_plan` reads the configs. |
 | `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
-The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since` and `advice`, do no I/O, as
-[`design.md`](../.agents/rules/design.md) asks. `pure_modules_do_no_io`, a unit test in `lib.rs`, fails when their code
-names a module that does I/O, the runtime, a driver or the screen, or awaits anything. When a file moves, or a new
-module does I/O, update its lists.
+The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since` and `advice`, name no module that
+does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
+still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
+their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
+however the path is written: `crate::extract`, `use crate::{extract, output}`, `super::` up to the root, or an alias
+such as `use crate as root`. It fails on an I/O module and on what `lib.rs` re-exports from one, such as
+`crate::Options` or `crate::run_command`, while `crate::Plan` passes. It also fails on `tokio`, `mysql_async`,
+`tokio_postgres`, `ratatui` or `.await` anywhere in the code, and when a listed file or folder doesn't exist. When a
+file moves, or a new module does I/O, update its lists.
 
 ### From config to plan
 
