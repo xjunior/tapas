@@ -693,7 +693,7 @@ pub async fn run_command(
 
 /// What `sanitize_command` did.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Sanitized {
+pub struct SanitizeReport {
     /// The tables it sanitized, or wrote the statements for.
     pub tables: Vec<String>,
     /// The tables a past run already sanitized, which this one left alone.
@@ -716,7 +716,7 @@ pub async fn sanitize_command(
     mode: &Mode,
     commit_each_table: bool,
     slice_rows: u64,
-) -> Result<Sanitized> {
+) -> Result<SanitizeReport> {
     let config = Config::load_rules(configs)?;
     let dialect = dialect_of(target, "--target")?;
     // Read like a source, but it is the target: its errors say so.
@@ -820,7 +820,7 @@ pub async fn sanitize_command(
         Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
         Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
     }
-    Ok(Sanitized {
+    Ok(SanitizeReport {
         tables: work.into_iter().map(|table| table.table).collect(),
         already_done,
     })
