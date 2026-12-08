@@ -33,7 +33,7 @@ Extracts the sample into a SQL file or another database.
 | `-o`, `--output <FILE>` | | The SQL file to write, gzipped if it ends in `.gz`. Give this or `--target`. See [The output](#the-output). |
 | `--target <URL>` | | The database to write into. Also read from `TAPAS_TARGET_URL`. See [`--target`](#--target). |
 | `--transaction <MODE>` | `table` | With `--target`, when to commit: `table` or `run`. See [`--transaction`](#--transaction). |
-| `--on-conflict <MODE>` | `skip` | With `--target`, what to do with a row the table has: `skip` or `update`. See [`--on-conflict`](#--on-conflict). |
+| `--on-conflict <MODE>` | `skip` with `--target`, none with `--output` | What to do with a row the table has: `skip` or `update`. See [`--on-conflict`](#--on-conflict). |
 | `--connections <N>` | `8` | The most connections open to the source at once. See [`--connections`](#--connections). |
 | `--chunk-size <N>` | `5000` | Values per `IN (...)` list. See [`--chunk-size`](#--chunk-size). |
 | `--batch-rows <N>` | `500` | Rows per `INSERT` statement. See [`--batch-rows`](#--batch-rows). |
@@ -43,7 +43,7 @@ Extracts the sample into a SQL file or another database.
 | `--debug[=<LEVEL>]` | | Show the values in errors. `--debug=full` also logs every query. See [`--debug`](#--debug). |
 | `--tui` | | Show a live progress screen. See [`--tui`](#--tui). |
 
-Giving both `--output` and `--target` is an error, and so are `--transaction` and `--on-conflict` with `--output`.
+Giving both `--output` and `--target` is an error, and so is `--transaction` with `--output`.
 Giving neither stops tapas with `the following required arguments were not provided: --output <OUTPUT>`, though
 `--target` works as well.
 
@@ -157,7 +157,8 @@ tapas tapas.yml --since '2 weeks' --source mysql://user:password@host:3306/shop 
 
 ### `--on-conflict`
 
-What a `--target` run does with a row whose key the table already has. Neither mode fails the run.
+What an `INSERT` does with a row whose key the table already has. Neither mode fails the run. A `--target` run
+defaults to `skip`. A SQL file defaults to plain `INSERT`s, which fail on the first row that exists.
 
 | Mode | MySQL | Postgres |
 | --- | --- | --- |
@@ -171,7 +172,12 @@ that is too long or a `NOT NULL` column. `INSERT IGNORE` would, so tapas doesn't
 - `update` on Postgres names the table's primary key, which tapas reads from the source. A table with no primary key,
   or with nothing outside it, falls back to `skip`. A row that clashes on another unique key fails.
 - A table with no unique key can't clash, so a re-run adds its rows again. See [Limitations](limitations.md#output).
-- A SQL file always has plain `INSERT`s.
+- Give `--on-conflict skip` or `update` with `--output` to get the same clauses in the file, so you can load it onto
+  rows that exist:
+
+  ```sh
+  tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --on-conflict update
+  ```
 
 ### Stuck transactions
 

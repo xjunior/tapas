@@ -233,9 +233,9 @@ worked, unless the target commits per table: see [The output](cli.md#the-output)
 A SQL file and a target in `--transaction run` ignore it. A target in `--transaction table`, the default, commits,
 then begins again.
 Statements of other tables sit between checkpoints and may commit early, which is safe because every statement is
-idempotent: `sql::insert` ends a target's statements with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
+idempotent: `sql::insert` ends a statement with an `OnConflict` clause (`ON DUPLICATE KEY UPDATE` or
 `ON CONFLICT`). `--on-conflict update` makes `extract` read the source's primary keys, since Postgres names them. A SQL
-file always gets plain `INSERT`s. With `--debug`, `sql::split_insert` gives each row the same clause.
+file gets plain `INSERT`s unless `--on-conflict` is given. With `--debug`, `sql::split_insert` gives each row the same clause.
 
 From MySQL, values are written from its text protocol, by column type:
 
