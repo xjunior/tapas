@@ -7,8 +7,9 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::activity::{Phase, QueryState};
-use tapas::board::{Board, State, Summary};
+use tapas::activity::{Commits, Phase, QueryState, Snapshot};
+use tapas::board::{Board, SamplerProgress, State, Summary};
+use tapas::output::Transaction;
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, url};
@@ -252,5 +253,108 @@ async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_the_
     connection
         .query_drop("DROP DATABASE tapas_activity_source")
         .await?;
+    Ok(())
+}
+
+/// Runs `SAMPLERS` over `SEED` into `output`, and returns what the activity ended with next to the
+/// board's counters.
+async fn activity_of_a_run(
+    base: &str,
+    name: &str,
+    output: &Output,
+    transaction: Transaction,
+) -> Result<(Snapshot, Vec<SamplerProgress>)> {
+    let source = format!("tapas_activity_{name}_source");
+    let mut connection = connect(base).await?;
+    connection
+        .query_drop(format!(
+            "DROP DATABASE IF EXISTS {source}; CREATE DATABASE {source}; USE {source}; \
+             {SCHEMA} {SEED}"
+        ))
+        .await?;
+    let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
+    let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+    let options = Options {
+        transaction,
+        ..Options::default()
+    };
+    tapas::run_with_board(
+        plan,
+        &format!("{base}/{source}"),
+        2,
+        output,
+        options,
+        Some(Arc::clone(&board)),
+    )
+    .await?;
+    connection
+        .query_drop(format!("DROP DATABASE {source}"))
+        .await?;
+    Ok((board.activity().snapshot(Instant::now()), board.snapshot()))
+}
+
+/// A database called `tapas_activity_{name}_target` that has `SCHEMA`.
+async fn empty_target(base: &str, name: &str) -> Result<Output> {
+    let target = format!("tapas_activity_{name}_target");
+    connect(base)
+        .await?
+        .query_drop(format!(
+            "DROP DATABASE IF EXISTS {target}; CREATE DATABASE {target}; USE {target}; {SCHEMA}"
+        ))
+        .await?;
+    Ok(Output::Database(format!("{base}/{target}")))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_commits() -> Result<()>
+{
+    let Some(base) = url() else {
+        return Ok(());
+    };
+    let per_table = empty_target(&base, "table").await?;
+    let (seen, progress) =
+        activity_of_a_run(&base, "table", &per_table, Transaction::Table).await?;
+
+    let queued: Vec<u64> = progress.iter().map(|sampler| sampler.written).collect();
+    assert_eq!(
+        seen.landed, queued,
+        "every row the extraction handed over landed: {seen:?}"
+    );
+    assert_eq!(seen.writer.commits, Commits::PerTable);
+    let last = seen.writer.last_commit.expect("a table committed");
+    assert!(last.took < Duration::from_secs(30), "{last:?}");
+    assert_eq!(seen.writer.busy, None, "the writer ends idle: {seen:?}");
+
+    let at_the_end = empty_target(&base, "run").await?;
+    let (seen, _) = activity_of_a_run(&base, "run", &at_the_end, Transaction::Run).await?;
+    assert_eq!(seen.writer.commits, Commits::AtTheEnd);
+    assert!(
+        seen.writer.last_commit.is_some(),
+        "it committed once: {seen:?}"
+    );
+
+    let sample = env::temp_dir().join(format!("tapas-activity-landed-{}.sql", process::id()));
+    let (seen, progress) = activity_of_a_run(
+        &base,
+        "file",
+        &Output::File(sample.clone()),
+        Transaction::Table,
+    )
+    .await?;
+    assert_eq!(seen.writer.commits, Commits::Never, "a file has no commit");
+    assert_eq!(seen.writer.last_commit, None);
+    assert_eq!(
+        seen.landed.iter().sum::<u64>(),
+        progress.iter().map(|sampler| sampler.written).sum::<u64>(),
+        "the file writer counts rows too: {seen:?}"
+    );
+
+    fs::remove_file(&sample)?;
+    let mut connection = connect(&base).await?;
+    for database in ["table_target", "run_target"] {
+        connection
+            .query_drop(format!("DROP DATABASE tapas_activity_{database}"))
+            .await?;
+    }
     Ok(())
 }

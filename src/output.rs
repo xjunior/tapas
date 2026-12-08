@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Commits};
 use crate::interrupt::Interrupt;
 use crate::postgres;
 use crate::sql::{self, Dialect};
@@ -139,6 +139,13 @@ struct WriterReport {
 }
 
 impl WriterReport {
+    /// Says when the writer commits.
+    fn commits(&self, commits: Commits) {
+        if let Some(activity) = &self.activity {
+            activity.set_commits(commits);
+        }
+    }
+
     /// Says how many statements wait for the writer.
     fn waiting(&self, statements: usize) {
         if let Some(activity) = &self.activity {
@@ -146,17 +153,40 @@ impl WriterReport {
         }
     }
 
-    /// Says the writer started a statement.
-    fn began(&self) {
+    /// Says the writer started `statement`.
+    fn began(&self, statement: &Statement) {
         if let Some(activity) = &self.activity {
-            activity.writer_began();
+            activity.writer_began(statement.sampler);
         }
     }
 
-    /// Says the writer finished its statement.
-    fn ended(&self) {
+    /// Says the writer finished `statement`.
+    fn ended(&self, statement: &Statement) {
         if let Some(activity) = &self.activity {
-            activity.writer_ended();
+            activity.writer_ended(statement.sampler, statement.rows);
+        }
+    }
+
+    /// Says the writer started a commit.
+    fn committing(&self) {
+        if let Some(activity) = &self.activity {
+            activity.commit_began();
+        }
+    }
+
+    /// Says the writer finished its commit.
+    fn committed(&self) {
+        if let Some(activity) = &self.activity {
+            activity.commit_ended();
+        }
+    }
+}
+
+impl From<Transaction> for Commits {
+    fn from(transaction: Transaction) -> Self {
+        match transaction {
+            Transaction::Run => Commits::AtTheEnd,
+            Transaction::Table => Commits::PerTable,
         }
     }
 }
@@ -347,9 +377,9 @@ fn write_statements<W: io::Write>(
             continue;
         };
         report.waiting(receiver.len());
-        report.began();
+        report.began(&statement);
         out.write_all(&statement.sql)?;
-        report.ended();
+        report.ended(&statement);
     }
     out.write_all(footer)?;
     Ok(out)
@@ -397,6 +427,7 @@ impl MySqlTarget {
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
         let report = WriterReport { activity };
+        report.commits(transaction.into());
         let task = tokio::spawn({
             let report = report.clone();
             async move {
@@ -412,18 +443,20 @@ impl MySqlTarget {
                         None => return Ok(connection),
                         Some(Message::Statement(statement)) => statement,
                         Some(Message::Checkpoint) => {
-                            if transaction == Transaction::Table
-                                && let Err(error) = commit_mysql(&mut connection).await
-                            {
-                                return Err(abandon_mysql(connection, error).await);
+                            if transaction == Transaction::Table {
+                                report.committing();
+                                if let Err(error) = commit_mysql(&mut connection).await {
+                                    return Err(abandon_mysql(connection, error).await);
+                                }
+                                report.committed();
                             }
                             continue;
                         }
                     };
                     report.waiting(receiver.len());
-                    report.began();
+                    report.began(&statement);
                     let ran = connection.query_drop(statement.sql.as_slice()).await;
-                    report.ended();
+                    report.ended(&statement);
                     if let Err(error) = ran {
                         let refusal =
                             mysql_refusal(&mut connection, &statement.sql, error, debug).await;
@@ -449,12 +482,12 @@ impl MySqlTarget {
             .context("writing to the target")?;
         match outcome {
             Outcome::Keep => {
-                self.report.began();
+                self.report.committing();
                 connection
                     .query_drop("COMMIT")
                     .await
                     .context("committing to the target")?;
-                self.report.ended();
+                self.report.committed();
             }
             Outcome::Discard => {
                 connection.query_drop("ROLLBACK").await.ok();
@@ -508,6 +541,7 @@ impl PostgresTarget {
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
         let report = WriterReport { activity };
+        report.commits(transaction.into());
         let task = tokio::spawn({
             let report = report.clone();
             async move {
@@ -523,20 +557,22 @@ impl PostgresTarget {
                         None => return Ok(client),
                         Some(Message::Statement(statement)) => statement,
                         Some(Message::Checkpoint) => {
-                            if transaction == Transaction::Table
-                                && let Err(error) = client.batch_execute("COMMIT; BEGIN").await
-                            {
-                                let error = anyhow::Error::new(error)
-                                    .context("committing a table to the target");
-                                return Err(abandon_postgres(&client, error).await);
+                            if transaction == Transaction::Table {
+                                report.committing();
+                                if let Err(error) = client.batch_execute("COMMIT; BEGIN").await {
+                                    let error = anyhow::Error::new(error)
+                                        .context("committing a table to the target");
+                                    return Err(abandon_postgres(&client, error).await);
+                                }
+                                report.committed();
                             }
                             continue;
                         }
                     };
                     // Postgres sends text, so its values, and the statements made of them, are
                     // UTF-8.
-                    let statement = match str::from_utf8(&statement.sql) {
-                        Ok(statement) => statement,
+                    let sql = match str::from_utf8(&statement.sql) {
+                        Ok(sql) => sql,
                         Err(error) => {
                             let error =
                                 anyhow::Error::new(error).context("a statement isn't UTF-8");
@@ -544,19 +580,19 @@ impl PostgresTarget {
                         }
                     };
                     report.waiting(receiver.len());
-                    report.began();
+                    report.began(&statement);
                     // A refused statement aborts the transaction. With debug, a savepoint before
                     // it lets its rows run again one at a time.
                     let ran = if debug {
                         client
-                            .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{statement}"))
+                            .batch_execute(&format!("SAVEPOINT {SAVEPOINT};\n{sql}"))
                             .await
                     } else {
-                        client.batch_execute(statement).await
+                        client.batch_execute(sql).await
                     };
-                    report.ended();
+                    report.ended(&statement);
                     if let Err(error) = ran {
-                        let refusal = postgres_refusal(&client, statement, error, debug).await;
+                        let refusal = postgres_refusal(&client, sql, error, debug).await;
                         return Err(abandon_postgres(&client, refusal).await);
                     }
                 }
@@ -586,7 +622,7 @@ impl PostgresTarget {
             .context("writing to the target")?;
         match outcome {
             Outcome::Keep => {
-                self.report.began();
+                self.report.committing();
                 client
                     .batch_execute(&self.footer)
                     .await
@@ -595,7 +631,7 @@ impl PostgresTarget {
                     .batch_execute("COMMIT")
                     .await
                     .context("committing to the target")?;
-                self.report.ended();
+                self.report.committed();
             }
             Outcome::Discard => {
                 client.batch_execute("ROLLBACK").await.ok();
@@ -699,6 +735,7 @@ fn refused(statement: &[u8], debug: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
     use std::{env, process};
 
     use flate2::read::GzDecoder;
@@ -790,6 +827,33 @@ mod tests {
         let written = fs::read(&path)?;
         fs::remove_file(&path)?;
         assert_eq!(written, mysql_file(b"INSERT 1;\nINSERT 2;\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn sql_file_tells_the_activity_the_rows_it_wrote_for_each_sampler() -> Result<()> {
+        let path = temp_path("activity");
+        let activity = Arc::new(Activity::new_with_samplers(2));
+        let (file, sender) =
+            SqlFile::create(&path, Dialect::MySql, &[], Some(Arc::clone(&activity)))?;
+        sender.blocking_send(Message::Statement(Statement::without_rows(
+            b"TRUNCATE users;\n".to_vec(),
+        )))?;
+        for rows in [3, 4] {
+            sender.blocking_send(Message::Statement(Statement {
+                sql: b"INSERT 1;\n".to_vec(),
+                sampler: Some(1),
+                rows,
+            }))?;
+        }
+        drop(sender);
+        file.finish(Outcome::Keep)?;
+        fs::remove_file(&path)?;
+
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.landed, [0, 7], "a statement with no rows adds none");
+        assert_eq!(seen.writer.written, 3, "and still counts as a statement");
+        assert_eq!(seen.writer.commits, Commits::Never, "a file has no commit");
         Ok(())
     }
 

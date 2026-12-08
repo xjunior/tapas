@@ -13,7 +13,7 @@ use super::entry::{Entry, Kind};
 use super::model::{Model, SamplerInfo, TableInfo};
 use super::status::Status;
 use super::tab::Tab;
-use crate::activity::{InFlight, Phase, QueryState, Snapshot};
+use crate::activity::{Busy, InFlight, Phase, QueryState, Snapshot, Work};
 use crate::board::{SamplerProgress, State, Summary};
 use crate::heartbeat::format_duration;
 use crate::plan::summarize_cycles;
@@ -164,8 +164,22 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
         .filter(|query| query.state == QueryState::Running)
         .count();
     let waiting = activity.in_flight.len() - running;
-    let busy = match writer.busy_for {
-        Some(busy) => format!("running a statement for {}", format_duration(busy)),
+    let busy = match writer.busy {
+        Some(Busy {
+            work: Work::Statement { .. },
+            running_for,
+        }) => format!("running a statement for {}", format_duration(running_for)),
+        Some(Busy {
+            work: Work::Prepare,
+            running_for,
+        }) => format!(
+            "making the tables ready for {}",
+            format_duration(running_for)
+        ),
+        Some(Busy {
+            work: Work::Commit,
+            running_for,
+        }) => format!("committing for {}", format_duration(running_for)),
         None => "idle".to_string(),
     };
     let mut writer_line = format!(
@@ -1110,7 +1124,7 @@ mod tests {
                 waiting: 3,
                 capacity: 256,
                 written: 1_203,
-                busy_for: None,
+                ..Writer::default()
             },
             finished: 12,
             ..Snapshot::default()
@@ -1139,7 +1153,11 @@ mod tests {
                 waiting: 256,
                 capacity: 256,
                 written: 9,
-                busy_for: Some(Duration::from_secs(40)),
+                busy: Some(Busy {
+                    work: Work::Statement { sampler: 0 },
+                    running_for: Duration::from_secs(40),
+                }),
+                ..Writer::default()
             },
             ..Snapshot::default()
         };
@@ -1153,6 +1171,27 @@ mod tests {
         ] {
             assert!(writer.contains(expected), "{expected} in {writer:?}");
         }
+    }
+
+    #[test]
+    fn the_writer_line_says_when_the_writer_makes_the_tables_ready() {
+        let activity = Snapshot {
+            writer: Writer {
+                busy: Some(Busy {
+                    work: Work::Prepare,
+                    running_for: Duration::from_secs(4),
+                }),
+                ..Writer::default()
+            },
+            ..Snapshot::default()
+        };
+        let text = activity_screen(&mut App::default(), &activity);
+
+        let writer = line_with(&text, "Writer");
+        assert!(
+            writer.contains("making the tables ready for 4s"),
+            "{writer:?}"
+        );
     }
 
     #[test]
