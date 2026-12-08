@@ -10,26 +10,27 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
-use crate::activity::Phase;
-use crate::board::Board;
+use crate::advice::explain::{Scan, report};
+use crate::advice::init;
+use crate::advice::lint::schema_warnings;
 use crate::config::Config;
 use crate::endpoint::{Endpoint, Side};
-use crate::explain::{Scan, report};
 use crate::extract::{self, Options};
-use crate::init;
 use crate::interrupt::{CtrlC, Interrupted};
-use crate::lint::schema_warnings;
 use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
-use crate::plan::{ForeignKey, Plan};
+use crate::plan::Plan;
+use crate::progress::activity::Phase;
+use crate::progress::board::Board;
 use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
 use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
+use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::source::Source;
 use crate::sql::{self, Dialect};
-use crate::target_tables::{self, Destination};
+use crate::target_tables;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -113,8 +114,8 @@ pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Resu
         (Ok(_), Dialect::Postgres) | (Err(_), _) => Ok(BTreeMap::new()),
     };
     source.disconnect().await;
-    let estimated = crate::forecast::estimate(plan, &schema?, &optimizer?);
-    Ok(crate::forecast::report(&estimated))
+    let estimated = crate::advice::forecast::estimate(plan, &schema?, &optimizer?);
+    Ok(crate::advice::forecast::report(&estimated))
 }
 
 /// Asks the MySQL `source` how many rows each `since` query of `plan` that needs no values from
@@ -300,22 +301,18 @@ async fn run_on(
             return Err(error);
         }
     };
-    let destination = match output {
-        Output::File(_) => Destination::File,
-        Output::Database(_) => Destination::Database,
-    };
     // A writer that fails closes its queue. Watching for that stops the run at once, even while
     // every query is still busy on the source and has nothing to send yet.
     let watch = sender.clone();
     // Before the first row, so every table is ready for it.
-    let prepared = tokio::select! {
-        prepared = target_tables::prepare(
-            &source, &tables, options.create, options.truncate, destination, &sender,
-        ) => prepared,
+    let ready = tokio::select! {
+        ready = target_tables::make_ready(
+            &source, &tables, options.create, options.truncate, output, &sender,
+        ) => ready,
         () = interrupt.first() => Err(Interrupted.into()),
         () = watch.closed() => Err(OutputStopped.into()),
     };
-    let extracted = match prepared {
+    let extracted = match ready {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
             () = interrupt.first() => Err(Interrupted.into()),
@@ -450,8 +447,8 @@ pub async fn foreign_keys(source_url: &str) -> Result<Vec<ForeignKey>> {
 }
 
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, and returns
-/// the warnings [`schema_warnings`] finds for `plan`. `foreign_keys` are the ones the plan was made
-/// with: none when it doesn't follow them.
+/// the warnings `lint::schema_warnings` finds for `plan`. `foreign_keys` are the ones the plan was
+/// made with: none when it doesn't follow them.
 pub async fn lint_source(
     plan: &Plan,
     source_url: &str,
@@ -465,7 +462,7 @@ pub async fn lint_source(
 }
 
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
-/// config for them with [`init::draft`], and writes it to `output`, or to stdout without one.
+/// config for them with `init::draft`, and writes it to `output`, or to stdout without one.
 /// Returns how many tables the draft covers.
 ///
 /// # Errors
@@ -542,7 +539,7 @@ pub struct Prepared {
 ///
 /// Fails when a config is invalid, the source's foreign keys can't be read, or the plan has an
 /// error.
-pub async fn prepare(
+pub async fn load_plan(
     configs: &[String],
     since: Option<Since>,
     disable_foreign_keys: bool,
@@ -692,7 +689,7 @@ pub async fn run_command(
 
 /// What `sanitize_command` did.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Sanitized {
+pub struct SanitizeReport {
     /// The tables it sanitized, or wrote the statements for.
     pub tables: Vec<String>,
     /// The tables a past run already sanitized, which this one left alone.
@@ -715,7 +712,7 @@ pub async fn sanitize_command(
     mode: &Mode,
     commit_each_table: bool,
     slice_rows: u64,
-) -> Result<Sanitized> {
+) -> Result<SanitizeReport> {
     let config = Config::load_rules(configs)?;
     let dialect = dialect_of(target, "--target")?;
     // Read like a source, but it is the target: its errors say so.
@@ -819,7 +816,7 @@ pub async fn sanitize_command(
         Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
         Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
     }
-    Ok(Sanitized {
+    Ok(SanitizeReport {
         tables: work.into_iter().map(|table| table.table).collect(),
         already_done,
     })

@@ -7,7 +7,7 @@ use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::activity::Activity;
+use super::activity::Activity;
 
 /// Where a sampler is in its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

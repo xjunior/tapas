@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::plan::ForeignKey;
+use crate::config::{ColumnRef, Columns};
 
 /// The base tables of the source's current database or schema.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -35,6 +35,20 @@ pub struct SourceColumn {
     pub data_type: String,
 }
 
+/// A foreign key of the source database: the rows of `table` point at rows of `parent` through
+/// `columns`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignKey {
+    /// The constraint's name.
+    pub name: String,
+    /// The table that holds the key.
+    pub table: String,
+    /// The key's columns in `table`.
+    pub columns: Columns,
+    /// The parent table, and its columns, paired with `columns` by position.
+    pub parent: ColumnRef,
+}
+
 /// The types that hold numbers, in either database, so a text value can't fill them.
 const NUMERIC_TYPES: &[&str] = &[
     "tinyint",
@@ -62,6 +76,33 @@ pub fn is_numeric(data_type: &str) -> bool {
     NUMERIC_TYPES
         .iter()
         .any(|numeric| name.eq_ignore_ascii_case(numeric))
+}
+
+/// What the source says about one column of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnInfo {
+    /// The column's name.
+    pub name: String,
+    /// The column holds numbers, so it can't take text.
+    pub numeric: bool,
+    /// The most characters a value holds, for text and binary columns.
+    pub max_chars: Option<usize>,
+    /// The column's `DATA_TYPE`, in lowercase.
+    pub data_type: String,
+}
+
+impl ColumnInfo {
+    /// Describes a column from `information_schema.COLUMNS`: its `DATA_TYPE`, such as `varchar`
+    /// or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
+    #[must_use]
+    pub fn new(name: String, data_type: &str, max_chars: Option<u64>) -> Self {
+        Self {
+            name,
+            numeric: is_numeric(data_type),
+            max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            data_type: data_type.to_ascii_lowercase(),
+        }
+    }
 }
 
 /// One row of a schema query: a column of a table, and the table's estimated rows.
@@ -175,5 +216,15 @@ mod tests {
         assert!(schema.tables["users"].primary_key.is_empty());
         assert!(!schema.tables.contains_key("gone"));
         assert_eq!(schema.foreign_keys, [key]);
+    }
+
+    #[test]
+    fn knows_postgres_numeric_types() {
+        for data_type in ["integer", "numeric", "real", "double precision"] {
+            let column = ColumnInfo::new("n".to_string(), data_type, None);
+            assert!(column.numeric, "{data_type} holds numbers");
+        }
+        let column = ColumnInfo::new("s".to_string(), "character varying", Some(20));
+        assert!(!column.numeric, "character varying holds text");
     }
 }

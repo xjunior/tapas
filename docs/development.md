@@ -30,8 +30,8 @@ docker rm -f tapas-mysql tapas-postgres
 ```
 
 The database tests live in two binaries, `tests/mysql` and `tests/postgres`, so CI can run each against its own
-database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/support.rs` holds what the MySQL tests
-share: sampling a seeded database into an empty one, and a few queries.
+database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/main.rs` only lists the MySQL modules, and
+`tests/mysql/support.rs` holds what they share: sampling a seeded database into an empty one, and a few queries.
 
 | Test | Covers |
 | --- | --- |
@@ -47,10 +47,11 @@ share: sampling a seeded database into an empty one, and a few queries.
 | `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, what errors show of a refused statement, a lost target, an `INSERT` over `max_allowed_packet` with and without `--debug`, and a source lost while it waited for the target. |
 | `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`, a source that drops the connection, and a wrong password that is hinted and never shown. |
 | `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and the default `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
-| `mysql/prepare.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/prepare.rs` does the same on Postgres, where the tables are built from the catalogs. |
+| `mysql/make_ready.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/make_ready.rs` does the same on Postgres, where the tables are built from the catalogs. |
 | `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
 | `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
-| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. |
+| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. `postgres/board.rs` checks that the activity counts the rows the writer ran into a Postgres target and says when it commits. |
+| `mysql/scheduler.rs` | A writer that falls behind: waiting tables still start, every checkpoint still arrives after its statements, and a query or commit that waits for the writer says so until it catches up. |
 | `mysql/forecast.rs` | The size forecast `plan --source` works out from the source's statistics. `postgres/forecast.rs` does the same on Postgres. |
 | `mysql/explain.rs` | `plan --explain`: how the source says it would run each query. |
 | `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
@@ -107,28 +108,39 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
 | `sql` | Builds the queries, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
-| `sensitive` | Says what a column's name suggests it holds, if it looks sensitive. Pure, so the lint and `init` both use it. |
 | `schema` | The source's base tables, with their columns and types, primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
-| `init` | Turns a `schema` into the commented starter config `tapas init` writes. Pure: it does no I/O. |
-| `lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. Pure: it does no I/O. |
+| `advice/lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. |
+| `advice/forecast` | Works out the size forecast `plan --source` prints, from the source's catalog statistics alone. |
+| `advice/explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
+| `advice/init` | Turns a `schema` into the commented starter config `tapas init` writes. |
+| `advice/sensitive` | Says what a column's name suggests it holds, if it looks sensitive. The lint and `init` both use it. |
 | `fake` | Makes fake values from a seed, and holds the word lists that `sql` also writes as SQL. |
 | `rewrite` | Sanitizes a database in place: the connection that runs the statements, where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
-| `explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
-| `forecast` | Works out the size forecast `plan --source` prints, from the source's catalog statistics alone. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
 | `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover, the foreign keys and the schema. Each driver's way of reading lives here. |
 | `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
-| `heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
+| `lock` | Locks a mutex. No thread panics while it holds one, so a poisoned mutex is a bug. |
 | `endpoint` | Says which side a database is on, and where it is without the URL's user and password. |
 | `report` | Says where an error happened, prints it once with its causes, and adds the hints. See [Errors](#errors). |
 | `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row, as statements for a target database or as text for a SQL file. `source` reads the definitions, and `sql` builds the statements. |
 | `output` | Writes the sample: a SQL file on its own thread, or a target database, in one transaction or one per table (the default). |
-| `board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
-| `activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
-| `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. |
-| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `prepare` reads the configs. |
+| `progress/board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
+| `progress/activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
+| `progress/heartbeat` | Tracks what is in flight and prints a line about it every minute. |
+| `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. `view.rs` draws the header and the tab row, then the current tab's body: `activity_view.rs` or `tables_view.rs`. |
+| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `load_plan` reads the configs. |
 | `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
+
+The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since` and `advice`, name no module that
+does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
+still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
+their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
+however the path is written: `crate::extract`, `use crate::{extract, output}`, `super::` up to the root, or an alias
+such as `use crate as root`. It fails on an I/O module and on what `lib.rs` re-exports from one, such as
+`crate::Options` or `crate::run_command`, while `crate::Plan` passes. It also fails on `tokio`, `mysql_async`,
+`tokio_postgres`, `ratatui` or `.await` anywhere in the code, and when a listed file or folder doesn't exist. When a
+file moves, or a new module does I/O, update its lists.
 
 ### From config to plan
 
@@ -310,10 +322,8 @@ INSERT INTO orders SELECT id * 2 + k, id, k FROM users, (SELECT 0 k UNION SELECT
 SQL
 ```
 
-Then time a release build of each version with `/usr/bin/time -l` (macOS) or `/usr/bin/time -v` (Linux), and report
-the wall time and the maximum resident size. Release builds use one codegen unit, so the per-row code's speed
-doesn't change with how the compiler happens to split the crate; time several runs of each, since one run's noise is
-about 1%:
+Then time a release build of each version on this config. Release builds use one codegen unit, so the per-row
+code's speed doesn't change with how the compiler happens to split the crate.
 
 ```yaml
 samplers:
@@ -332,6 +342,15 @@ samplers:
 cargo build --release
 /usr/bin/time -l target/release/tapas bench.yml --source mysql://root:tapas@127.0.0.1:3399/bench -o bench.sql
 ```
+
+To tell a real difference from noise:
+
+- Write to a file, as above. A target database adds its own work, and moves the numbers by tens of percent.
+- Compare the CPU time (user plus system) and the maximum resident size from `/usr/bin/time -l` (macOS) or
+  `/usr/bin/time -v` (Linux). The wall time follows whatever else the machine is doing.
+- Run each build once to warm up, then 20 or more pairs, alternating the two builds, and compare the medians. Drop a
+  pair when one of its runs is far slower than the rest: something else had the machine.
+- A difference under 3% is noise. Moving code alone can shift the CPU time by about 2%, through the binary's layout.
 
 Postgres reads rows another way, so changes to its path need the same numbers from the same tables in Postgres:
 

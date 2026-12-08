@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Result;
-use tapas::activity::Commits;
-use tapas::board::Board;
 use tapas::output::Transaction;
+use tapas::progress::activity::Commits;
+use tapas::progress::board::Board;
 use tapas::{Config, Options, Output, Plan};
 
 use super::{RERUN_SAMPLERS, create_databases, drop_databases, url};

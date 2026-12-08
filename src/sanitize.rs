@@ -13,11 +13,10 @@ use std::time::SystemTime;
 use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
-use crate::config::{Columns, Sampler};
-use crate::config::{Replacement, Rule, Sanitize, TemplatePart};
+use crate::config::{Columns, Replacement, Rule, Sampler, Sanitize, TemplatePart};
 use crate::fake::Fake;
-use crate::plan::{ForeignKey, Plan};
-use crate::schema;
+use crate::plan::Plan;
+use crate::schema::{ColumnInfo, ForeignKey};
 use crate::sql::{self, Dialect, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
@@ -42,33 +41,6 @@ impl FromStr for Seed {
             return Err("the seed can't be empty".to_string());
         }
         Ok(Self(xxh3::xxh3_64(text.as_bytes())))
-    }
-}
-
-/// What the source says about one column of a table.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ColumnInfo {
-    /// The column's name.
-    pub name: String,
-    /// The column holds numbers, so it can't take text.
-    pub numeric: bool,
-    /// The most characters a value holds, for text and binary columns.
-    pub max_chars: Option<usize>,
-    /// The column's `DATA_TYPE`, in lowercase.
-    pub data_type: String,
-}
-
-impl ColumnInfo {
-    /// Describes a column from `information_schema.COLUMNS`: its `DATA_TYPE`, such as `varchar`
-    /// or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
-    #[must_use]
-    pub fn new(name: String, data_type: &str, max_chars: Option<u64>) -> Self {
-        Self {
-            name,
-            numeric: schema::is_numeric(data_type),
-            max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
-            data_type: data_type.to_ascii_lowercase(),
-        }
     }
 }
 
@@ -1277,15 +1249,5 @@ sanitize:
             "a value gets the same fake whichever database it comes from"
         );
         Ok(())
-    }
-
-    #[test]
-    fn knows_postgres_numeric_types() {
-        for data_type in ["integer", "numeric", "real", "double precision"] {
-            let column = ColumnInfo::new("n".to_string(), data_type, None);
-            assert!(column.numeric, "{data_type} holds numbers");
-        }
-        let column = ColumnInfo::new("s".to_string(), "character varying", Some(20));
-        assert!(!column.numeric, "character varying holds text");
     }
 }

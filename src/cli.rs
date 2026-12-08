@@ -106,7 +106,7 @@ pub struct Shared {
 
 /// The option that `run` and `plan` share: how much to ask of the source.
 #[derive(Debug, ClapArgs)]
-pub struct Pool {
+pub struct PoolArgs {
     /// Most connections open to the source at once.
     #[arg(long, default_value_t = 8)]
     pub connections: usize,
@@ -120,7 +120,7 @@ pub struct RunArgs {
     pub shared: Shared,
 
     #[command(flatten)]
-    pub pool: Pool,
+    pub pool: PoolArgs,
 
     /// SQL file to write the sample to. A path ending in .gz is gzipped as it's written.
     #[arg(
@@ -270,7 +270,7 @@ pub struct PlanArgs {
     pub shared: Shared,
 
     #[command(flatten)]
-    pub pool: Pool,
+    pub pool: PoolArgs,
 
     /// With a MySQL --source, ask the database how it would run each query that needs no values
     /// from a parent, and list the ones that scan a whole table with the optimizer's row

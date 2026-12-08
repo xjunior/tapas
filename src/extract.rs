@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -14,12 +14,13 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3;
 
-use crate::activity::{Phase, QueryTicket};
-use crate::board::Board;
 use crate::config::{Columns, Sampler};
-use crate::heartbeat::{self, Heartbeat, Progress};
+use crate::lock::lock;
 use crate::output::{Checkpoint, Conflict, Create, Message, OutputStopped, Statement, Transaction};
 use crate::plan::Plan;
+use crate::progress::activity::{Phase, QueryTicket};
+use crate::progress::board::Board;
+use crate::progress::heartbeat::{self, Heartbeat, Progress};
 use crate::report::{self, Note};
 use crate::sanitize::{Placed, Sanitizer, Scratch, Seed};
 use crate::source::{Queried, RowSink, Source};
@@ -247,12 +248,6 @@ fn too_many_rows<'name>(
         name: name.to_string(),
         rows,
     })
-}
-
-fn lock(state: &Mutex<TableState>) -> MutexGuard<'_, TableState> {
-    state
-        .lock()
-        .expect("no task panics while it holds a table's state")
 }
 
 // Shared through an `Arc` because every sampler and query runs in its own spawned task, which
@@ -705,10 +700,7 @@ fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
     ] = deps
     {
         let asked = mem::take(values);
-        let mut requested = context
-            .requested
-            .lock()
-            .expect("no task panics while it holds the requests");
+        let mut requested = lock(&context.requested);
         *values = requested.unasked(&sampler.table, columns, asked);
     }
 }

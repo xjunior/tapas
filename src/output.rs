@@ -19,12 +19,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 use tokio_postgres::Client;
 
-use crate::postgres::Connected;
-
-use crate::activity::{Activity, Commits};
 use crate::endpoint::{Endpoint, Side};
 use crate::interrupt::{Interrupt, Interrupted};
-use crate::postgres;
+use crate::postgres::{self, Connected};
+use crate::progress::activity::{Activity, Commits};
 use crate::report::{self, At, AtExt, Note, ParsingUrl, Purpose, Step};
 use crate::sql::{self, Dialect};
 
@@ -334,9 +332,9 @@ impl Sink {
     /// # Panics
     ///
     /// Panics if the thread or task that writes the statements panicked.
-    pub async fn finish(self, outcome: Outcome) -> Finished {
+    pub async fn finish(self, outcome: Outcome) -> Closed {
         match self {
-            Sink::File(file) => Finished {
+            Sink::File(file) => Closed {
                 written: file.finish(outcome),
                 committed: Vec::new(),
             },
@@ -349,7 +347,7 @@ impl Sink {
 /// How a sink finished.
 #[must_use]
 #[derive(Debug)]
-pub struct Finished {
+pub struct Closed {
     /// Whether the statements were written, and kept or discarded as asked.
     pub written: Result<()>,
     /// The tables a target that commits per table committed, in order. Empty for a SQL file, and
@@ -675,14 +673,14 @@ impl MySqlTarget {
     /// # Panics
     ///
     /// Panics if the task that runs the statements panicked.
-    pub async fn finish(mut self, outcome: Outcome) -> Finished {
+    pub async fn finish(mut self, outcome: Outcome) -> Closed {
         if outcome == Outcome::Discard {
             self.stop.stop();
         }
         let Ended { written, committed } = (&mut self.task)
             .await
             .expect("the target writer task only returns errors, it doesn't panic");
-        Finished {
+        Closed {
             written: self.end(written, outcome).await,
             committed,
         }
@@ -856,14 +854,14 @@ impl PostgresTarget {
     /// # Panics
     ///
     /// Panics if the task that runs the statements panicked.
-    pub async fn finish(mut self, outcome: Outcome) -> Finished {
+    pub async fn finish(mut self, outcome: Outcome) -> Closed {
         if outcome == Outcome::Discard {
             self.stop.stop();
         }
         let Ended { written, committed } = (&mut self.task)
             .await
             .expect("the target writer task only returns errors, it doesn't panic");
-        Finished {
+        Closed {
             written: self.end(written, outcome).await,
             committed,
         }

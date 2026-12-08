@@ -3,18 +3,9 @@
 use anyhow::Result;
 use tokio::sync::mpsc;
 
-use crate::output::{Checkpoint, Create, Message, OutputStopped, Statement};
+use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
 use crate::source::Source;
 use crate::sql::{self, Dialect};
-
-/// Where the statements that make the tables ready go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Destination {
-    /// A live target database, which runs them and then commits.
-    Database,
-    /// A SQL file, which gets them as text between its header and the first INSERT.
-    File,
-}
 
 /// The line that opens the statements in a SQL file, since loading the file runs them.
 const FILE_NOTE: &str =
@@ -89,20 +80,21 @@ fn ready(
 /// Sends the output the statements that make `tables` ready. A database also gets a checkpoint,
 /// so a target that commits per table keeps them. Reads each table's definition from `source`
 /// when `create` asks for tables to be made. Sends nothing when there is nothing to do.
-pub async fn prepare(
+pub async fn make_ready(
     source: &Source,
     tables: &[&str],
     create: Create,
     truncate: bool,
-    destination: Destination,
+    output: &Output,
     sender: &mpsc::Sender<Message>,
 ) -> Result<()> {
     let definitions = match create {
         Create::Never => Vec::new(),
         Create::Missing | Create::Replace => source.definitions(tables).await?,
     };
-    match destination {
-        Destination::File => {
+    match output {
+        // A SQL file gets them as text between its header and the first INSERT.
+        Output::File(_) => {
             let text = file_statements(source.dialect(), tables, create, truncate, &definitions);
             if text.is_empty() {
                 return Ok(());
@@ -112,7 +104,8 @@ pub async fn prepare(
                 .await
                 .map_err(|_| OutputStopped.into())
         }
-        Destination::Database => {
+        // A target database runs them, then commits.
+        Output::Database(_) => {
             let statements = statements(source.dialect(), tables, create, truncate, &definitions);
             if statements.is_empty() {
                 return Ok(());

@@ -6,9 +6,8 @@ use std::fmt::Write;
 
 use anyhow::{Result, bail};
 
-use crate::plan::ForeignKey;
-use crate::schema::{self, Schema, SourceTable};
-use crate::sensitive::{self, Sensitive};
+use super::sensitive::{self, Sensitive};
+use crate::schema::{self, ForeignKey, Schema, SourceTable};
 use crate::sql::{self, Dialect};
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.
@@ -278,17 +277,17 @@ impl<'a> Drafter<'a> {
                 let Some(what) = sensitive::classify(&column.name) else {
                     continue;
                 };
-                let rule = if followed.contains(&(name.as_str(), column.name.as_str())) {
-                    Rule::Keep
+                let proposal = if followed.contains(&(name.as_str(), column.name.as_str())) {
+                    Proposal::Keep
                 } else {
-                    rule_for(what, &column.name, &column.data_type)
+                    proposal_for(what, &column.name, &column.data_type)
                 };
                 tables.entry(name).or_default().push(format!(
                     "      {}: {}  # looks like {}{}",
                     scalar(&column.name),
-                    rule.yaml(),
+                    proposal.yaml(),
                     what.describe(),
-                    rule.reason(),
+                    proposal.reason(),
                 ));
             }
         }
@@ -332,7 +331,7 @@ impl<'a> Drafter<'a> {
 }
 
 /// What a sensitive column's values become.
-enum Rule {
+enum Proposal {
     Fake(&'static str),
     Null,
     /// A numeric column that a text fake can't fill.
@@ -341,45 +340,45 @@ enum Rule {
     Keep,
 }
 
-impl Rule {
+impl Proposal {
     fn yaml(&self) -> String {
         match self {
-            Rule::Fake(kind) => format!("{{ fake: {kind} }}"),
-            Rule::Null | Rule::NullNumeric => "null".to_string(),
-            Rule::Keep => "keep".to_string(),
+            Proposal::Fake(kind) => format!("{{ fake: {kind} }}"),
+            Proposal::Null | Proposal::NullNumeric => "null".to_string(),
+            Proposal::Keep => "keep".to_string(),
         }
     }
 
     /// Returns what follows "looks like ...": why this rule, when it is not obvious.
     fn reason(&self) -> &'static str {
         match self {
-            Rule::Fake(_) => "",
-            Rule::Null => "; NULL, or `{ value: Redacted }` if the column is NOT NULL",
-            Rule::NullNumeric => {
+            Proposal::Fake(_) => "",
+            Proposal::Null => "; NULL, or `{ value: Redacted }` if the column is NOT NULL",
+            Proposal::NullNumeric => {
                 "; NULL, since a fake of this kind is text and the column is numeric"
             }
-            Rule::Keep => {
+            Proposal::Keep => {
                 "; kept, since a foreign key follows it and a fake would break the reference"
             }
         }
     }
 }
 
-/// Returns the rule for a column that looks like `what`.
-fn rule_for(what: Sensitive, column: &str, data_type: &str) -> Rule {
+/// Returns the proposal for a column that looks like `what`.
+fn proposal_for(what: Sensitive, column: &str, data_type: &str) -> Proposal {
     let numeric = schema::is_numeric(data_type);
     let text = |kind: &'static str| {
         if numeric {
-            Rule::NullNumeric
+            Proposal::NullNumeric
         } else {
-            Rule::Fake(kind)
+            Proposal::Fake(kind)
         }
     };
     let lowercase = column.to_lowercase();
     match what {
         Sensitive::Email => text("email"),
         Sensitive::Phone => text("phone"),
-        Sensitive::Secret => Rule::Null,
+        Sensitive::Secret => Proposal::Null,
         Sensitive::Name if lowercase.contains("first") => text("first_name"),
         Sensitive::Name if lowercase.contains("last") || lowercase.contains("surname") => {
             text("last_name")
@@ -387,8 +386,8 @@ fn rule_for(what: Sensitive, column: &str, data_type: &str) -> Rule {
         Sensitive::Name => text("name"),
         Sensitive::Birth => text("date_of_birth"),
         // Digits only, so they fit a numeric column.
-        Sensitive::GovernmentId => Rule::Fake("ssn"),
-        Sensitive::Payment => Rule::Fake("credit_card"),
+        Sensitive::GovernmentId => Proposal::Fake("ssn"),
+        Sensitive::Payment => Proposal::Fake("credit_card"),
     }
 }
 
@@ -610,9 +609,9 @@ fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::advice::lint::schema_warnings;
     use crate::config::{ColumnRef, Columns, Config};
-    use crate::lint::schema_warnings;
-    use crate::plan::{ForeignKey, Plan};
+    use crate::plan::Plan;
     use crate::schema::{SourceColumn, SourceTable};
 
     fn table(columns: &[(&str, &str)], primary_key: &[&str], rows: Option<u64>) -> SourceTable {

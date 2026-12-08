@@ -9,7 +9,7 @@ use ratatui::widgets::TableState;
 use super::model::Model;
 use super::status::Status;
 use super::tab::Tab;
-use crate::board::{SamplerProgress, Summary};
+use crate::progress::board::{SamplerProgress, Summary};
 
 /// How many tables Page Up and Page Down move by.
 const PAGE: usize = 10;
@@ -19,7 +19,7 @@ const DOUBLE_ESC: Duration = Duration::from_millis(500);
 
 /// What a key asks of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub enum Reaction {
     Continue,
     /// Stop the run, as Ctrl+C does.
     Interrupt,
@@ -81,7 +81,7 @@ impl App {
     }
 
     /// Handles a key press made at `now`, when `shown` tables are listed.
-    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Outcome {
+    pub fn on_key(&mut self, key: KeyEvent, shown: usize, now: Instant) -> Reaction {
         let double_esc = key.code == KeyCode::Esc
             && self
                 .last_esc
@@ -90,7 +90,7 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = shown.saturating_sub(1);
         match key.code {
-            KeyCode::Char('c') if control => return Outcome::Interrupt,
+            KeyCode::Char('c') if control => return Reaction::Interrupt,
             KeyCode::Char(letter) if !control => {
                 self.filter.push(letter);
                 self.table.select(Some(0));
@@ -143,9 +143,9 @@ impl App {
             | KeyCode::Modifier(_) => {}
         }
         if double_esc {
-            Outcome::Close
+            Reaction::Close
         } else {
-            Outcome::Continue
+            Reaction::Continue
         }
     }
 }
@@ -153,7 +153,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::State;
+    use crate::progress::board::State;
     use crate::tui::model::TableInfo;
 
     fn model(names: &[&str]) -> Model {
@@ -206,7 +206,7 @@ mod tests {
         app
     }
 
-    fn press(app: &mut App, code: KeyCode, shown: usize) -> Outcome {
+    fn press(app: &mut App, code: KeyCode, shown: usize) -> Reaction {
         app.on_key(
             KeyEvent::new(code, KeyModifiers::NONE),
             shown,
@@ -316,19 +316,19 @@ mod tests {
     #[test]
     fn ctrl_c_stops_the_run_but_a_plain_c_is_for_the_filter() {
         let mut app = App::default();
-        let outcome = app.on_key(
+        let reaction = app.on_key(
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
             3,
             Instant::now(),
         );
-        assert_eq!(outcome, Outcome::Interrupt);
+        assert_eq!(reaction, Reaction::Interrupt);
         assert_eq!(app.filter(), "", "Ctrl+C types nothing");
 
-        assert_eq!(press(&mut app, KeyCode::Char('c'), 3), Outcome::Continue);
+        assert_eq!(press(&mut app, KeyCode::Char('c'), 3), Reaction::Continue);
         assert_eq!(app.filter(), "c");
     }
 
-    fn esc_at(app: &mut App, at: Instant) -> Outcome {
+    fn esc_at(app: &mut App, at: Instant) -> Reaction {
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 3, at)
     }
 
@@ -336,10 +336,10 @@ mod tests {
     fn two_quick_escapes_close_the_screen() {
         let mut app = App::default();
         let start = Instant::now();
-        assert_eq!(esc_at(&mut app, start), Outcome::Continue);
+        assert_eq!(esc_at(&mut app, start), Reaction::Continue);
         assert_eq!(
             esc_at(&mut app, start + Duration::from_millis(300)),
-            Outcome::Close
+            Reaction::Close
         );
     }
 
@@ -350,14 +350,14 @@ mod tests {
         esc_at(&mut app, start);
         assert_eq!(
             esc_at(&mut app, start + Duration::from_secs(2)),
-            Outcome::Continue,
+            Reaction::Continue,
             "too slow to be a double press"
         );
 
         press(&mut app, KeyCode::Char('a'), 3);
         assert_eq!(
             esc_at(&mut app, start + Duration::from_millis(2100)),
-            Outcome::Continue,
+            Reaction::Continue,
             "a key in between starts over"
         );
     }
@@ -370,7 +370,7 @@ mod tests {
         esc_at(&mut app, start + Duration::from_millis(100));
         assert_eq!(
             esc_at(&mut app, start + Duration::from_millis(200)),
-            Outcome::Continue,
+            Reaction::Continue,
             "the pair was used up"
         );
     }

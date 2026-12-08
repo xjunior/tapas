@@ -7,6 +7,7 @@ use std::fmt::Display;
 use anyhow::{Result, bail};
 
 use crate::config::{ColumnRef, Columns, Config, Sampler, Sanitize};
+use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::sql::{self, Allowed, Dep, Dialect};
 
@@ -30,20 +31,6 @@ pub struct TablePlan {
     /// The most rows in one INSERT for this table, when a sampler of it says so. Without one,
     /// `--batch-rows` applies.
     pub batch_rows: Option<usize>,
-}
-
-/// A foreign key of the source database: the rows of `table` point at rows of `parent` through
-/// `columns`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ForeignKey {
-    /// The constraint's name.
-    pub name: String,
-    /// The table that holds the key.
-    pub table: String,
-    /// The key's columns in `table`.
-    pub columns: Columns,
-    /// The parent table, and its columns, paired with `columns` by position.
-    pub parent: ColumnRef,
 }
 
 /// Holds every sampler, and what the extraction needs to know to run them in order.
