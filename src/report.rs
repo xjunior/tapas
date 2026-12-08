@@ -9,8 +9,9 @@ use std::fmt::{self, Display, Formatter, Write};
 use std::io;
 use std::time::Duration;
 
-use crate::db::{Endpoint, Side};
-use crate::sql::{self, Dialect};
+use crate::db::errors::{self, driver_cause, is_driver_wrapper};
+use crate::db::{Dialect, Endpoint, Side};
+use crate::sql;
 
 /// Where a failure happened: which side of the run, which database, and what tapas was doing.
 #[must_use]
@@ -423,14 +424,10 @@ impl Display for NoTables {
 impl StdError for NoTables {}
 
 /// How long a wait or an idle spell must be before a hint blames it.
-const NOTABLE_WAIT: Duration = Duration::from_secs(10);
-
-/// MySQL's default net_write_timeout: a source query whose client doesn't read for this long is
-/// closed by the server.
-const NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const NOTABLE_WAIT: Duration = Duration::from_secs(10);
 
 /// Writes `duration` as `75s`, or `9m40s` past a minute.
-fn seconds(duration: Duration) -> String {
+pub(crate) fn seconds(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -498,7 +495,7 @@ pub fn has<E: StdError + 'static>(error: &anyhow::Error) -> bool {
 
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
+pub(crate) enum Cause {
     /// The database has no tables.
     NoTables {
         /// The SQL it speaks.
@@ -593,7 +590,7 @@ impl Display for ParsingUrl {
 
 /// Advice about a failure tapas recognises.
 #[derive(Debug, Clone, PartialEq)]
-enum Hint {
+pub(crate) enum Hint {
     /// Percent-encode the URL of this side.
     EncodeUrl,
     /// The server, or something between, closed the connection of this side.
@@ -679,51 +676,9 @@ impl Display for Hint {
                  before you run again",
             ),
             Hint::Kept(kept) => kept.fmt(f),
-            Hint::SourceWaited(waited) if *waited >= NET_WRITE_TIMEOUT => write!(
-                f,
-                "before this, the query waited {} at once for the target to take its rows. MySQL \
-                 closes a connection whose client doesn't read for longer than net_write_timeout \
-                 (60s by default), so the slow side is likely the target. Ask the source's DBA to \
-                 raise the global net_write_timeout, or lower --connections so the target keeps up",
-                seconds(*waited)
-            ),
-            Hint::SourceWaited(waited) => write!(
-                f,
-                "before this, the query waited {waited} at once for the target to take its rows. If \
-                 the source's net_write_timeout is below {waited}, MySQL closed the connection for \
-                 it, and the slow side is the target. Ask the source's DBA to raise the global \
-                 net_write_timeout, or lower --connections so the target keeps up",
-                waited = seconds(*waited)
-            ),
-            Hint::TimeoutAfterWaiting(waited) => write!(
-                f,
-                "the source cancelled the query after its statement_timeout, and it had waited {} \
-                 at once for the target to take its rows: the slow side is likely the target. Raise \
-                 statement_timeout for tapas's user on the source, or lower --connections so the \
-                 target keeps up",
-                seconds(*waited)
-            ),
-            Hint::TargetIdle {
-                idle,
-                dialect: Dialect::MySql,
-            } => write!(
-                f,
-                "the connection sat idle for {} waiting for the source's rows. A wait_timeout on \
-                 the target, or a proxy or load balancer idle timeout, shorter than that closes \
-                 it; ask the target's DBA to raise them",
-                seconds(*idle)
-            ),
-            Hint::TargetIdle {
-                idle,
-                dialect: Dialect::Postgres,
-            } => write!(
-                f,
-                "the connection sat idle in its transaction for {} waiting for the source's rows. \
-                 An idle_in_transaction_session_timeout on the target, or a proxy or load \
-                 balancer idle timeout, shorter than that closes it. Raise it for tapas's user, \
-                 for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0",
-                seconds(*idle)
-            ),
+            Hint::SourceWaited(waited) => errors::source_waited(f, *waited),
+            Hint::TimeoutAfterWaiting(waited) => errors::timeout_after_waiting(f, *waited),
+            Hint::TargetIdle { idle, dialect } => dialect.write_target_idle(f, *idle),
             Hint::Refused { address, side } => write!(
                 f,
                 "nothing accepted the connection at {address}. Check the host and port in {}, and \
@@ -741,15 +696,7 @@ impl Display for Hint {
                 "the host in {} didn't resolve. Check its spelling, and that your VPN or DNS is up",
                 side.flag()
             ),
-            Hint::UntrustedCertificate(Dialect::Postgres) => f.write_str(
-                "the server's certificate isn't from a public authority (Amazon RDS uses its own), \
-                 and tapas trusts only public ones. Adding ?sslmode=disable to the URL connects \
-                 without TLS, if your network allows it",
-            ),
-            Hint::UntrustedCertificate(Dialect::MySql) => f.write_str(
-                "the server's certificate isn't from a public authority (Amazon RDS uses its own), \
-                 and tapas trusts only public ones",
-            ),
+            Hint::UntrustedCertificate(dialect) => dialect.write_untrusted_certificate(f),
             Hint::WrongPassword(side) => write!(
                 f,
                 "check the user and password in {}; percent-encode special characters in the \
@@ -772,33 +719,10 @@ impl Display for Hint {
                 "the target refused the connection; close other sessions, or raise its \
                  max_connections",
             ),
-            Hint::PacketTooLarge => f.write_str(
-                "put fewer rows in each INSERT: `batch_rows: 50` for that table, or --batch-rows, \
-                 or raise max_allowed_packet on the target",
-            ),
-            Hint::IdleTimeout {
-                side,
-                dialect: Dialect::MySql,
-            } => write!(
-                f,
-                "{side} closed the connection after it sat idle longer than wait_timeout, while \
-                 tapas waited for the other side. MySQL sets it per server, not per user: ask its \
-                 DBA to raise the global wait_timeout"
-            ),
-            Hint::IdleTimeout {
-                side,
-                dialect: Dialect::Postgres,
-            } => write!(
-                f,
-                "tapas keeps a transaction open on {side} while it waits for the other side, and \
-                 its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for \
-                 example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
-            ),
+            Hint::PacketTooLarge => errors::packet_too_large(f),
+            Hint::IdleTimeout { side, dialect } => dialect.write_idle_timeout(f, *side),
             Hint::StatementTimeout { side, dialect } => {
-                let setting = match dialect {
-                    Dialect::MySql => "max_execution_time",
-                    Dialect::Postgres => "statement_timeout",
-                };
+                let setting = dialect.statement_timeout();
                 write!(
                     f,
                     "{side} cancelled the query after its {setting}; narrow the sampler's `where`, \
@@ -813,10 +737,7 @@ impl Display for Hint {
                 f,
                 "{side} is read-only (a replica?); tapas needs a server it can write"
             ),
-            Hint::ReplicationRolePrivilege => f.write_str(
-                "skipping the target's foreign key checks takes a superuser, or on Postgres 15 and \
-                 later, GRANT SET ON PARAMETER session_replication_role TO the user",
-            ),
+            Hint::ReplicationRolePrivilege => errors::replication_role_privilege(f),
             Hint::Privilege(Side::Source) => {
                 f.write_str("tapas's user on the source needs SELECT on the tables it reads")
             }
@@ -824,11 +745,7 @@ impl Display for Hint {
                 "tapas's user on the target lacks a privilege: INSERT on the tables, and CREATE \
                  and DROP for --create or --force-create",
             ),
-            Hint::PoolerRefusedOptions => f.write_str(
-                "tapas sets its read-only and date settings through the `options` startup \
-                 parameter, which this connection pooler refuses. Point --source at Postgres \
-                 itself",
-            ),
+            Hint::PoolerRefusedOptions => errors::pooler_refused_options(f),
             Hint::StorageFull => {
                 f.write_str("free space on that disk, or write somewhere else with -o")
             }
@@ -838,13 +755,8 @@ impl Display for Hint {
             Hint::NotFound => {
                 f.write_str("that folder doesn't exist; create it, or pick another path with -o")
             }
-            Hint::NameTheDatabase => {
-                f.write_str("the URL names no database; add it, as in mysql://user@host:3306/shop")
-            }
-            Hint::CurrentSchema => f.write_str(
-                "tapas reads the tables of current_schema(); for another schema, add \
-                 ?options=-c%20search_path%3Dapp to the URL",
-            ),
+            Hint::NameTheDatabase => errors::name_the_database(f),
+            Hint::CurrentSchema => errors::current_schema(f),
             Hint::SanitizeProgress(progress) => progress.fmt(f),
             Hint::SanitizePrivilege => write!(
                 f,
@@ -868,29 +780,16 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     let side = at.map(|at| at.side);
     let dialect = at.map(|at| at.endpoint.dialect());
     let step = at.map(|at| &at.step);
+    let setting_up_hint = dialect.and_then(Dialect::setting_up_privilege_hint);
     match (cause, side) {
         (None, _) => {}
         (
             Some(Cause::NoTables {
-                dialect: Dialect::MySql,
-                names_database: false,
+                dialect,
+                names_database,
             }),
             _,
-        ) => hints.push(Hint::NameTheDatabase),
-        (
-            Some(Cause::NoTables {
-                dialect: Dialect::Postgres,
-                ..
-            }),
-            _,
-        ) => hints.push(Hint::CurrentSchema),
-        (
-            Some(Cause::NoTables {
-                dialect: Dialect::MySql,
-                names_database: true,
-            }),
-            _,
-        ) => {}
+        ) => hints.extend(dialect.no_tables_hint(names_database)),
         (Some(Cause::ConnectionLost), Some(side)) => {
             hints.push(lost(side, dialect, notes));
             if matches!(
@@ -912,9 +811,7 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
         }
         (Some(Cause::UnknownHost), Some(side)) => hints.push(Hint::UnknownHost(side)),
         (Some(Cause::UntrustedCertificate), Some(_)) => {
-            hints.push(Hint::UntrustedCertificate(
-                dialect.unwrap_or(Dialect::Postgres),
-            ));
+            hints.extend(dialect.map(Hint::UntrustedCertificate));
         }
         (Some(Cause::WrongPassword), Some(side)) => hints.push(Hint::WrongPassword(side)),
         (Some(Cause::NoAccess), Some(side)) => hints.push(Hint::NoAccess(side)),
@@ -923,32 +820,20 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
             hints.push(Hint::TooManyConnections(side));
         }
         (Some(Cause::PacketTooLarge), Some(Side::Target)) => hints.push(Hint::PacketTooLarge),
-        (Some(Cause::IdleTimeout), Some(side)) => hints.push(Hint::IdleTimeout {
-            side,
-            dialect: dialect.unwrap_or(Dialect::MySql),
-        }),
+        (Some(Cause::IdleTimeout), Some(side)) => {
+            hints.extend(dialect.map(|dialect| Hint::IdleTimeout { side, dialect }));
+        }
         (Some(Cause::StatementTimeout), Some(side)) => {
-            // A Postgres source query that waited long for the target likely timed out for it.
-            if side == Side::Source
-                && dialect == Some(Dialect::Postgres)
-                && let Some(waited) = waited(notes)
-                && waited >= NOTABLE_WAIT
-            {
-                hints.push(Hint::TimeoutAfterWaiting(waited));
-            } else {
-                hints.push(Hint::StatementTimeout {
-                    side,
-                    dialect: dialect.unwrap_or(Dialect::MySql),
-                });
-            }
+            let waited = waited(notes);
+            hints.extend(dialect.map(|dialect| dialect.statement_timeout_hint(side, waited)));
         }
         (Some(Cause::LockWait), Some(_)) => hints.push(Hint::LockWait),
         (Some(Cause::Deadlock), Some(_)) => hints.push(Hint::Deadlock),
         (Some(Cause::ReadOnly), Some(side)) => hints.push(Hint::ReadOnly(side)),
         (Some(Cause::Privilege), Some(Side::Target))
-            if step == Some(&Step::SettingUp) && dialect == Some(Dialect::Postgres) =>
+            if step == Some(&Step::SettingUp) && setting_up_hint.is_some() =>
         {
-            hints.push(Hint::ReplicationRolePrivilege);
+            hints.extend(setting_up_hint);
         }
         (Some(Cause::Privilege), Some(Side::Target)) if step.is_some_and(Step::sanitizes) => {
             hints.push(Hint::SanitizePrivilege);
@@ -1129,10 +1014,7 @@ fn write_indented(text: &mut String, cause: &str, number: Option<usize>) {
 /// and the drivers' wrappers, whose text repeats the error they wrap.
 fn hidden(link: &(dyn StdError + 'static)) -> bool {
     let wraps = link.source().is_some();
-    link.is::<Located>()
-        || (wraps && link.is::<mysql_async::Error>())
-        || (wraps && link.is::<mysql_async::IoError>())
-        || (wraps && link.is::<tokio_postgres::Error>())
+    link.is::<Located>() || (wraps && is_driver_wrapper(link))
 }
 
 /// The hint for a connection to `side` that was lost: the long wait or idle spell before it when
@@ -1143,15 +1025,14 @@ fn lost(side: Side, dialect: Option<Dialect>, notes: &[&Note]) -> Hint {
         Note::Kept(_) | Note::Waited(_) | Note::Sanitize(_) => None,
     });
     match (side, dialect) {
-        (Side::Source, Some(Dialect::MySql)) => match waited(notes) {
-            Some(waited) if waited >= NOTABLE_WAIT => Hint::SourceWaited(waited),
-            Some(_) | None => Hint::Lost(side),
-        },
+        (Side::Source, Some(dialect)) => dialect
+            .source_lost_hint(waited(notes))
+            .unwrap_or(Hint::Lost(side)),
         (Side::Target, Some(dialect)) => match idle {
             Some(idle) if idle >= NOTABLE_WAIT => Hint::TargetIdle { idle, dialect },
             Some(_) | None => Hint::Lost(side),
         },
-        (Side::Source, Some(Dialect::Postgres) | None) | (Side::Target, None) => Hint::Lost(side),
+        (Side::Source | Side::Target, None) => Hint::Lost(side),
     }
 }
 
@@ -1194,23 +1075,7 @@ fn cause_of(links: &[&(dyn StdError + 'static)], step: Option<&Step>) -> Option<
         if let Some(error) = link.downcast_ref::<io::Error>() {
             return io_cause(error.kind(), connecting);
         }
-        if let Some(mysql_async::DriverError::ConnectionClosed) =
-            link.downcast_ref::<mysql_async::DriverError>()
-        {
-            return Some(Cause::ConnectionLost);
-        }
-        if let Some(error) = link.downcast_ref::<mysql_async::ServerError>() {
-            return mysql_cause(error.code);
-        }
-        if let Some(error) = link.downcast_ref::<tokio_postgres::Error>()
-            && error.is_closed()
-        {
-            return Some(Cause::ConnectionLost);
-        }
-        if let Some(error) = link.downcast_ref::<tokio_postgres::error::DbError>() {
-            return postgres_cause(error.code().code());
-        }
-        None
+        driver_cause(*link)
     })
 }
 
@@ -1229,47 +1094,6 @@ fn io_cause(kind: io::ErrorKind, connecting: bool) -> Option<Cause> {
         io::ErrorKind::StorageFull => Some(Cause::StorageFull),
         io::ErrorKind::PermissionDenied => Some(Cause::PermissionDenied),
         io::ErrorKind::NotFound => Some(Cause::NotFound),
-        _ => None,
-    }
-}
-
-/// What the MySQL server error `code` means.
-fn mysql_cause(code: u16) -> Option<Cause> {
-    match code {
-        // Server shutdown in progress; connection was killed.
-        1053 | 1927 => Some(Cause::ConnectionLost),
-        1040 | 1203 | 1226 => Some(Cause::TooManyConnections),
-        1044 => Some(Cause::NoAccess),
-        1045 => Some(Cause::WrongPassword),
-        1049 => Some(Cause::UnknownDatabase),
-        // Access denied for a table; for a privilege such as SUPER.
-        1142 | 1227 => Some(Cause::Privilege),
-        // The server's own max_allowed_packet, past a proxy or a client limit set higher.
-        1153 => Some(Cause::PacketTooLarge),
-        1205 => Some(Cause::LockWait),
-        1213 => Some(Cause::Deadlock),
-        1290 | 1792 => Some(Cause::ReadOnly),
-        3024 => Some(Cause::StatementTimeout),
-        4031 => Some(Cause::IdleTimeout),
-        _ => None,
-    }
-}
-
-/// What the Postgres SQLSTATE `code` means.
-fn postgres_cause(code: &str) -> Option<Cause> {
-    match code {
-        // admin_shutdown, crash_shutdown, cannot_connect_now.
-        "57P01" | "57P02" | "57P03" => Some(Cause::ConnectionLost),
-        "28P01" => Some(Cause::WrongPassword),
-        "28000" => Some(Cause::NoAccess),
-        "3D000" => Some(Cause::UnknownDatabase),
-        "53300" => Some(Cause::TooManyConnections),
-        "25P03" => Some(Cause::IdleTimeout),
-        "57014" => Some(Cause::StatementTimeout),
-        "55P03" => Some(Cause::LockWait),
-        "40P01" => Some(Cause::Deadlock),
-        "25006" => Some(Cause::ReadOnly),
-        "42501" => Some(Cause::Privilege),
         _ => None,
     }
 }
@@ -1594,42 +1418,6 @@ mod tests {
             cause_of(&links, Some(&reading())),
             Some(Cause::ConnectionLost)
         );
-    }
-
-    #[test]
-    fn server_codes_map_to_their_causes() {
-        let mysql = [
-            (1040, Cause::TooManyConnections),
-            (1044, Cause::NoAccess),
-            (1045, Cause::WrongPassword),
-            (1049, Cause::UnknownDatabase),
-            (1053, Cause::ConnectionLost),
-            (1142, Cause::Privilege),
-            (1153, Cause::PacketTooLarge),
-            (1205, Cause::LockWait),
-            (1213, Cause::Deadlock),
-            // A user's own MAX_USER_CONNECTIONS; 1203 is the server-wide max_user_connections.
-            (1226, Cause::TooManyConnections),
-            (1290, Cause::ReadOnly),
-            (3024, Cause::StatementTimeout),
-            (4031, Cause::IdleTimeout),
-        ];
-        for (code, cause) in mysql {
-            assert_eq!(mysql_cause(code), Some(cause), "{code}");
-        }
-        assert_eq!(mysql_cause(1146), None, "a missing table needs no hint");
-        let postgres = [
-            ("28P01", Cause::WrongPassword),
-            ("3D000", Cause::UnknownDatabase),
-            ("53300", Cause::TooManyConnections),
-            ("25P03", Cause::IdleTimeout),
-            ("57014", Cause::StatementTimeout),
-            ("57P01", Cause::ConnectionLost),
-            ("42501", Cause::Privilege),
-        ];
-        for (code, cause) in postgres {
-            assert_eq!(postgres_cause(code), Some(cause), "{code}");
-        }
     }
 
     #[test]
