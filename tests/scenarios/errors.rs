@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::{env, process};
 
 use anyhow::{Context, Result};
-use tapas::report::render;
+use tapas::report::{Values, render};
 use tapas::{Config, Options, Output, Plan};
 
 use super::{Database, wait_for};
@@ -150,7 +150,7 @@ pub async fn names_the_source_and_table_when_the_source_drops_the_connection<D: 
     let finished = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .context("tapas hung after the source closed its connection")??;
-    let message = render(&finished.expect_err("the source went away"));
+    let message = render(&finished.expect_err("the source went away"), Values::Hidden);
     let (credentials, server) = base
         .rsplit_once('@')
         .expect("the URL has a user and a host");
@@ -188,7 +188,7 @@ pub async fn a_wrong_password_is_hinted_and_never_shown<D: Database>() -> Result
     let error = tapas::command::init_config(&source, None, false)
         .await
         .expect_err("the password is wrong");
-    let message = render(&error);
+    let message = render(&error, Values::Hidden);
     assert!(
         message.starts_with(&format!(
             "Error: connecting to the source ({scheme}://{server}/{database}) to read its tables\n"

@@ -7,7 +7,7 @@ use std::{env, fs, process};
 use anyhow::Result;
 use flate2::read::GzDecoder;
 use tapas::output::Transaction;
-use tapas::report::render;
+use tapas::report::{Values, render};
 use tapas::sanitize::in_place::Mode;
 
 use super::{Database, tapas_command};
@@ -400,7 +400,7 @@ pub async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails<D:
         tapas::command::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
             .await
             .expect_err("b_unique fails");
-    let message = render(&error);
+    let message = render(&error, Values::Hidden);
     let target = target_of::<D>(&db.url);
     let quote = D::QUOTE;
     assert!(
@@ -441,7 +441,7 @@ pub async fn a_table_by_table_run_keeps_the_tables_it_finished<D: Database>() ->
     )
     .await
     .expect_err("b_unique fails");
-    let message = render(&error);
+    let message = render(&error, Values::Hidden);
     assert!(
         message.ends_with(
             "\n\nhint: a_first was committed and noted in _tapas_sanitized; a re-run skips it"
@@ -506,7 +506,7 @@ pub async fn an_empty_database_has_nothing_to_sanitize<D: Database>() -> Result<
     .await
     .expect_err("there are no tables");
     assert_eq!(
-        render(&error),
+        render(&error, Values::Hidden),
         format!(
             "Error: the target ({}) has no tables, so there is nothing to sanitize{}",
             target_of::<D>(&db.url),

@@ -511,17 +511,20 @@ mod tests {
 
     use super::*;
     use crate::output::Transaction;
-    use crate::report::render;
+    use crate::report::{Values, render};
 
     fn written(result: Result<()>) -> String {
         match combine(result, Ok(7)) {
             Ok(rows) => format!("ok {rows}"),
-            Err(error) => render(&error),
+            Err(error) => render(&error, Values::Hidden),
         }
     }
 
     fn both(written: anyhow::Error, extracted: anyhow::Error) -> String {
-        render(&combine::<()>(Err(written), Err(extracted)).expect_err("both failed"))
+        render(
+            &combine::<()>(Err(written), Err(extracted)).expect_err("both failed"),
+            Values::Hidden,
+        )
     }
 
     #[test]
@@ -533,7 +536,8 @@ mod tests {
         );
         assert_eq!(
             render(
-                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed")
+                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed"),
+                Values::Hidden
             ),
             "Error: the source said no"
         );
@@ -731,7 +735,7 @@ mod tests {
             ),
         ] {
             let error = run(plan, seed).await.expect_err("nothing listens");
-            let shown = render(&error);
+            let shown = render(&error, Values::Hidden);
             assert!(!shown.contains("--sanitize-seed"), "{why}: {shown}");
             assert!(
                 shown.starts_with(&format!("Error: {reached}")),
@@ -758,7 +762,7 @@ mod tests {
         )
         .await
         .expect_err("nothing listens");
-        let shown = render(&error);
+        let shown = render(&error, Values::Hidden);
         assert!(
             !shown.contains("--sanitize-seed"),
             "a file has no re-run, so no seed is needed: {shown}"

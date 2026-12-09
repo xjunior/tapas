@@ -16,13 +16,14 @@ use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,
 };
-use crate::report;
+use crate::report::{self, Values};
 use crate::sanitize::in_place::Mode;
 use crate::{Options, Output};
 
 /// Runs `command`, which the process started at `started`, and prints what it says, or the error
 /// it stopped with. Returns the process's exit code.
 pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
+    let values = values_shown(&command);
     let done = match command {
         Command::Run(args) => run(args, started).await,
         Command::Plan(args) => plan(args).await,
@@ -34,9 +35,24 @@ pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // A run has given the terminal back by now, so this is the last thing it prints.
-            eprintln!("{}", report::render(&error));
+            eprintln!("{}", report::render(&error, values));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether `command`'s errors show the values the databases quote: only with `--debug`, which
+/// `sanitize` and `init` don't take.
+fn values_shown(command: &Command) -> Values {
+    let debug = match command {
+        Command::Run(RunArgs { shared, .. })
+        | Command::Plan(PlanArgs { shared, .. })
+        | Command::Validate(ValidateArgs { shared, .. }) => shared.debug,
+        Command::Sanitize(_) | Command::Init(_) => None,
+    };
+    match debug {
+        Some(DebugLevel::Values | DebugLevel::Full) => Values::Shown,
+        None => Values::Hidden,
     }
 }
 

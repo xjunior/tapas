@@ -5,7 +5,7 @@ use std::fmt::{self, Formatter};
 use std::time::Duration;
 
 use crate::db::{Dialect, Side};
-use crate::report::{Cause, Hint, NOTABLE_WAIT, seconds};
+use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT, seconds};
 
 /// The least net_write_timeout tapas gives its source sessions, so a target slower than the
 /// server's default doesn't make it close a source query's connection.
@@ -44,6 +44,33 @@ fn cause_of_code(code: u16) -> Option<Cause> {
         4031 => Some(Cause::IdleTimeout),
         _ => None,
     }
+}
+
+/// The text of `link` with the value it quotes hidden, when it's a server error that quotes one
+/// of the row's values.
+pub(crate) fn without_values(link: &(dyn StdError + 'static)) -> Option<String> {
+    let error = link.downcast_ref::<mysql_async::ServerError>()?;
+    let message = message_without_value(error.code, &error.message)?;
+    Some(link.to_string().replacen(&error.message, &message, 1))
+}
+
+/// `message`, of the server error `code`, with the value it quotes hidden; `None` when it quotes
+/// none. 1264 (out of range) and 1406 (too long) name only the column.
+fn message_without_value(code: u16, message: &str) -> Option<String> {
+    match code {
+        // Duplicate entry '…' for key '…'; Incorrect datetime value: '…' for column '…' at row 1;
+        // Incorrect integer value: '…' for column '…' at row 1.
+        1062 | 1292 | 1366 => {}
+        _ => return None,
+    }
+    // MySQL doesn't escape a quote inside the value, so the value ends at the last `' for `.
+    let start = message.find('\'')? + 1;
+    let end = message
+        .rfind("' for ")
+        .or_else(|| message.rfind('\''))
+        .filter(|end| *end >= start)
+        .unwrap_or(message.len());
+    Some(format!("{}{HIDDEN}{}", &message[..start], &message[end..]))
 }
 
 /// Whether `link` is one of the driver's errors that wraps another and repeats its text.
@@ -174,5 +201,56 @@ mod tests {
             assert_eq!(cause_of_code(code), Some(cause), "{code}");
         }
         assert_eq!(cause_of_code(1146), None, "a missing table needs no hint");
+    }
+
+    #[test]
+    fn messages_that_quote_a_value_hide_it() {
+        let quoting = [
+            (
+                1062,
+                "Duplicate entry 'O'Brien-1' for key 'users.name'",
+                "Duplicate entry '<hidden>' for key 'users.name'",
+            ),
+            (
+                1292,
+                "Incorrect datetime value: '2020-13-45' for column 'd' at row 1",
+                "Incorrect datetime value: '<hidden>' for column 'd' at row 1",
+            ),
+            (
+                1292,
+                "Truncated incorrect DOUBLE value: 'abc'",
+                "Truncated incorrect DOUBLE value: '<hidden>'",
+            ),
+            (
+                1366,
+                "Incorrect integer value: 'abc' for column 'n' at row 1",
+                "Incorrect integer value: '<hidden>' for column 'n' at row 1",
+            ),
+        ];
+        for (code, message, hidden) in quoting {
+            assert_eq!(
+                message_without_value(code, message).as_deref(),
+                Some(hidden),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            message_without_value(1406, "Data too long for column 'token' at row 1"),
+            None,
+            "names only the column"
+        );
+    }
+
+    #[test]
+    fn a_server_error_shows_with_its_value_hidden() {
+        let error = mysql_async::ServerError {
+            code: 1062,
+            message: "Duplicate entry 'b2' for key 'users.token'".to_owned(),
+            state: "23000".to_owned(),
+        };
+        assert_eq!(
+            without_values(&error).as_deref(),
+            Some("ERROR 1062 (23000): Duplicate entry '<hidden>' for key 'users.token'")
+        );
     }
 }

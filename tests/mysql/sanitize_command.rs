@@ -5,7 +5,7 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use tapas::output::Transaction;
-use tapas::report::render;
+use tapas::report::{Values, render};
 use tapas::sanitize::in_place::Mode;
 
 use super::scenarios::sanitize_command;
@@ -90,7 +90,7 @@ async fn a_url_without_a_database_has_nothing_to_sanitize_and_says_to_name_one()
     fs::remove_file(&rules)?;
     let (_, place) = base.rsplit_once('@').expect("the URL names a user");
     assert_eq!(
-        render(&error),
+        render(&error, Values::Hidden),
         format!(
             "Error: the target (mysql://{place}) has no tables, so there is nothing to sanitize\n\
              \n\

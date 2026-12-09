@@ -18,6 +18,12 @@ pub(crate) fn driver_cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
     mysql::errors::cause(link).or_else(|| postgres::errors::cause(link))
 }
 
+/// The text of `link` with the row values it quotes hidden, when it's one of a driver's errors
+/// that quotes them.
+pub(crate) fn driver_text_without_values(link: &(dyn StdError + 'static)) -> Option<String> {
+    mysql::errors::without_values(link).or_else(|| postgres::errors::without_values(link))
+}
+
 /// Whether `link` is one of a driver's errors that wraps another and repeats its text.
 pub(crate) fn is_driver_wrapper(link: &(dyn StdError + 'static)) -> bool {
     mysql::errors::is_wrapper(link) || postgres::errors::is_wrapper(link)

@@ -342,6 +342,10 @@ Without it, tapas keeps the sample's values out of its errors, so they're safe i
 - When the source fails a query, the error shows each list of values as the column they come from, as `tapas plan`
   does.
 - When the target refuses a statement, the error shows only its table and columns.
+- When the database's own message quotes a value, `<hidden>` stands in for it: MySQL's
+  `Duplicate entry '<hidden>' for key 'users.email'` and `Incorrect integer value: '<hidden>'`, and Postgres's
+  `DETAIL: <hidden>` (which said `Key (email)=(…) already exists.`) and `invalid input syntax for type integer:
+  "<hidden>"`.
 
 ```text
 Error: reading addresses from the source (mysql://host:3306/shop)
@@ -385,8 +389,7 @@ its sampler, its rows, its time once it had a connection, the wait for that conn
 
 Write it as `--debug=full`, with the equals sign, so tapas doesn't read a config path after `--debug` as its level.
 
-The database's own messages can quote a value with or without `--debug`, such as MySQL's
-`Duplicate entry '5' for key 'users.PRIMARY'` or Postgres's `Failing row contains (…)`.
+`tapas sanitize` and `tapas init` take no `--debug`, so their errors always hide the values.
 
 ### `--tui`
 
@@ -755,7 +758,7 @@ sanitized 3 tables in 41.20s
 
   Caused by:
       0: running statement 2 of 5: UPDATE `users` SET … WHERE `id` <= 50000
-      1: ERROR 1062 (23000): Duplicate entry 'redacted@example.com' for key 'users.email'
+      1: ERROR 1062 (23000): Duplicate entry '<hidden>' for key 'users.email'
 
   hint: accounts was committed and noted in _tapas_sanitized; a re-run skips it
   ```

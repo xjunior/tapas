@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use tapas::db::source::RowSink;
 use tapas::db::{Session, Side, Source};
-use tapas::report::{Purpose, Step, render};
+use tapas::report::{self, Purpose, Step, render};
 use tokio::time::Instant;
 
 use super::{Database, SessionSetting};
@@ -28,7 +28,7 @@ pub async fn gives_up_connecting_to_a_server_that_never_answers<D: Database>() -
     let error = source.foreign_keys().await.expect_err("nothing answers");
     assert_timed_out(
         started,
-        &render(&error),
+        &render(&error, report::Values::Hidden),
         &format!("Error: connecting to the source ({shown}) to read its foreign keys\n"),
     );
 
@@ -39,7 +39,7 @@ pub async fn gives_up_connecting_to_a_server_that_never_answers<D: Database>() -
     };
     assert_timed_out(
         started,
-        &render(&error),
+        &render(&error, report::Values::Hidden),
         &format!("Error: connecting to the target ({shown}) to write the sample\n"),
     );
     Ok(())

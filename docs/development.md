@@ -283,6 +283,10 @@ each, and hints.
 - **Causes.** `render` drops the drivers' wrappers that repeat what they wrap (`mysql_async::Error`, `IoError`,
   `tokio_postgres::Error` with a source), as each database's `db/<db>/errors.rs` lists them. A header says `lost the connection to …` when the cause is a closed
   connection.
+- **Values.** A database's own message can quote the row's values, which may be what the sanitize rules hide.
+  Unless the command's `--debug` asks for `report::Values::Shown`, `render` shows the text that each
+  `db/<db>/errors.rs`'s `without_values` gives instead, with `<hidden>` for each value. A new code that quotes one
+  goes in that file's `message_without_value`.
 - **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
   driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
   chain can't say: what the output kept, how long a source query waited for the target, how long the target sat

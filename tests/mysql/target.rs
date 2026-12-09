@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
-use tapas::report::render;
+use tapas::report::{Values, render};
 use tapas::{Config, Options, Output, Plan};
 
 use super::scenarios::{Database, target, wait_for};
@@ -30,6 +30,11 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn debug_shows_the_row_the_target_refused() -> Result<()> {
     target::debug_shows_the_row_the_target_refused::<MySql>().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_key_shows_its_value_only_with_debug() -> Result<()> {
+    target::a_duplicate_key_shows_its_value_only_with_debug::<MySql>().await
 }
 
 #[cfg(unix)]
@@ -88,7 +93,7 @@ async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<(
         )
         .await
         .expect_err("five wide rows don't fit in 1024 bytes");
-        let message = render(&error);
+        let message = render(&error, Values::Hidden);
         let server = base.rsplit('@').next().expect("the URL has a host");
         assert!(
             message.starts_with(&format!(
@@ -176,7 +181,7 @@ async fn a_source_lost_while_it_waited_for_the_target_blames_the_target() -> Res
     let finished = tokio::time::timeout(Duration::from_secs(30), run)
         .await
         .context("tapas hung after the source closed its connection")??;
-    let message = render(&finished.expect_err("the source went away"));
+    let message = render(&finished.expect_err("the source went away"), Values::Hidden);
     let server = base.rsplit('@').next().expect("the URL has a host");
     assert!(
         message.starts_with(&format!(
