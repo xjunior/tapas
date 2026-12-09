@@ -191,6 +191,7 @@ async fn run_on(
     let (sink, sender) = match opened {
         Ok(opened) => opened,
         Err(error) => {
+            source.disconnect().await;
             close_display(display, board.as_deref(), false).await;
             return Err(error);
         }
