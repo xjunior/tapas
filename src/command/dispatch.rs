@@ -14,7 +14,7 @@ use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,
 };
-use crate::output::{Create, Transaction};
+use crate::output::Transaction;
 use crate::report;
 use crate::rewrite::Mode;
 use crate::{Options, Output};
@@ -126,6 +126,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
     .await?;
 
     let conflict = args.conflict();
+    let create = args.create();
     let Some(source) = args.shared.source else {
         unreachable!("clap requires --source for a run");
     };
@@ -143,11 +144,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         max_rows: args.max_rows,
         on_conflict: conflict,
         transaction: args.transaction,
-        create: match (args.force_create, args.create) {
-            (true, _) => Create::Replace,
-            (false, true) => Create::Missing,
-            (false, false) => Create::Never,
-        },
+        create,
         truncate: args.truncate,
     };
     let ran = run_command(

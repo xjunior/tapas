@@ -4,7 +4,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::output::{Conflict, Transaction};
+use crate::output::{Conflict, Create, Transaction};
 use crate::sanitize::Seed;
 use crate::since::Since;
 use anyhow::{Result, bail};
@@ -261,6 +261,16 @@ impl RunArgs {
             (Some(conflict), _) => conflict,
             (None, Some(_)) => Conflict::Skip,
             (None, None) => Conflict::Fail,
+        }
+    }
+
+    /// What happens to the target's tables before the rows go in: `--force-create` replaces
+    /// them, `--create` makes the missing ones, and without either nothing is made.
+    pub fn create(&self) -> Create {
+        match (self.force_create, self.create) {
+            (true, _) => Create::Replace,
+            (false, true) => Create::Missing,
+            (false, false) => Create::Never,
         }
     }
 }
