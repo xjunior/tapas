@@ -23,6 +23,8 @@ mod references;
 mod repeated_requests;
 mod rerun;
 mod run_flags;
+#[cfg(unix)]
+mod run_interrupt;
 mod sanitize;
 mod sanitize_bit_refusals;
 mod sanitize_bit_values;

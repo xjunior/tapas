@@ -5,14 +5,14 @@ use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 
 use super::prepared::Prepared;
 use crate::db::endpoint::dialect_of;
 use crate::db::identity::refuse_same_url;
 use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
-use crate::interrupt::{CtrlC, Interrupt, Interrupted, StoppedWaiting};
+use crate::interrupt::{self, CtrlC, Interrupt, Interrupted, StoppedWaiting};
 use crate::output::tables::make_ready;
 use crate::output::{
     Create, Opened, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
@@ -335,8 +335,9 @@ async fn open_sink(
 }
 
 /// Ends the output: keeps what it wrote when the extraction `succeeded`, and discards it
-/// otherwise. Returns how writing ended and, unless a second Ctrl+C on `interrupt` stopped
-/// waiting to find out, the tables a target committed.
+/// otherwise. Returns how writing ended and the tables a target committed. A second Ctrl+C on
+/// `interrupt` stops waiting to find out: writing then ends with that Ctrl+C's error, and no
+/// tables.
 async fn finish_output(
     sink: Sink,
     succeeded: bool,
@@ -349,7 +350,7 @@ async fn finish_output(
     };
     tokio::select! {
         finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
-        () = interrupt.second() => (Err(anyhow!(StoppedWaiting)), None),
+        () = interrupt.second() => (Err(interrupt::stopped_waiting(None)), None),
     }
 }
 
@@ -399,7 +400,10 @@ fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
     if report::has::<OutputStopped>(&extracted) || report::has::<Interrupted>(&extracted) {
         return Err(written);
     }
-    if report::has::<Interrupted>(&written) {
+    // Ctrl+C while the writer rolled back doesn't hide why the run failed. A second one, which
+    // gave up on the rollback, still shows: the target hasn't rolled back yet.
+    let gave_up = written.downcast_ref::<StoppedWaiting>().is_some();
+    if report::has::<Interrupted>(&written) && !gave_up {
         return Err(extracted);
     }
     // The extraction failed on its own, before the writer did: a dead writer stops it at once.
@@ -534,6 +538,8 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use anyhow::anyhow;
+
     use super::*;
     use crate::output::Transaction;
     use crate::report::{Values, render};
@@ -586,6 +592,38 @@ mod tests {
             both(anyhow!("the target said no"), anyhow!("the source said no")),
             "Error: the source said no\n\nalso: the target said no",
             "the source failed first: otherwise its extraction would have stopped with the output"
+        );
+    }
+
+    #[test]
+    fn a_second_ctrl_c_says_it_stopped_waiting_and_is_still_ctrl_c() {
+        let said = "Error: interrupted again, so the target rolls back once it notices the closed \
+                    connection\n\nCaused by:\n    interrupted";
+        let reading: anyhow::Error = Interrupted::default().into();
+        for extracted in [Ok(()), Err(reading)] {
+            let error = combine(Err(interrupt::stopped_waiting(None)), extracted)
+                .expect_err("the run gave up on its target");
+            assert_eq!(render(&error, Values::Hidden), said);
+            assert!(
+                report::has::<Interrupted>(&error),
+                "dispatch exits with 130 for an error that holds `Interrupted`: {error:?}"
+            );
+        }
+
+        let failed = combine::<()>(
+            Err(interrupt::stopped_waiting(None)),
+            Err(anyhow!("the source said no")),
+        )
+        .expect_err("both failed");
+        assert_eq!(
+            render(&failed, Values::Hidden),
+            "Error: the source said no\n\nalso: interrupted again, so the target rolls back once \
+             it notices the closed connection: interrupted",
+            "the run failed first, and the target hasn't rolled back yet"
+        );
+        assert!(
+            !report::has::<Interrupted>(&failed),
+            "a run that failed before Ctrl+C exits with its failure's status"
         );
     }
 

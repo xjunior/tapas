@@ -15,6 +15,8 @@ pub mod lint;
 pub mod make_ready;
 pub mod rerun;
 pub mod run_flags;
+#[cfg(unix)]
+pub mod run_interrupt;
 pub mod sanitize_bit_refusals;
 pub mod sanitize_bit_values;
 pub mod sanitize_blanks;
