@@ -6,7 +6,7 @@ use std::fmt::{self, Formatter};
 use std::time::Duration;
 
 use crate::db::{Dialect, Side};
-use crate::report::{Cause, Hint, NOTABLE_WAIT, seconds};
+use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT, seconds};
 
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
@@ -38,6 +38,45 @@ fn cause_of_code(code: &str) -> Option<Cause> {
         "42501" => Some(Cause::Privilege),
         _ => None,
     }
+}
+
+/// The text of `link` with the values it quotes hidden, when it's a server error that may quote
+/// the row's values: its DETAIL line, such as `Key (id)=(1) already exists.` or `Failing row
+/// contains (…)`, and the value a data exception's message quotes.
+pub(crate) fn without_values(link: &(dyn StdError + 'static)) -> Option<String> {
+    let error = link.downcast_ref::<tokio_postgres::error::DbError>()?;
+    let message = message_without_value(error.code().code(), error.message());
+    if message.is_none() && error.detail().is_none() {
+        return None;
+    }
+    let mut text = link.to_string();
+    if let Some(message) = message {
+        text = text.replacen(error.message(), &message, 1);
+    }
+    if let Some(detail) = error.detail() {
+        text = text.replacen(
+            &format!("\nDETAIL: {detail}"),
+            &format!("\nDETAIL: {HIDDEN}"),
+            1,
+        );
+    }
+    Some(text)
+}
+
+/// `message`, of the SQLSTATE `code`, with the value it quotes hidden; `None` when it quotes
+/// none. Only data exceptions (class 22) quote one, such as `invalid input syntax for type
+/// integer: "abc"` or `value "100000" is out of range for type smallint`.
+fn message_without_value(code: &str, message: &str) -> Option<String> {
+    if !code.starts_with("22") {
+        return None;
+    }
+    // Postgres doesn't escape a quote inside the value, so the value ends at the last one.
+    let start = message.find('"')? + 1;
+    let end = message
+        .rfind('"')
+        .filter(|end| *end >= start)
+        .unwrap_or(message.len());
+    Some(format!("{}{HIDDEN}{}", &message[..start], &message[end..]))
 }
 
 /// Whether `link` is one of the driver's errors that wraps another and repeats its text.
@@ -176,5 +215,41 @@ mod tests {
         for (code, cause) in postgres {
             assert_eq!(cause_of_code(code), Some(cause), "{code}");
         }
+    }
+
+    #[test]
+    fn data_exceptions_hide_the_value_they_quote() {
+        let quoting = [
+            (
+                "22P02",
+                "invalid input syntax for type integer: \"a\"b\"",
+                "invalid input syntax for type integer: \"<hidden>\"",
+            ),
+            (
+                "22003",
+                "value \"100000\" is out of range for type smallint",
+                "value \"<hidden>\" is out of range for type smallint",
+            ),
+            (
+                "22008",
+                "date/time field value out of range: \"2020-13-45\"",
+                "date/time field value out of range: \"<hidden>\"",
+            ),
+        ];
+        for (code, message, hidden) in quoting {
+            assert_eq!(
+                message_without_value(code, message).as_deref(),
+                Some(hidden),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            message_without_value(
+                "23505",
+                "duplicate key value violates unique constraint \"users_pkey\""
+            ),
+            None,
+            "the constraint's name is no value; the DETAIL line holds it"
+        );
     }
 }

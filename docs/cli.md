@@ -115,12 +115,12 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
   again completes the sample. Once the run fails, tapas sends nothing more to the target. [`--transaction run`](#--transaction) commits once instead.
 - A target that has some of the sample already takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
-- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error that says what was
-  kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
+- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with status `130` and an error that
+  says what was kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
   A second Ctrl+C stops waiting and exits, and the target rolls back once it notices the closed connection.
 - If the target closes the connection during a run (a `KILL`, a restart, a network drop), tapas notices at the next
-  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with an
-  error. It doesn't wait for the source to finish the queries the failure cut off. See
+  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with
+  status `4`. It doesn't wait for the source to finish the queries the failure cut off. See
   [Lost the connection to the target](tuning.md#lost-the-connection-to-the-target).
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
@@ -342,6 +342,10 @@ Without it, tapas keeps the sample's values out of its errors, so they're safe i
 - When the source fails a query, the error shows each list of values as the column they come from, as `tapas plan`
   does.
 - When the target refuses a statement, the error shows only its table and columns.
+- When the database's own message quotes a value, `<hidden>` stands in for it: MySQL's
+  `Duplicate entry '<hidden>' for key 'users.email'` and `Incorrect integer value: '<hidden>'`, and Postgres's
+  `DETAIL: <hidden>` (which said `Key (email)=(…) already exists.`) and `invalid input syntax for type integer:
+  "<hidden>"`.
 
 ```text
 Error: reading addresses from the source (mysql://host:3306/shop)
@@ -385,8 +389,8 @@ its sampler, its rows, its time once it had a connection, the wait for that conn
 
 Write it as `--debug=full`, with the equals sign, so tapas doesn't read a config path after `--debug` as its level.
 
-The database's own messages can quote a value with or without `--debug`, such as MySQL's
-`Duplicate entry '5' for key 'users.PRIMARY'` or Postgres's `Failing row contains (…)`.
+`tapas sanitize --debug` shows only the values the database's own message quotes; a failed statement still names only
+its table and slice. `tapas init` takes no `--debug`, so its errors always hide them.
 
 ### `--tui`
 
@@ -721,6 +725,7 @@ It is destructive, so it makes you say what to do with the SQL. Choose one of th
 | `--secret <TEXT>` | The text that fakes start from. Needed with `--yes`. Also read from `TAPAS_SANITIZE_SECRET`. |
 | `--transaction <run\|table>` | `run` (default) commits once, when every table worked, so a failure leaves the database as it was. `table` commits as each table finishes, so a failed run keeps the tables it finished and a re-run does the rest. |
 | `--slice-rows <N>` | Rows per `UPDATE` for a table with a whole-number primary key. Default 50000. |
+| `--debug` | Show the values the database quotes in an error, such as the key of a duplicate row. See [`--debug`](#--debug). |
 
 ```sh
 tapas sanitize tapas.yml --target mysql://root@qa-db/shop --dry-run | less          # read what it would do
@@ -755,7 +760,7 @@ sanitized 3 tables in 41.20s
 
   Caused by:
       0: running statement 2 of 5: UPDATE `users` SET … WHERE `id` <= 50000
-      1: ERROR 1062 (23000): Duplicate entry 'redacted@example.com' for key 'users.email'
+      1: ERROR 1062 (23000): Duplicate entry '<hidden>' for key 'users.email'
 
   hint: accounts was committed and noted in _tapas_sanitized; a re-run skips it
   ```
@@ -814,9 +819,24 @@ tapas tapas.yml --since '2 weeks' -o sample.sql   # writes sample.sql; the targe
 
 | Status | Means |
 | --- | --- |
-| `0` | Success. |
-| `1` | An error. tapas prints where it happened (the source or the target, its host, port and database, and what it was doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a `hint:` when it recognises the cause. See [Troubleshooting](tuning.md#troubleshooting). |
+| `0` | Success, also when a reader closes stdout early, as `tapas plan \| head -1` does. |
+| `1` | An error that isn't a database's, such as a bad config or `--strict` warnings. |
 | `2` | A mistake on the command line, such as an unknown flag or a bad value. tapas prints the usage. |
+| `3` | The source failed: connecting, reading, a URL that doesn't parse, or a database without tables. |
+| `4` | The target failed, or the database `tapas sanitize` changes. |
+| `130` | Ctrl+C stopped the run. A shell reports the same for Ctrl+C before the run starts, which the signal ends. |
+
+On any error, tapas prints where it happened (the source or the target, its host, port and database, and what it was
+doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a
+`hint:` when it recognises the cause. See [Troubleshooting](tuning.md#troubleshooting).
+
+```sh
+tapas tapas.yml --source "$SOURCE" --target "$TARGET"
+case $? in
+  3) echo "the source failed" ;;
+  4) echo "the target failed" ;;
+esac
+```
 
 ## Upgrading from the mode flags
 

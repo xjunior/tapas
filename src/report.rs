@@ -9,7 +9,7 @@ use std::fmt::{self, Display, Formatter, Write};
 use std::io;
 use std::time::Duration;
 
-use crate::db::errors::{self, driver_cause, is_driver_wrapper};
+use crate::db::errors::{self, driver_cause, driver_text_without_values, is_driver_wrapper};
 use crate::db::{Dialect, Endpoint, Side};
 use crate::sql;
 
@@ -493,6 +493,23 @@ pub fn has<E: StdError + 'static>(error: &anyhow::Error) -> bool {
     links_of(error).links.iter().any(|link| link.is::<E>())
 }
 
+/// The side of the run whose database `error` happened on, if it says: where it happened, or
+/// the side whose URL didn't parse or whose database has no tables. Of two failures, only the
+/// first counts.
+#[must_use]
+pub fn side(error: &anyhow::Error) -> Option<Side> {
+    if let Some(ParsingUrl(side)) = error.downcast_ref::<ParsingUrl>() {
+        return Some(*side);
+    }
+    links_of(error).links.iter().find_map(|link| {
+        if let Some(located) = link.downcast_ref::<Located>() {
+            return Some(located.at.side);
+        }
+        link.downcast_ref::<NoTables>()
+            .map(|no_tables| no_tables.side)
+    })
+}
+
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
@@ -880,15 +897,28 @@ fn hints(cause: Option<Cause>, at: Option<&At>, notes: &[&Note], parsing_url: bo
     hints
 }
 
+/// Whether an error shows the values a database's own message quotes, such as the key of a
+/// duplicate row. They may be the data the sanitize rules hide, so only `--debug` shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Values {
+    /// Each quoted value reads as [`HIDDEN`].
+    Hidden,
+    /// The messages show as the databases wrote them.
+    Shown,
+}
+
+/// What stands in for a value an error hides.
+pub(crate) const HIDDEN: &str = "<hidden>";
+
 /// Returns the text `tapas` prints for `error`: `Error: ` and where it happened or its outermost
 /// message, then each cause once, as anyhow does but without the drivers' wrappers that repeat
-/// what they wrap.
+/// what they wrap. With `Values::Hidden`, the values the databases quote are hidden.
 #[must_use]
-pub fn render(error: &anyhow::Error) -> String {
+pub fn render(error: &anyhow::Error, values: Values) -> String {
     let links = links_of(error);
     let at = located(&links.links);
     let cause = cause_of(&links.links, at.map(|at| &at.step));
-    let (header, shown) = headline(error, &links.links, at, cause);
+    let (header, shown) = headline(error, &links.links, at, cause, values);
     let mut text = format!("Error: {header}");
     if !shown.is_empty() {
         text.push_str("\n\nCaused by:");
@@ -899,7 +929,7 @@ pub fn render(error: &anyhow::Error) -> String {
         }
     }
     if let Some(then) = links.then {
-        let _ = write!(text, "\n\nalso: {}", one_line(then));
+        let _ = write!(text, "\n\nalso: {}", one_line(then, values));
     }
     let parsing_url = error.downcast_ref::<ParsingUrl>().is_some();
     let hints = hints(cause, at, &links.notes, parsing_url);
@@ -959,17 +989,19 @@ fn located<'error>(links: &[&'error (dyn StdError + 'static)]) -> Option<&'error
 }
 
 /// Returns the first line `error` shows, and the causes under it: the place when there is one,
-/// worded for a lost connection when that is the `cause`, or else the first link shown.
+/// worded for a lost connection when that is the `cause`, or else the first link shown. Each
+/// shows its quoted `values` or not.
 fn headline(
     error: &anyhow::Error,
     links: &[&(dyn StdError + 'static)],
     at: Option<&At>,
     cause: Option<Cause>,
+    values: Values,
 ) -> (String, Vec<String>) {
     let mut shown: Vec<String> = links
         .iter()
         .filter(|link| !hidden(**link))
-        .map(ToString::to_string)
+        .map(|link| text_of(*link, values))
         .collect();
     let header = match at {
         Some(at) if cause.is_some_and(Cause::lost) => at.lost(),
@@ -980,12 +1012,21 @@ fn headline(
     (header, shown)
 }
 
-/// `error` on one line: its first line and its causes, joined by `: `.
-fn one_line(error: &anyhow::Error) -> String {
+/// The text of `link`, with the values a driver quotes in it hidden unless `values` shows them.
+fn text_of(link: &(dyn StdError + 'static), values: Values) -> String {
+    match values {
+        Values::Hidden => driver_text_without_values(link).unwrap_or_else(|| link.to_string()),
+        Values::Shown => link.to_string(),
+    }
+}
+
+/// `error` on one line: its first line and its causes, joined by `: `, showing its quoted
+/// `values` or not.
+fn one_line(error: &anyhow::Error, values: Values) -> String {
     let links = links_of(error);
     let at = located(&links.links);
     let cause = cause_of(&links.links, at.map(|at| &at.step));
-    let (header, shown) = headline(error, &links.links, at, cause);
+    let (header, shown) = headline(error, &links.links, at, cause, values);
     let mut line = header;
     for cause in shown {
         let _ = write!(line, ": {cause}");
@@ -1121,7 +1162,10 @@ mod tests {
 
     #[test]
     fn an_error_without_causes_is_one_line() {
-        assert_eq!(render(&anyhow!("no samplers")), "Error: no samplers");
+        assert_eq!(
+            render(&anyhow!("no samplers"), Values::Hidden),
+            "Error: no samplers"
+        );
     }
 
     #[test]
@@ -1136,7 +1180,7 @@ mod tests {
             .context("tapas.yml sampler #3 (orders)")
             .expect_err("it failed");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: lost the connection to the source (mysql://db1:3306/shop) while reading \
              orders\n\
              \n\
@@ -1166,7 +1210,7 @@ mod tests {
             .at(|| at(Step::Catalog(Catalog::ForeignKeys)))
             .expect_err("it failed");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: reading the foreign keys of the source (mysql://db1:3306/shop)\n\
              \n\
              Caused by:\n    \
@@ -1180,11 +1224,14 @@ mod tests {
             .context("writing the SQL file")
             .expect_err("it failed");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: writing the SQL file\n\nCaused by:\n    Connection reset by peer"
         );
         let bare = anyhow::Error::new(reset());
-        assert_eq!(render(&bare), "Error: Connection reset by peer");
+        assert_eq!(
+            render(&bare, Values::Hidden),
+            "Error: Connection reset by peer"
+        );
     }
 
     #[test]
@@ -1193,7 +1240,7 @@ mod tests {
             .context("running INSERT")
             .context("tapas.yml sampler #1 (users)");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: tapas.yml sampler #1 (users)\n\
              \n\
              Caused by:\n    \
@@ -1203,7 +1250,7 @@ mod tests {
         );
         let error = anyhow!("first\nsecond").context("top");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: top\n\nCaused by:\n    first\n    second"
         );
     }
@@ -1215,7 +1262,7 @@ mod tests {
             .at(|| at(Step::Connecting(Purpose::Catalog(Catalog::ForeignKeys))))
             .expect_err("it failed");
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: connecting to the source (mysql://db1:3306/shop) to read its foreign keys\n\
              \n\
              Caused by:\n    \
@@ -1232,7 +1279,7 @@ mod tests {
         let connecting = Err::<(), _>(mysql_async::Error::from(timed_out()))
             .at(|| at(Step::Connecting(Purpose::Writing)))
             .expect_err("it failed");
-        assert!(render(&connecting).starts_with("Error: connecting to the source"));
+        assert!(render(&connecting, Values::Hidden).starts_with("Error: connecting to the source"));
         let reading = Err::<(), _>(mysql_async::Error::from(timed_out()))
             .at(|| {
                 at(Step::Reading {
@@ -1240,7 +1287,10 @@ mod tests {
                 })
             })
             .expect_err("it failed");
-        assert!(render(&reading).starts_with("Error: lost the connection to the source"));
+        assert!(
+            render(&reading, Values::Hidden)
+                .starts_with("Error: lost the connection to the source")
+        );
     }
 
     #[test]
@@ -1249,7 +1299,9 @@ mod tests {
         let error = Err::<(), _>(mysql_async::Error::from(cut))
             .at(|| at(reading()))
             .expect_err("it failed");
-        assert!(render(&error).starts_with("Error: lost the connection to the source"));
+        assert!(
+            render(&error, Values::Hidden).starts_with("Error: lost the connection to the source")
+        );
     }
 
     #[test]
@@ -1264,7 +1316,7 @@ mod tests {
                     },
                 })
                 .expect_err("it failed");
-            render(&error)
+            render(&error, Values::Hidden)
         };
         let closed = mysql_async::Error::Driver(mysql_async::DriverError::ConnectionClosed);
         let shutdown = mysql_async::Error::Server(mysql_async::ServerError {
@@ -1504,11 +1556,11 @@ mod tests {
         let error = anyhow::Error::new(io::Error::new(io::ErrorKind::NotFound, "No such file"))
             .context("creating out/sample.sql.partial");
         assert!(
-            render(&error).ends_with(
+            render(&error, Values::Hidden).ends_with(
                 "\n\nhint: that folder doesn't exist; create it, or pick another path with -o"
             ),
             "{}",
-            render(&error)
+            render(&error, Values::Hidden)
         );
     }
 
@@ -1517,7 +1569,7 @@ mod tests {
         let error =
             anyhow!("URL parse error: invalid port number").context(ParsingUrl(Side::Source));
         assert_eq!(
-            render(&error),
+            render(&error, Values::Hidden),
             "Error: parsing the --source URL\n\nCaused by:\n    URL parse error: invalid port \
              number\n\nhint: percent-encode special characters in the user and password (@ as \
              %40, / as %2F, # as %23, ? as %3F)"
@@ -1527,7 +1579,10 @@ mod tests {
             endpoint: Endpoint::parse("mysql://u:1234/s3ntinel@db/shop").expect("it parses"),
             step: Step::Connecting(Purpose::Writing),
         };
-        let shown = render(&garbled.wrap(anyhow!("failed to lookup address information")));
+        let shown = render(
+            &garbled.wrap(anyhow!("failed to lookup address information")),
+            Values::Hidden,
+        );
         assert!(
             !shown.contains("s3ntinel") && !shown.contains("1234"),
             "{shown}"
@@ -1555,7 +1610,7 @@ mod tests {
             before,
             "a note reads as the error it wraps"
         );
-        let shown = render(&noted);
+        let shown = render(&noted, Values::Hidden);
         assert!(
             shown.starts_with(
                 "Error: lost the connection to the target (mysql://db1:3306/shop) while writing \
@@ -1566,6 +1621,27 @@ mod tests {
         assert!(
             shown.ends_with("\nhint: the target rolled back the whole run"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_side_comes_from_the_place_a_bad_url_or_a_database_without_tables() {
+        let reading = at(reading()).wrap(reset());
+        assert_eq!(side(&reading), Some(Side::Source));
+        let url = anyhow!("invalid port number").context(ParsingUrl(Side::Target));
+        assert_eq!(side(&url), Some(Side::Target));
+        let empty = anyhow::Error::new(NoTables {
+            side: Side::Target,
+            endpoint: endpoint(),
+            task: "write",
+        });
+        assert_eq!(side(&empty), Some(Side::Target));
+        assert_eq!(side(&anyhow!("no samplers")), None, "no database failed");
+        let both = TwoFailures::new(reading, anyhow!("then the target"));
+        assert_eq!(
+            side(&anyhow::Error::new(both)),
+            Some(Side::Source),
+            "the first counts"
         );
     }
 
@@ -1590,7 +1666,7 @@ mod tests {
             TwoFailures::new(first, then).into(),
             Note::Kept(Kept::Nothing),
         );
-        let shown = render(&error);
+        let shown = render(&error, Values::Hidden);
         assert!(
             shown.starts_with(
                 "Error: lost the connection to the source (mysql://db1:3306/shop) while reading \

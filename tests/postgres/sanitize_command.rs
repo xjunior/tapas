@@ -45,6 +45,11 @@ async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails() -> R
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_key_shows_its_value_only_with_debug() -> Result<()> {
+    sanitize_command::a_duplicate_key_shows_its_value_only_with_debug::<Postgres>().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_table_by_table_run_keeps_the_tables_it_finished() -> Result<()> {
     sanitize_command::a_table_by_table_run_keeps_the_tables_it_finished::<Postgres>().await
 }

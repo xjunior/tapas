@@ -251,6 +251,11 @@ pub struct SanitizeArgs {
     /// Rows per UPDATE for a table with a whole-number primary key. Other tables are one UPDATE.
     #[arg(long, default_value_t = 50_000)]
     pub slice_rows: u64,
+
+    /// Show the values the database quotes in an error, such as the key of a duplicate row.
+    /// Without it they read as <hidden>.
+    #[arg(long)]
+    pub debug: bool,
 }
 
 impl RunArgs {
@@ -521,6 +526,13 @@ mod tests {
         assert_eq!(sanitize.transaction, Transaction::Run);
         assert_eq!(sanitize.slice_rows, 50_000);
         assert!(sanitize.dry_run && !sanitize.yes);
+        assert!(!sanitize.debug, "errors keep values out by default");
+
+        args.push("--debug");
+        let Command::Sanitize(sanitize) = parse(&args)?.command else {
+            panic!("a sanitize");
+        };
+        assert!(sanitize.debug, "--debug turns it on");
         Ok(())
     }
 

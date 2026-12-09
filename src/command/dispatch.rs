@@ -1,5 +1,6 @@
 //! Runs the subcommand the command line names, and prints what it says.
 
+use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -16,13 +17,16 @@ use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,
 };
-use crate::report;
+use crate::db::Side;
+use crate::interrupt::Interrupted;
+use crate::report::{self, Values};
 use crate::sanitize::in_place::Mode;
 use crate::{Options, Output};
 
 /// Runs `command`, which the process started at `started`, and prints what it says, or the error
 /// it stopped with. Returns the process's exit code.
 pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
+    let values = values_shown(&command);
     let done = match command {
         Command::Run(args) => run(args, started).await,
         Command::Plan(args) => plan(args).await,
@@ -34,10 +38,37 @@ pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // A run has given the terminal back by now, so this is the last thing it prints.
-            eprintln!("{}", report::render(&error));
-            ExitCode::FAILURE
+            eprintln!("{}", report::render(&error, values));
+            exit_code(&error)
         }
     }
+}
+
+/// The exit code of a command that failed with `error`: 130 for Ctrl+C, as a shell gives a
+/// process the signal stopped, 3 when the source failed, 4 when the target did, and 1 for
+/// anything else. clap exits with 2 for a usage error before a command runs.
+fn exit_code(error: &anyhow::Error) -> ExitCode {
+    if report::has::<Interrupted>(error) {
+        return ExitCode::from(130);
+    }
+    match report::side(error) {
+        Some(Side::Source) => ExitCode::from(3),
+        Some(Side::Target) => ExitCode::from(4),
+        None => ExitCode::FAILURE,
+    }
+}
+
+/// Whether `command`'s errors show the values the databases quote: only with `--debug`, which
+/// `init` doesn't take.
+fn values_shown(command: &Command) -> Values {
+    let debug = match command {
+        Command::Run(RunArgs { shared, .. })
+        | Command::Plan(PlanArgs { shared, .. })
+        | Command::Validate(ValidateArgs { shared, .. }) => shared.debug.is_some(),
+        Command::Sanitize(args) => args.debug,
+        Command::Init(_) => false,
+    };
+    if debug { Values::Shown } else { Values::Hidden }
 }
 
 /// Prints the starter config `tapas init` drafts, or says where it went and what to do with it.
@@ -51,9 +82,7 @@ async fn init(args: InitArgs) -> Result<()> {
             drafted.tables,
             path.display()
         ),
-        None => io::stdout()
-            .write_all(drafted.config.as_bytes())
-            .context("writing the config")?,
+        None => print_stdout(&drafted.config)?,
     }
     Ok(())
 }
@@ -81,12 +110,13 @@ async fn plan(args: PlanArgs) -> Result<()> {
     .await;
     match planned {
         Ok(planned) => {
-            print!("{planned}");
+            print_stdout(&planned)?;
             print_warnings(&planned.warnings);
             Ok(())
         }
         Err(unfinished) => {
-            print!("{}", unfinished.said);
+            // What stopped the plan matters more than a failure to print what it said before.
+            let _ = print_stdout(&unfinished.said);
             Err(unfinished.error)
         }
     }
@@ -108,8 +138,7 @@ async fn validate(args: ValidateArgs) -> Result<()> {
     if args.strict {
         validated.check_strict()?;
     }
-    println!("{validated}");
-    Ok(())
+    print_stdout(&format_args!("{validated}\n"))
 }
 
 /// Extracts the sample.
@@ -183,7 +212,7 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
     )
     .await?;
     if let Some(script) = &sanitized.script {
-        print!("{script}");
+        print_stdout(script)?;
     }
     for table in &sanitized.already_done {
         eprintln!("skipped {table}: a past run already sanitized it");
@@ -198,6 +227,17 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Writes `text` to stdout. A reader that closed it early, as `tapas plan | head -1` does, has
+/// all it wanted, so a broken pipe counts as done.
+fn print_stdout(text: &dyn Display) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    let written = write!(stdout, "{text}").and_then(|()| stdout.flush());
+    match written {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.context("writing to stdout"),
+    }
 }
 
 /// Prints each of `warnings` to stderr.

@@ -11,11 +11,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
 
 use self::cap::RowCap;
 use self::memory::KeyMemory;
-use self::schedule::{Job, Started, join_next, send_checkpoint, start_ready};
+use self::schedule::{Job, Started, Tasks, send_checkpoint, start_ready};
 use crate::db::source::Source;
 use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
@@ -191,11 +190,11 @@ pub async fn extract(
         samplers: vec![false; context.plan.samplers.len()],
         cycles: vec![false; context.plan.cycles.len()],
     };
-    let mut running = JoinSet::new();
+    let mut running = Tasks::default();
 
     start_ready(&context, &done, &mut started, &mut running);
 
-    while let Some(job) = join_next(&mut running, "extraction task panicked").await? {
+    while let Some(job) = running.join_next(&context.plan).await? {
         let finished_tables: Vec<&str> = match job {
             Job::Sampler(index) => {
                 let table = context.plan.sampler(index).table.as_str();

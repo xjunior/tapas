@@ -7,6 +7,8 @@ use tokio::signal;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::report::Kept;
+
 /// Listens for Ctrl+C while it lives. Once it's dropped, Ctrl+C does nothing: tokio keeps its
 /// signal handler for the life of the process, so the signal no longer stops it.
 #[must_use = "Ctrl+C is only caught while this is alive"]
@@ -70,12 +72,18 @@ impl Presses {
 
 /// The error of a run Ctrl+C stopped.
 #[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Interrupted;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interrupted {
+    /// What the output kept, once it said.
+    pub kept: Option<Kept>,
+}
 
 impl fmt::Display for Interrupted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("interrupted")
+        match &self.kept {
+            Some(kept) => write!(f, "interrupted by Ctrl+C; {kept}"),
+            None => f.write_str("interrupted"),
+        }
     }
 }
 

@@ -119,7 +119,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. `view.rs` draws the header and the tab row, then the current tab's body: `activity_view.rs` or `tables_view.rs`. |
 | `command` | One file per subcommand: `run.rs`, `plan.rs`, `validate.rs`, `sanitize.rs` and `init.rs`. `sanitize.rs` also runs `sanitize::in_place`'s work on a `db::Session`: it finds where each slice ends and runs each group of statements in a transaction. Each command opens its source once with `Source::open`, reads the schema at most once, and returns what it has to say. A `check` at the top of each file refuses what the config and the URLs can tell before anything is read; `run.rs`'s check also refuses a target of another kind, or the source itself, and every caller of `command::run` goes through it. `prepared.rs` reads the configs and the foreign keys the plan follows, and keeps that source open for the command's next steps. `dispatch.rs` runs the subcommand the command line names and prints its report. |
 | `cli` | Defines the subcommands and the options each takes, fills in `run` when none is given, and checks how the flags combine, such as `--explain` without `--source`. |
-| `main` | The binary: parses the arguments and hands them to `command::dispatch`. |
+| `main` | The binary: parses the arguments and hands them to `command::dispatch`. At exit it waits at most half a second for blocking work a failed run cut off, such as a hostname lookup, so Ctrl+C doesn't wait for the resolver. |
 
 The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `since`, `advice` and `report`, and in
 `db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
@@ -283,6 +283,10 @@ each, and hints.
 - **Causes.** `render` drops the drivers' wrappers that repeat what they wrap (`mysql_async::Error`, `IoError`,
   `tokio_postgres::Error` with a source), as each database's `db/<db>/errors.rs` lists them. A header says `lost the connection to …` when the cause is a closed
   connection.
+- **Values.** A database's own message can quote the row's values, which may be what the sanitize rules hide.
+  Unless the command's `--debug` asks for `report::Values::Shown`, `render` shows the text that each
+  `db/<db>/errors.rs`'s `without_values` gives instead, with `<hidden>` for each value. A new code that quotes one
+  goes in that file's `message_without_value`.
 - **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
   driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
   chain can't say: what the output kept, how long a source query waited for the target, how long the target sat

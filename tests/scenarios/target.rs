@@ -6,7 +6,7 @@ use std::{env, fs, process};
 
 use anyhow::{Context, Result};
 use tapas::output::Conflict;
-use tapas::report::render;
+use tapas::report::{Values, render};
 use tapas::{Config, Options, Output, Plan};
 
 use super::{Database, finish, tapas_command, wait_for};
@@ -312,6 +312,60 @@ pub async fn debug_shows_the_row_the_target_refused<D: Database>() -> Result<()>
     Ok(())
 }
 
+pub async fn a_duplicate_key_shows_its_value_only_with_debug<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let name = "duplicate_value";
+    // The sampled row takes the target's name 'ana' and token 'b2', each unique to another row.
+    // An update keyed on id can't settle that, so the target refuses it on both databases.
+    let (_, mut target) = databases::<D>(
+        &base,
+        name,
+        (&schema::<D>(), "INSERT INTO users VALUES (1, 'ana', 'b2');"),
+        "CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100) UNIQUE, \
+         token VARCHAR(20) UNIQUE);",
+    )
+    .await?;
+    target
+        .execute("INSERT INTO users VALUES (5, 'ana', 't5'), (6, 'n6', 'b2');")
+        .await?;
+    let config = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n")?;
+
+    // The database's own message, which follows the statement the error names.
+    let reason = |debug: Option<&str>| -> Result<String> {
+        let output = tapas_command()
+            .arg(&config)
+            .args(["--source", &format!("{base}/tapas_{name}_source")])
+            .args(["--target", &format!("{base}/tapas_{name}_target")])
+            .args(["--on-conflict", "update"])
+            .args(debug)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        let start = stderr
+            .find(D::DUPLICATE_KEY)
+            .with_context(|| format!("the target refuses the duplicate key: {stderr}"))?;
+        let reason = &stderr[start..];
+        let end = reason.find("\n\n").unwrap_or(reason.len());
+        Ok(reason[..end].to_owned())
+    };
+    let hidden = reason(None)?;
+    let shown = reason(Some("--debug"))?;
+    fs::remove_file(&config)?;
+
+    assert!(
+        !hidden.contains("ana") && !hidden.contains("b2") && hidden.contains("<hidden>"),
+        "keeps the values out without --debug: {hidden}"
+    );
+    assert!(
+        shown.contains("ana") || shown.contains("b2"),
+        "shows the duplicate value with --debug: {shown}"
+    );
+
+    finish::<D>(&base, name).await
+}
+
 #[cfg(unix)]
 pub async fn ctrl_c_rolls_back_the_target_and_closes_its_connection<D: Database>() -> Result<()> {
     let Some(base) = D::url() else {
@@ -364,8 +418,8 @@ pub async fn ctrl_c_rolls_back_the_target_and_closes_its_connection<D: Database>
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "tapas exits with an error instead of dying to the signal: {stderr}"
+        Some(130),
+        "tapas exits with Ctrl+C's code instead of dying to the signal: {stderr}"
     );
     assert!(
         stderr.contains(
@@ -448,7 +502,7 @@ pub async fn fails_at_once_when_the_target_drops_the_connection_mid_run<D: Datab
     let finished = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .context("tapas hung after the target closed its connection")??;
-    let message = render(&finished.expect_err("the target went away"));
+    let message = render(&finished.expect_err("the target went away"), Values::Hidden);
     assert!(
         message.starts_with(&format!(
             "Error: lost the connection to the target ({}) while writing users\n",
@@ -551,7 +605,7 @@ pub async fn a_failed_run_commits_nothing_it_still_had_queued<D: Database>() -> 
     let finished = tokio::time::timeout(Duration::from_secs(30), run)
         .await
         .context("tapas hung after the source failed")??;
-    let message = render(&finished.expect_err("the source failed"));
+    let message = render(&finished.expect_err("the source failed"), Values::Hidden);
     assert!(
         message.starts_with(&format!(
             "Error: lost the connection to the source ({}) while reading sleeper\n",

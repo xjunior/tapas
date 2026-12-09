@@ -174,7 +174,12 @@ async fn run_on(
         &ctrl_c,
         board.as_ref(),
     );
-    let (sink, sender) = match opening.await {
+    // A target that hangs while connecting mustn't hold Ctrl+C for the whole connect timeout.
+    let opened = tokio::select! {
+        opened = opening => opened,
+        () = interrupt.first() => Err(Interrupted::default().into()),
+    };
+    let (sink, sender) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             close_display(display, board.as_deref(), false).await;
@@ -189,13 +194,13 @@ async fn run_on(
         ready = make_ready(
             &source, &tables, options.create, options.truncate, output, &sender,
         ) => ready,
-        () = interrupt.first() => Err(Interrupted.into()),
+        () = interrupt.first() => Err(Interrupted::default().into()),
         () = watch.closed() => Err(OutputStopped.into()),
     };
     let extracted = match ready {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
-            () = interrupt.first() => Err(Interrupted.into()),
+            () = interrupt.first() => Err(Interrupted::default().into()),
             () = watch.closed() => Err(OutputStopped.into()),
         },
         Err(error) => {
@@ -352,9 +357,7 @@ fn with_what_was_kept(
     };
     let kept = kept(output, dialect, options, committed);
     match (error.downcast_ref::<Interrupted>(), output) {
-        (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
-            anyhow!("interrupted by Ctrl+C; {kept}")
-        }
+        (Some(_), Output::File(_) | Output::Database(_)) => Interrupted { kept: Some(kept) }.into(),
         (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
         (None, Output::File(_)) => error,
     }
@@ -511,17 +514,20 @@ mod tests {
 
     use super::*;
     use crate::output::Transaction;
-    use crate::report::render;
+    use crate::report::{Values, render};
 
     fn written(result: Result<()>) -> String {
         match combine(result, Ok(7)) {
             Ok(rows) => format!("ok {rows}"),
-            Err(error) => render(&error),
+            Err(error) => render(&error, Values::Hidden),
         }
     }
 
     fn both(written: anyhow::Error, extracted: anyhow::Error) -> String {
-        render(&combine::<()>(Err(written), Err(extracted)).expect_err("both failed"))
+        render(
+            &combine::<()>(Err(written), Err(extracted)).expect_err("both failed"),
+            Values::Hidden,
+        )
     }
 
     #[test]
@@ -533,7 +539,8 @@ mod tests {
         );
         assert_eq!(
             render(
-                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed")
+                &combine(Ok(()), Err::<(), _>(anyhow!("the source said no"))).expect_err("failed"),
+                Values::Hidden
             ),
             "Error: the source said no"
         );
@@ -544,12 +551,12 @@ mod tests {
             "a writer that stopped says why itself"
         );
         assert_eq!(
-            both(anyhow!("the target said no"), Interrupted.into()),
+            both(anyhow!("the target said no"), Interrupted::default().into()),
             "Error: the target said no",
             "the writer failed while it rolled back after Ctrl+C"
         );
         assert_eq!(
-            both(Interrupted.into(), anyhow!("the source said no")),
+            both(Interrupted::default().into(), anyhow!("the source said no")),
             "Error: the source said no",
             "Ctrl+C while the writer rolled back doesn't hide why"
         );
@@ -731,7 +738,7 @@ mod tests {
             ),
         ] {
             let error = run(plan, seed).await.expect_err("nothing listens");
-            let shown = render(&error);
+            let shown = render(&error, Values::Hidden);
             assert!(!shown.contains("--sanitize-seed"), "{why}: {shown}");
             assert!(
                 shown.starts_with(&format!("Error: {reached}")),
@@ -758,7 +765,7 @@ mod tests {
         )
         .await
         .expect_err("nothing listens");
-        let shown = render(&error);
+        let shown = render(&error, Values::Hidden);
         assert!(
             !shown.contains("--sanitize-seed"),
             "a file has no re-run, so no seed is needed: {shown}"

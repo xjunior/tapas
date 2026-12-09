@@ -31,6 +31,11 @@ async fn debug_shows_the_row_the_target_refused() -> Result<()> {
     target::debug_shows_the_row_the_target_refused::<Postgres>().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_key_shows_its_value_only_with_debug() -> Result<()> {
+    target::a_duplicate_key_shows_its_value_only_with_debug::<Postgres>().await
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> {
@@ -80,7 +85,7 @@ async fn says_what_a_target_user_needs_to_skip_foreign_key_checks() -> Result<()
     let error = tapas::command::run(plan.clone(), &source_url, 2, &target, Options::default())
         .await
         .expect_err("an ordinary user can't skip foreign key checks");
-    let message = tapas::report::render(&error);
+    let message = tapas::report::render(&error, tapas::report::Values::Hidden);
     assert!(
         message.starts_with(&format!(
             "Error: setting up the target (postgres://{server}/{})\n",
@@ -138,7 +143,7 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
     )
     .await
     .expect_err("the target ends the idle transaction");
-    let message = tapas::report::render(&error);
+    let message = tapas::report::render(&error, tapas::report::Values::Hidden);
     assert!(
         message.contains("FATAL: terminating connection due to idle-in-transaction timeout"),
         "gives the server's reason, not just that the connection closed: {message}"
@@ -220,7 +225,10 @@ async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_targ
     let finished = tokio::time::timeout(Duration::from_secs(30), run)
         .await
         .context("tapas hung")??;
-    let message = tapas::report::render(&finished.expect_err("the source cancels the query"));
+    let message = tapas::report::render(
+        &finished.expect_err("the source cancels the query"),
+        tapas::report::Values::Hidden,
+    );
     assert!(
         message.contains("canceling statement due to statement timeout"),
         "{message}"
