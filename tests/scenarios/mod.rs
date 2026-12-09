@@ -15,6 +15,7 @@ pub mod lint;
 pub mod make_ready;
 pub mod rerun;
 pub mod run_flags;
+pub mod sanitize_bit_values;
 pub mod sanitize_blanks;
 pub mod sanitize_command;
 pub mod sanitize_fakes;

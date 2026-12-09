@@ -1,6 +1,7 @@
 //! Sanitize rules on Postgres's `bit` and `bit varying` columns, which hold strings of bits: what
 //! a run writes into a target and into a SQL file, what `tapas sanitize` leaves in place, and
-//! what both refuse. MySQL's `bit` holds a number, so no scenario shares these.
+//! what both refuse. MySQL's `bit` holds a number, so the two databases share only the scenarios
+//! of `tests/scenarios/sanitize_bit_values.rs`.
 
 use std::{env, fs, process};
 

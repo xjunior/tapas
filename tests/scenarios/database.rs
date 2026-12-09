@@ -136,6 +136,10 @@ pub trait Database: Sized {
     /// The expression that turns the text `text` into bytes.
     fn bytes(text: &str) -> String;
 
+    /// How a `value` rule spells `bits`, zeros and ones, for a `BIT` column: as the string of
+    /// bits, or as the number they make where the column holds a number.
+    fn bit_value(bits: &str) -> String;
+
     /// The statement that sets the secret the fakes are made with to the literal `secret`.
     fn set_secret(secret: &str) -> String;
 

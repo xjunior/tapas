@@ -230,11 +230,38 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     {
         bail!("{origin}: `{text}` has {length} characters, but {table}.{name} holds {max}");
     }
+    let kind = value_kind(column.family, text);
     Ok(Action::Literal(sql::literal(
         dialect,
-        Kind::Text,
+        kind,
         Some(text.as_bytes()),
     )))
+}
+
+/// Returns how a `value` rule's `text` is written for a column of `family`: quoted, for the
+/// database to convert to the column's type, or as it is.
+fn value_kind(family: TypeFamily, text: &str) -> Kind {
+    match family {
+        // A quoted value would fill the column with the text's bytes, so `7` would store 55. The
+        // numbers that are spelled in letters, `inf` and `nan`, stay quoted, because bare they
+        // would read as column names. Quoting doesn't make them right: the database still
+        // stores their bytes, or refuses them.
+        TypeFamily::Bit => {
+            let bare = text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'));
+            if bare { Kind::Number } else { Kind::Text }
+        }
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::BitString
+        | TypeFamily::Year
+        | TypeFamily::Text
+        | TypeFamily::Binary
+        | TypeFamily::DateTime
+        | TypeFamily::Other => Kind::Text,
+    }
 }
 
 /// Returns `fake` for `chosen`, once the column can hold what it makes.

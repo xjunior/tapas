@@ -253,6 +253,11 @@ impl Database for MySql {
         format!("CAST({text} AS BINARY)")
     }
 
+    fn bit_value(bits: &str) -> String {
+        let number = u64::from_str_radix(bits, 2).expect("a string of up to 64 zeros and ones");
+        number.to_string()
+    }
+
     fn set_secret(secret: &str) -> String {
         format!("SET @tapas_secret = {secret}")
     }

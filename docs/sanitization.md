@@ -200,7 +200,19 @@ sanitize:
 - A `bit(8)` takes exactly eight bits. tapas refuses a value that is too long, and Postgres refuses one that is too
   short as it loads the row.
 
-MySQL's `bit` holds a number, so it follows the rule for numeric columns.
+MySQL's `bit` holds a number, so it follows the rule for numeric columns, and its `value` is that number:
+
+```yaml
+sanitize:
+  tables:
+    devices:
+      flags: { value: 7 }               # a bit(8) then holds 00000111
+      active: { value: 1 }              # a bit(1)
+```
+
+- Write the decimal number, not its bits: `7`, not `00000111`, which MySQL reads as one hundred and eleven.
+- tapas writes the number as it is, without quotes: MySQL reads a quoted `'7'` as the character's bits, 55.
+- A number that doesn't fit the column is MySQL's to refuse or round, as for any numeric column.
 
 ## Sanitizing in place
 
