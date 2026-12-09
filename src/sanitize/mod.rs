@@ -58,8 +58,8 @@ impl Default for Sanitizer {
 
 impl Sanitizer {
     /// Works out what the plan's rules do to each of its tables, given the source's `columns`
-    /// per table and the `dialect` it speaks. Fails on a rule that names a column the table lacks, would break a reference,
-    /// or writes something the column can't hold.
+    /// per table and the `dialect` it speaks. Fails on a rule that names a column the table
+    /// lacks, would break a reference, or writes something the column can't hold.
     pub fn try_new(
         plan: &Plan,
         columns: &BTreeMap<String, Vec<Column>>,
