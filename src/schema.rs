@@ -64,8 +64,10 @@ pub enum TypeFamily {
     Decimal,
     /// Floating point: `float`, `double`, Postgres's `real` and `double precision`.
     Float,
-    /// `bit`.
+    /// MySQL's `bit`, which holds a number.
     Bit,
+    /// A string of bits, which is neither a number nor text: Postgres's `bit` and `bit varying`.
+    BitString,
     /// MySQL's `year`.
     Year,
     /// Text: `varchar`, `text`, Postgres's `character varying`.
@@ -89,9 +91,11 @@ impl TypeFamily {
             | TypeFamily::Float
             | TypeFamily::Bit
             | TypeFamily::Year => true,
-            TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {
-                false
-            }
+            TypeFamily::BitString
+            | TypeFamily::Text
+            | TypeFamily::Binary
+            | TypeFamily::DateTime
+            | TypeFamily::Other => false,
         }
     }
 }

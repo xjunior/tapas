@@ -175,11 +175,32 @@ when any of these happens.
 - A rule matches a column that a reference follows, from either side of a foreign key, `deps` or `of`. Changing it
   would break the reference. See [the error](tuning.md#cant-be-sanitized-because-a-reference-follows-it).
 - A text fake, a template, or a value that isn't a number goes into a numeric column.
+- A fake, a template, or a value that isn't made of `0`s and `1`s goes into a Postgres `bit` or `bit varying` column.
+  See [Bit columns](#bit-columns).
 - A `value` is longer than its column.
 - A template uses a column that is missing, or sanitized too. A sanitized column would put its original value back.
 
 `tapas validate` doesn't make these checks; only a run does. `tapas plan` lists each table's own rules, but not which
 columns the globs match.
+
+### Bit columns
+
+A Postgres `bit` or `bit varying` column holds a string of bits, which is neither a number nor text. No fake makes
+one, so such a column takes only `null`, `keep`, or a `value` of `0`s and `1`s:
+
+```yaml
+sanitize:
+  tables:
+    devices:
+      flags: { value: "00001111" }      # a bit(8)
+      pin: null
+```
+
+- Quote the value. YAML reads a long run of digits as a number, and rounds it.
+- A `bit(8)` takes exactly eight bits. tapas refuses a value that is too long, and Postgres refuses one that is too
+  short as it loads the row.
+
+MySQL's `bit` holds a number, so it follows the rule for numeric columns.
 
 ## Sanitizing in place
 

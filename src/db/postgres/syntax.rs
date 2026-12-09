@@ -178,7 +178,8 @@ impl Syntax for Postgres {
     }
 
     // Postgres doesn't convert text when it assigns, so a number, date or bytes column needs a
-    // cast.
+    // cast. A string of bits gets none: its only value is a quoted literal, which Postgres reads
+    // as bits, and a cast to `bit`, which is `bit(1)`, would cut it to its first bit.
     fn assigned(value: String, family: TypeFamily, data_type: &str) -> String {
         match family {
             TypeFamily::WholeNumber
@@ -188,7 +189,7 @@ impl Syntax for Postgres {
             | TypeFamily::Year => format!("CAST({value} AS numeric)"),
             TypeFamily::DateTime => format!("CAST({value} AS {data_type})"),
             TypeFamily::Binary => format!("convert_to({value}, 'UTF8')"),
-            TypeFamily::Text | TypeFamily::Other => value,
+            TypeFamily::BitString | TypeFamily::Text | TypeFamily::Other => value,
         }
     }
 
@@ -200,7 +201,7 @@ impl Syntax for Postgres {
             "smallint" | "integer" | "bigint" => TypeFamily::WholeNumber,
             "numeric" => TypeFamily::Decimal,
             "real" | "double precision" => TypeFamily::Float,
-            "bit" => TypeFamily::Bit,
+            "bit" | "bit varying" => TypeFamily::BitString,
             "character" | "character varying" | "text" => TypeFamily::Text,
             "bytea" => TypeFamily::Binary,
             "date" | "timestamp without time zone" | "timestamp with time zone" => {
@@ -271,6 +272,7 @@ mod tests {
             ),
             (TypeFamily::Decimal, &["numeric"]),
             (TypeFamily::Float, &["real", "double precision"]),
+            (TypeFamily::BitString, &["bit", "bit varying"]),
             (
                 TypeFamily::Text,
                 &["character", "character varying", "text"],
@@ -291,6 +293,7 @@ mod tests {
                     "time without time zone",
                     "ARRAY",
                     "integer[]",
+                    "bit[]",
                     "timestamp with time zone[]",
                 ],
             ),

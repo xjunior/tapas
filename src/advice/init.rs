@@ -328,6 +328,8 @@ enum Proposal {
     Null,
     /// A numeric column that a text fake can't fill.
     NullNumeric,
+    /// A column of bits, which no fake can fill.
+    NullBits,
     /// A reference follows the column, so its values can't change.
     Keep,
 }
@@ -336,7 +338,7 @@ impl Proposal {
     fn yaml(&self) -> String {
         match self {
             Proposal::Fake(kind) => format!("{{ fake: {kind} }}"),
-            Proposal::Null | Proposal::NullNumeric => "null".to_string(),
+            Proposal::Null | Proposal::NullNumeric | Proposal::NullBits => "null".to_string(),
             Proposal::Keep => "keep".to_string(),
         }
     }
@@ -349,6 +351,7 @@ impl Proposal {
             Proposal::NullNumeric => {
                 "; NULL, since a fake of this kind is text and the column is numeric"
             }
+            Proposal::NullBits => "; NULL, since no fake makes bits",
             Proposal::Keep => {
                 "; kept, since a foreign key follows it and a fake would break the reference"
             }
@@ -358,6 +361,9 @@ impl Proposal {
 
 /// Returns the proposal for a column that looks like `what`.
 fn proposal_for(what: Sensitive, column: &str, family: TypeFamily) -> Proposal {
+    if family == TypeFamily::BitString {
+        return Proposal::NullBits;
+    }
     let numeric = family.is_numeric();
     let text = |kind: &'static str| {
         if numeric {

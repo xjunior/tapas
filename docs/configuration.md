@@ -386,6 +386,7 @@ column, never a glob, so `email_id` isn't caught by a rule for `email`.
 | A government ID, a card or bank account | `{ fake: ssn }`, `{ fake: credit_card }`: digits, so they fit a number column |
 | A secret | `null`. Use `{ value: Redacted }` if the column is `NOT NULL`. |
 | Any of the text fakes above, in a numeric column | `null` |
+| Any of the fakes above, in a Postgres [bit column](sanitization.md#bit-columns) | `null`, since no fake makes bits |
 | Any column a foreign key follows, on either side | `keep`, since a fake would break the reference |
 
 The rules are guesses from a name. Check each one, and add the columns the names don't give away.
