@@ -58,55 +58,6 @@ pub fn summarize_cycles(cycles: &[Vec<String>]) -> Option<String> {
 /// itself.
 #[must_use]
 pub(super) fn components(tables: &BTreeMap<String, TablePlan>) -> (Vec<String>, Vec<Vec<String>>) {
-    struct Tarjan<'a> {
-        tables: &'a BTreeMap<String, TablePlan>,
-        next: usize,
-        index: BTreeMap<&'a str, usize>,
-        low: BTreeMap<&'a str, usize>,
-        stack: Vec<&'a str>,
-        on_stack: BTreeSet<&'a str>,
-        found: Vec<Vec<&'a str>>,
-    }
-
-    impl<'a> Tarjan<'a> {
-        fn visit(&mut self, name: &'a str) {
-            self.index.insert(name, self.next);
-            self.low.insert(name, self.next);
-            self.next += 1;
-            self.stack.push(name);
-            self.on_stack.insert(name);
-
-            for child in &self.tables[name].children {
-                let child = child.as_str();
-                if !self.index.contains_key(child) {
-                    self.visit(child);
-                    let low = self.low[name].min(self.low[child]);
-                    self.low.insert(name, low);
-                } else if self.on_stack.contains(child) {
-                    let low = self.low[name].min(self.index[child]);
-                    self.low.insert(name, low);
-                }
-            }
-
-            if self.low[name] == self.index[name] {
-                let mut component = Vec::new();
-                loop {
-                    let member = self
-                        .stack
-                        .pop()
-                        .expect("`name` is on the stack until its component is popped");
-                    self.on_stack.remove(member);
-                    component.push(member);
-                    if member == name {
-                        break;
-                    }
-                }
-                component.sort();
-                self.found.push(component);
-            }
-        }
-    }
-
     let mut tarjan = Tarjan {
         tables,
         next: 0,
@@ -121,11 +72,76 @@ pub(super) fn components(tables: &BTreeMap<String, TablePlan>) -> (Vec<String>, 
             tarjan.visit(name);
         }
     }
+    order_and_cycles(tables, tarjan.found)
+}
 
+/// Tarjan's algorithm, part way through: what it knows of the tables it has visited.
+struct Tarjan<'a> {
+    tables: &'a BTreeMap<String, TablePlan>,
+    next: usize,
+    index: BTreeMap<&'a str, usize>,
+    low: BTreeMap<&'a str, usize>,
+    stack: Vec<&'a str>,
+    on_stack: BTreeSet<&'a str>,
+    found: Vec<Vec<&'a str>>,
+}
+
+impl<'a> Tarjan<'a> {
+    fn visit(&mut self, name: &'a str) {
+        self.index.insert(name, self.next);
+        self.low.insert(name, self.next);
+        self.next += 1;
+        self.stack.push(name);
+        self.on_stack.insert(name);
+
+        for child in &self.tables[name].children {
+            let child = child.as_str();
+            if !self.index.contains_key(child) {
+                self.visit(child);
+                let low = self.low[name].min(self.low[child]);
+                self.low.insert(name, low);
+            } else if self.on_stack.contains(child) {
+                let low = self.low[name].min(self.index[child]);
+                self.low.insert(name, low);
+            }
+        }
+
+        if self.low[name] == self.index[name] {
+            let component = self.pop_component(name);
+            self.found.push(component);
+        }
+    }
+
+    /// Pops the stack down to `name`, the root of a component, and returns the component's
+    /// tables, by name.
+    fn pop_component(&mut self, name: &'a str) -> Vec<&'a str> {
+        let mut component = Vec::new();
+        loop {
+            let member = self
+                .stack
+                .pop()
+                .expect("`name` is on the stack until its component is popped");
+            self.on_stack.remove(member);
+            component.push(member);
+            if member == name {
+                break;
+            }
+        }
+        component.sort();
+        component
+    }
+}
+
+/// Returns the tables of the components Tarjan `found`, parents first, and the components that
+/// are cycles.
+fn order_and_cycles(
+    tables: &BTreeMap<String, TablePlan>,
+    found: Vec<Vec<&str>>,
+) -> (Vec<String>, Vec<Vec<String>>) {
     // Tarjan finds a component only after everything it leads to, so reversed, parents come first.
     let mut order = Vec::with_capacity(tables.len());
     let mut cycles = Vec::new();
-    for component in tarjan.found.into_iter().rev() {
+    for component in found.into_iter().rev() {
         let names: Vec<String> = component.iter().map(|name| name.to_string()).collect();
         let cyclic = names.len() > 1 || tables[&names[0]].parents.contains(&names[0]);
         if cyclic {

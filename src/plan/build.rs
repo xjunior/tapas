@@ -97,115 +97,13 @@ impl Plan {
             .collect();
         mark_redundant(&samplers, &mut notes, since);
 
-        let mut tables: BTreeMap<String, TablePlan> = BTreeMap::new();
-
-        for (index, sampler) in samplers.iter().enumerate() {
-            let table = tables.entry(sampler.table.clone()).or_default();
-            // A sampler that takes no rows only declares `deps`, so it never runs.
-            if !notes[index].redundant && sampler.takes_rows() {
-                table.samplers.push(index);
-            }
-            if let Some(rows) = sampler.batch_rows {
-                let conflicting = samplers[..index].iter().find(|other| {
-                    other.table == sampler.table
-                        && other.batch_rows != Some(rows)
-                        && other.batch_rows.is_some()
-                });
-                if let Some(other) = conflicting {
-                    bail!(
-                        "{}: batch_rows is {rows}, but {} says {}",
-                        sampler.origin,
-                        other.origin,
-                        other.batch_rows.expect("found by its batch_rows")
-                    );
-                }
-                table.batch_rows = Some(rows);
-            }
-            table.full |= keeps_every_row(sampler, since);
-        }
-
-        let mut named: BTreeMap<String, usize> = BTreeMap::new();
-        for (index, sampler) in samplers.iter().enumerate() {
-            let Some(name) = &sampler.name else { continue };
-            if tables.contains_key(name) {
-                bail!("{}: name `{name}` is also a table", sampler.origin);
-            }
-            if let Some(&other) = named.get(name) {
-                bail!(
-                    "{}: name `{name}` is already used by {}",
-                    sampler.origin,
-                    samplers[other].origin
-                );
-            }
-            named.insert(name.clone(), index);
-        }
-
-        let mut named_keep: BTreeMap<String, BTreeSet<Columns>> = BTreeMap::new();
-        // A sampler that never runs reads no parent's values, so it leaves no `of` edge.
-        let running = samplers
-            .iter()
-            .zip(&notes)
-            .filter(|(_, notes)| !notes.redundant);
-        for (sampler, _) in running {
-            for (columns, parent) in &sampler.of {
-                // A dep names a table, or a named sampler of one.
-                let parent_table = match named.get(&parent.table) {
-                    Some(&index) => {
-                        named_keep
-                            .entry(parent.table.clone())
-                            .or_default()
-                            .insert(parent.columns.clone());
-                        samplers[index].table.clone()
-                    }
-                    None => {
-                        let Some(parent_plan) = tables.get_mut(&parent.table) else {
-                            bail!(
-                                "{}: {}.{columns} depends on {parent}, but no sampler extracts {}",
-                                sampler.origin,
-                                sampler.table,
-                                parent.table
-                            );
-                        };
-                        parent_plan.keep.insert(parent.columns.clone());
-                        parent.table.clone()
-                    }
-                };
-                tables
-                    .get_mut(&parent_table)
-                    .expect("every sampler's table, named or not, has a plan")
-                    .children
-                    .insert(sampler.table.clone());
-                tables
-                    .get_mut(&sampler.table)
-                    .expect("every sampler's table has a plan")
-                    .parents
-                    .insert(parent_table);
-            }
-        }
-
-        for (table, rules) in &sanitize.tables {
-            if !tables.contains_key(table)
-                && let Some(rule) = rules.first()
-            {
-                bail!(
-                    "{}: sanitize.tables.{table} names a table no sampler extracts",
-                    rule.file
-                );
-            }
-        }
-
+        let mut tables = plan_tables(&samplers, &notes, since)?;
+        let named = name_samplers(&samplers, &tables)?;
+        let named_keep = link_parents(&samplers, &notes, &named, &mut tables)?;
+        check_sanitized_tables(&sanitize, &tables)?;
         let (order, cycles) = components(&tables);
-        for (index, cycle) in cycles.iter().enumerate() {
-            for name in cycle {
-                tables
-                    .get_mut(name)
-                    .expect("components only returns planned tables")
-                    .cycle = Some(index);
-            }
-        }
-        for table in tables.values_mut() {
-            table.dedupe = table.samplers.len() > 1 || table.cycle.is_some();
-        }
+        mark_cycles(&mut tables, &cycles);
+        mark_dedupe(&mut tables);
 
         let plan = Self {
             samplers,
@@ -218,19 +116,7 @@ impl Plan {
             since,
             sanitize,
         };
-        for (index, sampler) in plan.samplers.iter().enumerate() {
-            if let Some(cycle) = plan.tables[&sampler.table].cycle
-                && sampler.row_cap().is_some()
-                && plan.loops(index)
-            {
-                bail!(
-                    "{}: a row limit can't be used on a sampler that depends on its own cycle ({}), \
-                     because it runs in rounds",
-                    sampler.origin,
-                    plan.cycles[cycle].join(", ")
-                );
-            }
-        }
+        plan.check_row_caps()?;
         Ok(plan)
     }
 
@@ -277,5 +163,171 @@ impl Plan {
             );
         }
         Ok(())
+    }
+
+    /// Fails when a sampler with a row cap runs in rounds, since the cap can't hold across them.
+    fn check_row_caps(&self) -> Result<()> {
+        for (index, sampler) in self.samplers.iter().enumerate() {
+            if let Some(cycle) = self.tables[&sampler.table].cycle
+                && sampler.row_cap().is_some()
+                && self.loops(index)
+            {
+                bail!(
+                    "{}: a row limit can't be used on a sampler that depends on its own cycle ({}), \
+                     because it runs in rounds",
+                    sampler.origin,
+                    self.cycles[cycle].join(", ")
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns a plan for each table the samplers name, with the samplers that run, the batch size
+/// and whether a sampler keeps every row. Fails when two samplers of a table set different batch
+/// sizes.
+fn plan_tables(
+    samplers: &[Sampler],
+    notes: &[Notes],
+    since: Option<Since>,
+) -> Result<BTreeMap<String, TablePlan>> {
+    let mut tables: BTreeMap<String, TablePlan> = BTreeMap::new();
+    for (index, sampler) in samplers.iter().enumerate() {
+        let table = tables.entry(sampler.table.clone()).or_default();
+        // A sampler that takes no rows only declares `deps`, so it never runs.
+        if !notes[index].redundant && sampler.takes_rows() {
+            table.samplers.push(index);
+        }
+        if let Some(rows) = sampler.batch_rows {
+            let conflicting = samplers[..index].iter().find(|other| {
+                other.table == sampler.table
+                    && other.batch_rows != Some(rows)
+                    && other.batch_rows.is_some()
+            });
+            if let Some(other) = conflicting {
+                bail!(
+                    "{}: batch_rows is {rows}, but {} says {}",
+                    sampler.origin,
+                    other.origin,
+                    other.batch_rows.expect("found by its batch_rows")
+                );
+            }
+            table.batch_rows = Some(rows);
+        }
+        table.full |= keeps_every_row(sampler, since);
+    }
+    Ok(tables)
+}
+
+/// Returns the index of each named sampler, by name. Fails when a name is also a table, or names
+/// two samplers.
+fn name_samplers(
+    samplers: &[Sampler],
+    tables: &BTreeMap<String, TablePlan>,
+) -> Result<BTreeMap<String, usize>> {
+    let mut named: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, sampler) in samplers.iter().enumerate() {
+        let Some(name) = &sampler.name else { continue };
+        if tables.contains_key(name) {
+            bail!("{}: name `{name}` is also a table", sampler.origin);
+        }
+        if let Some(&other) = named.get(name) {
+            bail!(
+                "{}: name `{name}` is already used by {}",
+                sampler.origin,
+                samplers[other].origin
+            );
+        }
+        named.insert(name.clone(), index);
+    }
+    Ok(named)
+}
+
+/// Links each table to the parents its running samplers' `of` reads, and keeps the parents'
+/// columns. Returns the columns children read from each named sampler's own rows. Fails when an
+/// `of` names a table no sampler extracts.
+fn link_parents(
+    samplers: &[Sampler],
+    notes: &[Notes],
+    named: &BTreeMap<String, usize>,
+    tables: &mut BTreeMap<String, TablePlan>,
+) -> Result<BTreeMap<String, BTreeSet<Columns>>> {
+    let mut named_keep: BTreeMap<String, BTreeSet<Columns>> = BTreeMap::new();
+    // A sampler that never runs reads no parent's values, so it leaves no `of` edge.
+    let running = samplers
+        .iter()
+        .zip(notes)
+        .filter(|(_, notes)| !notes.redundant);
+    for (sampler, _) in running {
+        for (columns, parent) in &sampler.of {
+            // A dep names a table, or a named sampler of one.
+            let parent_table = match named.get(&parent.table) {
+                Some(&index) => {
+                    named_keep
+                        .entry(parent.table.clone())
+                        .or_default()
+                        .insert(parent.columns.clone());
+                    samplers[index].table.clone()
+                }
+                None => {
+                    let Some(parent_plan) = tables.get_mut(&parent.table) else {
+                        bail!(
+                            "{}: {}.{columns} depends on {parent}, but no sampler extracts {}",
+                            sampler.origin,
+                            sampler.table,
+                            parent.table
+                        );
+                    };
+                    parent_plan.keep.insert(parent.columns.clone());
+                    parent.table.clone()
+                }
+            };
+            tables
+                .get_mut(&parent_table)
+                .expect("every sampler's table, named or not, has a plan")
+                .children
+                .insert(sampler.table.clone());
+            tables
+                .get_mut(&sampler.table)
+                .expect("every sampler's table has a plan")
+                .parents
+                .insert(parent_table);
+        }
+    }
+    Ok(named_keep)
+}
+
+/// Fails when `sanitize.tables` has rules for a table no sampler extracts.
+fn check_sanitized_tables(sanitize: &Sanitize, tables: &BTreeMap<String, TablePlan>) -> Result<()> {
+    for (table, rules) in &sanitize.tables {
+        if !tables.contains_key(table)
+            && let Some(rule) = rules.first()
+        {
+            bail!(
+                "{}: sanitize.tables.{table} names a table no sampler extracts",
+                rule.file
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Marks each table of `cycles` with the index of its cycle.
+fn mark_cycles(tables: &mut BTreeMap<String, TablePlan>, cycles: &[Vec<String>]) {
+    for (index, cycle) in cycles.iter().enumerate() {
+        for name in cycle {
+            tables
+                .get_mut(name)
+                .expect("components only returns planned tables")
+                .cycle = Some(index);
+        }
+    }
+}
+
+/// Marks the tables that can meet the same row twice: those with several samplers, or in a cycle.
+fn mark_dedupe(tables: &mut BTreeMap<String, TablePlan>) {
+    for table in tables.values_mut() {
+        table.dedupe = table.samplers.len() > 1 || table.cycle.is_some();
     }
 }

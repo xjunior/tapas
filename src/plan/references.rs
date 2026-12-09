@@ -113,19 +113,47 @@ pub(super) fn pull_referenced_rows(
     since: Option<Since>,
     foreign_keys: &[ForeignKey],
 ) -> Result<()> {
-    let names: BTreeSet<&str> = samplers
-        .iter()
-        .filter_map(|sampler| sampler.name.as_deref())
-        .collect();
     let full: BTreeSet<&str> = samplers
         .iter()
         .filter(|sampler| keeps_every_row(sampler, since))
         .map(|sampler| sampler.table.as_str())
         .collect();
+    let edges = declared_edges(samplers)?;
+    let from_keys = foreign_key_references(samplers, &edges, foreign_keys)?;
 
-    // (child table, child columns) -> (parent, declaring sampler), each once.
-    let mut edges: BTreeMap<(String, Columns), (ColumnRef, &str)> = BTreeMap::new();
-    for sampler in samplers.iter() {
+    let declared = edges
+        .into_iter()
+        .map(|((table, columns), Declared { parent, .. })| Reference {
+            source: format!("{table}.{columns}"),
+            table,
+            columns,
+            parent,
+        });
+    let pulls: Vec<Sampler> = declared
+        .chain(from_keys)
+        .filter(|reference| !full.contains(reference.parent.table.as_str()))
+        .map(pulled_sampler)
+        .collect();
+    samplers.extend(pulls);
+    Ok(())
+}
+
+/// A `deps` entry: the parent its columns point at, and a sampler that declares it.
+struct Declared<'a> {
+    parent: ColumnRef,
+    origin: &'a str,
+}
+
+/// Returns each `deps` entry once, by child table and columns, with its parent and the origin of
+/// a sampler that declares it. Fails when a dep names a sampler, or two say the same columns
+/// point at different parents.
+fn declared_edges(samplers: &[Sampler]) -> Result<BTreeMap<(String, Columns), Declared<'_>>> {
+    let names: BTreeSet<&str> = samplers
+        .iter()
+        .filter_map(|sampler| sampler.name.as_deref())
+        .collect();
+    let mut edges: BTreeMap<(String, Columns), Declared<'_>> = BTreeMap::new();
+    for sampler in samplers {
         for (columns, parent) in &sampler.deps {
             if names.contains(parent.table.as_str()) {
                 bail!(
@@ -136,7 +164,10 @@ pub(super) fn pull_referenced_rows(
                 );
             }
             let key = (sampler.table.clone(), columns.clone());
-            if let Some((other, origin)) = edges.get(&key)
+            if let Some(Declared {
+                parent: other,
+                origin,
+            }) = edges.get(&key)
                 && other != parent
             {
                 bail!(
@@ -145,15 +176,30 @@ pub(super) fn pull_referenced_rows(
                     sampler.table
                 );
             }
-            edges.insert(key, (parent.clone(), sampler.origin.as_str()));
+            edges.insert(
+                key,
+                Declared {
+                    parent: parent.clone(),
+                    origin: &sampler.origin,
+                },
+            );
         }
     }
+    Ok(edges)
+}
 
-    // The tables the sample reaches, and so whose foreign keys count.
+/// Returns the references of the `foreign_keys` whose table the sample reaches, through a
+/// sampler, a dep or another such key, that no dep in `edges` declares already. Fails when a dep
+/// says a key's columns point at another table.
+fn foreign_key_references(
+    samplers: &[Sampler],
+    edges: &BTreeMap<(String, Columns), Declared<'_>>,
+    foreign_keys: &[ForeignKey],
+) -> Result<Vec<Reference>> {
     let mut reached: BTreeSet<String> = samplers
         .iter()
         .map(|sampler| sampler.table.clone())
-        .chain(edges.values().map(|(parent, _)| parent.table.clone()))
+        .chain(edges.values().map(|declared| declared.parent.table.clone()))
         .collect();
     let mut to_visit: Vec<String> = reached.iter().cloned().collect();
     let mut keys_of: BTreeMap<&str, Vec<&ForeignKey>> = BTreeMap::new();
@@ -164,7 +210,10 @@ pub(super) fn pull_referenced_rows(
     while let Some(table) = to_visit.pop() {
         for key in keys_of.get(table.as_str()).into_iter().flatten() {
             match edges.get(&(key.table.clone(), key.columns.clone())) {
-                Some((declared, origin)) if *declared != key.parent => bail!(
+                Some(Declared {
+                    parent: declared,
+                    origin,
+                }) if *declared != key.parent => bail!(
                     "{origin}: {}.{} points at {declared}, but foreign key {} says it points at {}",
                     key.table,
                     key.columns,
@@ -193,33 +242,24 @@ pub(super) fn pull_referenced_rows(
             }
         }
     }
+    Ok(from_keys)
+}
 
-    let declared = edges
-        .into_iter()
-        .map(|((table, columns), (parent, _))| Reference {
-            source: format!("{table}.{columns}"),
-            table,
-            columns,
-            parent,
-        });
-    let pulls: Vec<Sampler> = declared
-        .chain(from_keys)
-        .filter(|reference| !full.contains(reference.parent.table.as_str()))
-        .map(|reference| Sampler {
-            origin: format!("pulled in by {}", reference.source),
-            table: reference.parent.table,
-            of: BTreeMap::from([(
-                reference.parent.columns,
-                ColumnRef {
-                    table: reference.table,
-                    columns: reference.columns,
-                },
-            )]),
-            ..Sampler::default()
-        })
-        .collect();
-    samplers.extend(pulls);
-    Ok(())
+/// Returns the sampler that fetches the parent rows `reference` points at: its `of` names the
+/// child, whose values are the ones to fetch.
+fn pulled_sampler(reference: Reference) -> Sampler {
+    Sampler {
+        origin: format!("pulled in by {}", reference.source),
+        table: reference.parent.table,
+        of: BTreeMap::from([(
+            reference.parent.columns,
+            ColumnRef {
+                table: reference.table,
+                columns: reference.columns,
+            },
+        )]),
+        ..Sampler::default()
+    }
 }
 
 /// Marks in `notes` the samplers that add nothing, since another sampler of their table keeps
