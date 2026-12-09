@@ -132,8 +132,16 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
   It checks twice, and nothing is emptied, created or written before both pass. First it compares the two URLs:
   the same host, port and database are the source whatever the user, the options, the host's letter case or a
   trailing dot, and on Postgres whatever the order of a list of hosts. Then, once connected, it asks both servers
-  what they are, which also catches `localhost` against `127.0.0.1`, an alias and a tunnel. A server that doesn't
-  answer is taken for another server. Another database on the same server is fine. For what the check can't tell, see [Limitations](limitations.md#output).
+  what they are, which also catches `localhost` against `127.0.0.1`, an alias and a tunnel. Another database on the
+  same server is fine.
+
+  A server that can't say what it is counts as another server, and the run's log says so:
+
+  ```text
+  [   0.01s] couldn't ask the source which database it is, so only the URLs told the target from the source
+  ```
+
+  For what the check can't tell, see [Limitations](limitations.md#output).
 
 Postgres has no switch for foreign-key checks alone, so tapas sets `session_replication_role = replica`. That also
 skips the target's ordinary triggers while it loads. It takes a superuser, or on Postgres 15 and later, a grant:

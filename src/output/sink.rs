@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use super::file::SqlFile;
 use super::target::{Target, TargetPlace};
+use crate::db::identity::Unasked;
 use crate::db::{Endpoint, Source};
 use crate::interrupt::Interrupt;
 use crate::plan::SamplerId;
@@ -214,6 +215,18 @@ pub enum Outcome {
     Discard,
 }
 
+/// An output opened for a run.
+#[must_use = "call `finish` on the sink to keep or discard what was written"]
+pub struct Opened {
+    /// The sink, to finish once every statement was sent.
+    pub sink: Sink,
+    /// Where the statements go.
+    pub sender: mpsc::Sender<Message>,
+    /// What the run has to note when only the two URLs told a target database from the source,
+    /// because a server couldn't say what it is.
+    pub unasked: Option<Unasked>,
+}
+
 /// Receives INSERT statements and writes them to an `Output`.
 #[must_use = "call `finish` to wait for the statements and keep or discard them"]
 pub enum Sink {
@@ -231,7 +244,8 @@ impl Sink {
     /// With `debug`, a statement the target refuses shows in full in the error. A target database
     /// commits as `transaction` says, and stops and rolls back what it hasn't committed when
     /// `interrupt` fires. The writer tells `report` how many statements wait and what it runs.
-    /// Returns the sink and the sender to send statements through.
+    /// Returns the sink, the sender to send statements through, and what the run has to note when
+    /// a server couldn't say what it is.
     #[allow(clippy::too_many_arguments)]
     pub async fn open(
         output: &Output,
@@ -242,15 +256,19 @@ impl Sink {
         transaction: Transaction,
         interrupt: Interrupt,
         report: WriterReport,
-    ) -> Result<(Self, mpsc::Sender<Message>)> {
-        Ok(match output {
+    ) -> Result<Opened> {
+        match output {
             Output::File(path) => {
                 let (file, sender) = SqlFile::create(path, source.dialect(), tables, report)?;
-                (Sink::File(file), sender)
+                Ok(Opened {
+                    sink: Sink::File(file),
+                    sender,
+                    unasked: None,
+                })
             }
             Output::Database(url) => {
                 let place = TargetPlace::try_new(url, sampler_tables)?;
-                let (target, sender) = Target::connect(
+                Target::connect(
                     url,
                     source,
                     place,
@@ -260,10 +278,9 @@ impl Sink {
                     interrupt,
                     report,
                 )
-                .await?;
-                (Sink::Database(target), sender)
+                .await
             }
-        })
+        }
     }
 
     /// Waits for every statement to be written, then keeps or discards them as `outcome` says.

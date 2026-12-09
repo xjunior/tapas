@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use tokio::sync::mpsc;
 
 use super::prepared::Prepared;
 use crate::db::endpoint::dialect_of;
@@ -16,7 +15,7 @@ use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupt, Interrupted};
 use crate::output::tables::make_ready;
 use crate::output::{
-    Create, Message, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
+    Create, Opened, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
 };
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
@@ -188,7 +187,11 @@ async fn run_on(
         opened = opening => opened,
         () = interrupt.first() => Err(Interrupted::default().into()),
     };
-    let (sink, sender) = match opened {
+    let Opened {
+        sink,
+        sender,
+        unasked,
+    } = match opened {
         Ok(opened) => opened,
         Err(error) => {
             source.disconnect().await;
@@ -208,6 +211,9 @@ async fn run_on(
         () = watch.closed() => Err(OutputStopped.into()),
     };
     let report = RunReport::new_with_progress(board.clone(), counters);
+    if let Some(unasked) = unasked {
+        report.log(&unasked.to_string());
+    }
     // Runs until the output finishes, so a writer still draining its queue or committing after
     // the extraction ended shows in the log.
     let heartbeat = report.heartbeat(options.heartbeat);
@@ -300,7 +306,7 @@ fn start_screen(
 }
 
 /// Opens `output` for the plan's `tables`, which `source` reads, with its writer telling `report`
-/// what it does. Returns the sink and the sender its statements go to.
+/// what it does.
 async fn open_sink(
     plan: &Plan,
     source: &Source,
@@ -309,7 +315,7 @@ async fn open_sink(
     options: &Options,
     ctrl_c: &CtrlC,
     report: WriterReport,
-) -> Result<(Sink, mpsc::Sender<Message>)> {
+) -> Result<Opened> {
     let sampler_tables: Vec<&str> = plan
         .samplers
         .iter()

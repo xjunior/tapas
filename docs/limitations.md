@@ -43,10 +43,12 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 - tapas [refuses a target that is the source](cli.md#--target), but it can only tell one server from another. A
   target that replicates to the source, or shares its storage, such as the primary of a replica you read, passes
   the check, and what tapas writes there reaches the source.
-- A server that won't say what it is gets the URL comparison alone, so there `localhost` against `127.0.0.1`, an alias
-  or a tunnel passes the check. MySQL is asked `SELECT @@server_uuid, @@hostname, @@port, DATABASE()`, and Postgres
-  for `pg_postmaster_start_time()` and the database's `oid` in `pg_database`. Any user may run both on MySQL 8.4 and
-  Postgres 18, but a compatible server can lack them: MariaDB has no `server_uuid`.
+- A server that can't say what it is gets the URL comparison alone, so there `localhost` against `127.0.0.1`, an alias
+  or a tunnel passes the check. The run's log [says when](cli.md#--target). MySQL is asked
+  `SELECT @@server_uuid, @@hostname, @@port, DATABASE()`, and Postgres for `pg_postmaster_start_time()` and the
+  database's `oid` in `pg_database`. Any user may run both on MySQL 8.4 and Postgres 18, but a compatible server can
+  lack them: MariaDB has no `server_uuid`. Only a server that lacks or refuses the query counts: any other failure
+  of it, such as a lost connection, stops the run before it writes.
 - tapas handles one Postgres schema, the connection's current one. See [`--source`](cli.md#--source) to pick it.
 - A Postgres target needs to set `session_replication_role`, which takes a superuser or a grant. See
   [`--target`](cli.md#--target).

@@ -290,18 +290,28 @@ pub async fn a_source_that_wont_say_what_it_is_is_told_from_the_target_by_its_ur
     let reader =
         D::create_user_the_server_wont_name_itself_to(&base, "tapas_unnamed_source", user).await?;
     if let Some(reader) = &reader {
-        let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
-        let output = Output::Database(format!("{base}/tapas_unnamed_target"));
-        let rows_written = tapas::command::run(
-            Plan::try_new(config, None)?,
-            reader,
-            1,
-            &output,
-            Options::default(),
-        )
-        .await?;
-        assert_eq!(rows_written["users"], 1);
-        assert_eq!(target.count("users").await?, 1);
+        let config = env::temp_dir().join(format!("tapas-unnamed-{}.yml", process::id()));
+        fs::write(&config, "samplers:\n  - table: users\n    limit: all\n")?;
+        let output = tapas_command()
+            .arg(&config)
+            .args(["--source", reader])
+            .args(["--target", &format!("{base}/tapas_unnamed_target")])
+            .output()?;
+        fs::remove_file(&config)?;
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        assert_eq!(target.count("users").await?, 1, "{said}");
+        // One line of the run's log, which shows no URL.
+        let notes: Vec<&str> = said
+            .lines()
+            .filter_map(|line| line.split_once("] couldn't ask "))
+            .map(|(_, note)| note)
+            .collect();
+        assert_eq!(
+            notes,
+            ["the source which database it is, so only the URLs told the target from the source"],
+            "{said}"
+        );
     }
 
     drop((source, target));

@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use super::endpoint::same_database;
 use super::errors::cannot_say_what_it_is;
-use super::{Session, Source};
+use super::{Session, Side, Source};
 
 /// Which database a connection reached, as its server says: equal for two connections to the
 /// same database on the same server, whatever their URLs call it.
@@ -43,6 +43,23 @@ impl Display for TargetIsSource {
 
 impl std::error::Error for TargetIsSource {}
 
+/// What a run notes when one side's server couldn't say what it is, so that only the two URLs
+/// told the target from the source. It names the side, and no URL.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unasked(pub(crate) Side);
+
+impl Display for Unasked {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "couldn't ask {} which database it is, so only the URLs told the target from the \
+             source",
+            self.0
+        )
+    }
+}
+
 /// Refuses a target whose URL names the database at `source_url`, before anything connects. Two
 /// URLs can name one database in ways only its server can tell, which [`refuse_same_server`]
 /// catches.
@@ -57,20 +74,27 @@ pub(crate) fn refuse_same_url(source_url: &str, target_url: &str) -> Result<(), 
 /// are: a round trip on each. Run it before the target is sent anything that writes.
 ///
 /// A server that can't say what it is, because it lacks or refuses what the query reads, is taken
-/// for another server: [`refuse_same_url`] is then all that tells the two apart.
+/// for another server: [`refuse_same_url`] is then all that tells the two apart, and the run has
+/// that to note. Returns it, or nothing when both servers answered.
 ///
 /// # Errors
 ///
 /// Fails with [`TargetIsSource`] when they are the same database, and with any other failure of
 /// either query, such as a lost connection: a run that couldn't ask doesn't write.
-pub(crate) async fn refuse_same_server(source: &Source, target: &mut Session) -> Result<()> {
+pub(crate) async fn refuse_same_server(
+    source: &Source,
+    target: &mut Session,
+) -> Result<Option<Unasked>> {
     let Some(source) = source.identity().await? else {
-        return Ok(());
+        return Ok(Some(Unasked(Side::Source)));
     };
-    if Some(source) == target.identity().await? {
+    let Some(target) = target.identity().await? else {
+        return Ok(Some(Unasked(Side::Target)));
+    };
+    if source == target {
         return Err(TargetIsSource.into());
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -105,6 +129,20 @@ mod tests {
             identity([Some("server-1"), None]),
             identity([Some("server-1"), None]),
             "two connections with no database chosen are in the same place"
+        );
+    }
+
+    #[test]
+    fn the_note_names_the_side_that_could_not_say_what_it_is() {
+        assert_eq!(
+            Unasked(Side::Source).to_string(),
+            "couldn't ask the source which database it is, so only the URLs told the target from \
+             the source"
+        );
+        assert_eq!(
+            Unasked(Side::Target).to_string(),
+            "couldn't ask the target which database it is, so only the URLs told the target from \
+             the source"
         );
     }
 
