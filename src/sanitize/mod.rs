@@ -452,8 +452,7 @@ sanitize:
             },
         }];
         let found = followed_columns(&config.samplers, &foreign_keys);
-        let columns =
-            |table: &str| -> Vec<&str> { found[table].iter().map(String::as_str).collect() };
+        let columns = |table: &str| -> Vec<&str> { found[table].iter().copied().collect() };
         assert_eq!(columns("orders"), ["id", "shop_id", "user_id"]);
         assert_eq!(columns("users"), ["id"]);
         assert_eq!(columns("shops"), ["id"]);

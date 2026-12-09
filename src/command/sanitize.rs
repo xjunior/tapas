@@ -83,12 +83,7 @@ pub async fn sanitize_command(
     let sanitizer = Sanitizer::try_new_for(
         &config.sanitize,
         names.iter().copied(),
-        |table| {
-            followed
-                .get(table)
-                .map(|columns| columns.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        },
+        |table| followed.get(table).cloned().unwrap_or_default(),
         &columns,
         dialect,
         Seed::random(),

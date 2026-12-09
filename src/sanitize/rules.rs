@@ -85,10 +85,10 @@ pub fn followed_by<'a>(
 /// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
 /// A reference to a named sampler is to the table that sampler takes rows from.
 #[must_use]
-pub fn followed_columns(
-    samplers: &[Sampler],
-    foreign_keys: &[ForeignKey],
-) -> BTreeMap<String, BTreeSet<String>> {
+pub fn followed_columns<'a>(
+    samplers: &'a [Sampler],
+    foreign_keys: &'a [ForeignKey],
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
     let keys = foreign_keys.iter().flat_map(ReferenceEnd::of_foreign_key);
     let declared = samplers.iter().flat_map(|sampler| {
         sampler
@@ -112,12 +112,6 @@ pub fn followed_columns(
             })
     });
     followed_by(keys.chain(declared))
-        .into_iter()
-        .map(|(table, columns)| {
-            let columns = columns.into_iter().map(str::to_string).collect();
-            (table.to_string(), columns)
-        })
-        .collect()
 }
 
 /// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
