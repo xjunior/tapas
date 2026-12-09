@@ -81,21 +81,33 @@ pub enum TypeFamily {
     Other,
 }
 
+/// What a column's values are, to a rule that replaces them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// Numbers.
+    Numbers,
+    /// A number, kept as bits.
+    NumberAsBits,
+    /// A string of bits, which is neither a number nor text.
+    Bits,
+    /// Text, bytes, dates and everything else.
+    Other,
+}
+
 impl TypeFamily {
-    /// Whether the type holds numbers, so a text value can't fill it.
+    /// Returns what a column of the type holds.
     #[must_use]
-    pub fn is_numeric(self) -> bool {
+    pub fn holds(self) -> Holds {
         match self {
             TypeFamily::WholeNumber
             | TypeFamily::Decimal
             | TypeFamily::Float
-            | TypeFamily::Bit
-            | TypeFamily::Year => true,
-            TypeFamily::BitString
-            | TypeFamily::Text
-            | TypeFamily::Binary
-            | TypeFamily::DateTime
-            | TypeFamily::Other => false,
+            | TypeFamily::Year => Holds::Numbers,
+            TypeFamily::Bit => Holds::NumberAsBits,
+            TypeFamily::BitString => Holds::Bits,
+            TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {
+                Holds::Other
+            }
         }
     }
 }
@@ -229,10 +241,10 @@ mod tests {
     #[test]
     fn reads_column_types() {
         let id = Column::new(Dialect::MySql, "id".to_string(), "BIGINT", None);
-        assert!(id.family.is_numeric(), "{id:?}");
+        assert_eq!(id.family.holds(), Holds::Numbers, "{id:?}");
         assert_eq!(id.data_type, "bigint");
         let email = Column::new(Dialect::MySql, "email".to_string(), "varchar", Some(255));
-        assert!(!email.family.is_numeric(), "{email:?}");
+        assert_eq!(email.family.holds(), Holds::Other, "{email:?}");
         assert_eq!(email.max_chars, Some(255));
     }
 }

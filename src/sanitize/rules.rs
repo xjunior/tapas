@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use super::fake::Fake;
 use crate::config::{Columns, Replacement, Rule, Sampler, TemplatePart};
 use crate::db::Dialect;
-use crate::schema::{Column, ForeignKey, TypeFamily};
+use crate::schema::{Column, ForeignKey, Holds, TypeFamily};
 use crate::sql::{self, Kind};
 
 /// What a sanitized column's values become.
@@ -217,12 +217,27 @@ fn choose<'a>(
 fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
     let name = &column.name;
-    if column.family.is_numeric() && text.parse::<f64>().is_err() {
-        bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
-    }
-    if column.family == TypeFamily::BitString && text.bytes().any(|bit| !matches!(bit, b'0' | b'1'))
-    {
-        bail!("{origin}: {table}.{name} holds bits, but `{text}` isn't made of 0s and 1s");
+    match column.family.holds() {
+        Holds::Numbers => {
+            if text.parse::<f64>().is_err() {
+                bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
+            }
+        }
+        // Bits can't hold an infinity or a NaN, which a float column takes.
+        Holds::NumberAsBits => {
+            if !text.parse::<f64>().is_ok_and(f64::is_finite) {
+                bail!(
+                    "{origin}: {table}.{name} holds a number kept as bits, but `{text}` isn't a \
+                     finite number"
+                );
+            }
+        }
+        Holds::Bits => {
+            if text.bytes().any(|bit| !matches!(bit, b'0' | b'1')) {
+                bail!("{origin}: {table}.{name} holds bits, but `{text}` isn't made of 0s and 1s");
+            }
+        }
+        Holds::Other => {}
     }
     let length = text.chars().count();
     if let Some(max) = column.max_chars
@@ -230,7 +245,15 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     {
         bail!("{origin}: `{text}` has {length} characters, but {table}.{name} holds {max}");
     }
-    let kind = value_kind(column.family, text);
+    let kind = value_kind(column.family);
+    debug_assert!(
+        kind != Kind::Number
+            || text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')),
+        "`{text}` is written without quotes, where anything but a number's digits, sign, point \
+         and exponent could read as a column's name"
+    );
     Ok(Action::Literal(sql::literal(
         dialect,
         kind,
@@ -238,46 +261,33 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     )))
 }
 
-/// Returns how a `value` rule's `text` is written for a column of `family`: quoted, for the
-/// database to convert to the column's type, or as it is.
-fn value_kind(family: TypeFamily, text: &str) -> Kind {
-    match family {
+/// Returns how the text of a `value` rule that [`value`] accepted is written for a column of
+/// `family`: quoted, for the database to convert to the column's type, or as it is.
+fn value_kind(family: TypeFamily) -> Kind {
+    match family.holds() {
         // A quoted value would fill the column with the text's bytes, so `7` would store 55. The
-        // numbers that are spelled in letters, `inf` and `nan`, stay quoted, because bare they
-        // would read as column names. Quoting doesn't make them right: the database still
-        // stores their bytes, or refuses them.
-        TypeFamily::Bit => {
-            let bare = text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'));
-            if bare { Kind::Number } else { Kind::Text }
-        }
-        TypeFamily::WholeNumber
-        | TypeFamily::Decimal
-        | TypeFamily::Float
-        | TypeFamily::BitString
-        | TypeFamily::Year
-        | TypeFamily::Text
-        | TypeFamily::Binary
-        | TypeFamily::DateTime
-        | TypeFamily::Other => Kind::Text,
+        // text is a finite number, so bare it can't read as a column's name, as `nan` would.
+        Holds::NumberAsBits => Kind::Number,
+        Holds::Numbers | Holds::Bits | Holds::Other => Kind::Text,
     }
 }
 
 /// Returns `fake` for `chosen`, once the column can hold what it makes.
 fn fake_of(table: &str, chosen: &Chosen<'_>, fake: Fake) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
-    if column.family.is_numeric() && !fake.is_digits() {
-        bail!(
-            "{origin}: {table}.{} holds numbers, but fake {fake} makes text",
-            column.name
-        );
-    }
-    if column.family == TypeFamily::BitString {
-        bail!(
-            "{origin}: {table}.{} holds bits, and no fake makes them",
-            column.name
-        );
+    let name = &column.name;
+    match column.family.holds() {
+        Holds::Numbers => {
+            if !fake.is_digits() {
+                bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
+            }
+        }
+        // A fake is written as text, which fills neither a number kept as bits nor a string of
+        // them.
+        Holds::NumberAsBits | Holds::Bits => {
+            bail!("{origin}: {table}.{name} holds bits, and no fake makes them");
+        }
+        Holds::Other => {}
     }
     Ok(Action::Fake(fake))
 }
@@ -293,17 +303,15 @@ fn template_of(
     columns: &[Column],
 ) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
-    if column.family.is_numeric() {
-        bail!(
-            "{origin}: {table}.{} holds numbers, but a template makes text",
-            column.name
-        );
-    }
-    if column.family == TypeFamily::BitString {
-        bail!(
-            "{origin}: {table}.{} holds bits, but a template makes text",
-            column.name
-        );
+    let name = &column.name;
+    match column.family.holds() {
+        Holds::Numbers | Holds::NumberAsBits => {
+            bail!("{origin}: {table}.{name} holds numbers, but a template makes text");
+        }
+        Holds::Bits => {
+            bail!("{origin}: {table}.{name} holds bits, but a template makes text");
+        }
+        Holds::Other => {}
     }
     let mut pieces = Vec::with_capacity(parts.len());
     for part in parts {

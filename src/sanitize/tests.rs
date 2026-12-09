@@ -178,12 +178,10 @@ fn only_text_columns_are_compared_with_an_empty_string() -> Result<()> {
 
 #[test]
 fn writes_the_value_of_a_bit_column_as_a_number() -> Result<()> {
-    let yaml = format!(
-        "{UPDATE_USERS}      flags: {{ value: 7 }}\n      mask: {{ value: \"-1.5e3\" }}\n      \
-         odd: {{ value: nan }}\n"
-    );
+    let yaml =
+        format!("{UPDATE_USERS}      flags: {{ value: 7 }}\n      mask: {{ value: \"-1.5e3\" }}\n");
     let bit = |name: &str| typed(Dialect::MySql, name, "bit", None);
-    let columns = vec![bit("flags"), bit("mask"), bit("odd")];
+    let columns = vec![bit("flags"), bit("mask")];
     let found = assignments(&yaml, Dialect::MySql, columns.clone())?;
     assert_eq!(
         found[0].expression, "CASE WHEN `flags` IS NULL THEN `flags` ELSE 7 END",
@@ -193,18 +191,14 @@ fn writes_the_value_of_a_bit_column_as_a_number() -> Result<()> {
         found[1].expression.ends_with("ELSE -1.5e3 END"),
         "{found:?}"
     );
-    assert!(
-        found[2].expression.ends_with("ELSE 'nan' END"),
-        "bare, a number spelled in letters would read as a column: {found:?}"
-    );
 
     let columns = BTreeMap::from([("users".to_string(), columns)]);
     let sanitizer = Sanitizer::try_new(&plan(&yaml)?, &columns, Dialect::MySql, seed())?;
-    let names = ["flags".to_string(), "mask".to_string(), "odd".to_string()];
-    let placed = sanitizer.place("users", &names, &[Kind::Binary; 3])?;
-    let mut row = vec![b"X'f0'".to_vec(), b"X'01'".to_vec(), b"NULL".to_vec()];
+    let names = ["flags".to_string(), "mask".to_string()];
+    let placed = sanitizer.place("users", &names, &[Kind::Binary; 2])?;
+    let mut row = vec![b"X'f0'".to_vec(), b"X'01'".to_vec()];
     placed.apply(&mut row, &mut Scratch::default());
-    assert_eq!(row, [&b"7"[..], b"-1.5e3", b"NULL"], "as a run writes them");
+    assert_eq!(row, [&b"7"[..], b"-1.5e3"], "as a run writes them");
     Ok(())
 }
 
@@ -603,6 +597,63 @@ fn rejects_rules_the_columns_cant_take() {
         );
         assert_eq!(found, message, "{rule}");
     }
+}
+
+#[test]
+fn rejects_a_fake_and_a_value_that_is_no_finite_number_on_a_bit_column_of_numbers() -> Result<()> {
+    let users = "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n";
+    let flags = || vec![typed(Dialect::MySql, "flags", "bit", None)];
+    for fake in ["ssn", "credit_card", "email", "date_of_birth"] {
+        assert_eq!(
+            error(
+                &format!("{users}      flags: {{ fake: {fake} }}\n"),
+                flags()
+            ),
+            "config sanitize.tables.users.flags: users.flags holds bits, and no fake makes them",
+            "fake {fake}"
+        );
+    }
+    for value in [
+        "inf", "nan", "infinity", "+inf", "-inf", "NaN", "Infinity", "1e999", "none",
+    ] {
+        assert_eq!(
+            error(
+                &format!("{users}      flags: {{ value: \"{value}\" }}\n"),
+                flags()
+            ),
+            format!(
+                "config sanitize.tables.users.flags: users.flags holds a number kept as bits, but \
+                 `{value}` isn't a finite number"
+            ),
+        );
+    }
+    for rule in ["{ value: 7 }", "{ value: \"-1.5e3\" }", "null"] {
+        let found = assignments(
+            &format!("{users}      flags: {rule}\n"),
+            Dialect::MySql,
+            flags(),
+        )?;
+        assert_eq!(found.len(), 1, "`{rule}` is one the column takes");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_float_column_still_takes_a_value_that_is_not_finite() -> Result<()> {
+    let users = "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n";
+    for value in ["Infinity", "-Infinity", "NaN"] {
+        let ratio = typed(Dialect::Postgres, "ratio", "double precision", None);
+        let found = assignments(
+            &format!("{users}      ratio: {{ value: \"{value}\" }}\n"),
+            Dialect::Postgres,
+            vec![ratio],
+        )?;
+        assert!(
+            found[0].expression.contains(&format!("'{value}'")),
+            "the database reads it as a float: {found:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

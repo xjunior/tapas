@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use super::sensitive::{self, Sensitive};
 use crate::db::Dialect;
 use crate::sanitize::{ReferenceEnd, followed_by};
-use crate::schema::{ForeignKey, Schema, SourceTable, TypeFamily};
+use crate::schema::{ForeignKey, Holds, Schema, SourceTable, TypeFamily};
 use crate::sql;
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.
@@ -361,10 +361,11 @@ impl Proposal {
 
 /// Returns the proposal for a column that looks like `what`.
 fn proposal_for(what: Sensitive, column: &str, family: TypeFamily) -> Proposal {
-    if family == TypeFamily::BitString {
-        return Proposal::NullBits;
-    }
-    let numeric = family.is_numeric();
+    let numeric = match family.holds() {
+        Holds::NumberAsBits | Holds::Bits => return Proposal::NullBits,
+        Holds::Numbers => true,
+        Holds::Other => false,
+    };
     let text = |kind: &'static str| {
         if numeric {
             Proposal::NullNumeric
@@ -1172,6 +1173,22 @@ mod tests {
             yaml.contains("      ssn: { fake: ssn }"),
             "an ssn fake is digits:\n{yaml}"
         );
+    }
+
+    #[test]
+    fn a_sensitive_bit_column_that_holds_a_number_gets_no_fake() {
+        let people = with(
+            &[("phone", "bit"), ("ssn", "bit"), ("credit_card", "bit")],
+            100,
+        );
+        let yaml = drafted(&schema(vec![("people", people)], vec![]));
+        for rule in [
+            "      phone: null  # looks like a phone number; NULL, since no fake makes bits",
+            "      ssn: null  # looks like a government ID; NULL, since no fake makes bits",
+            "      credit_card: null  # looks like payment details; NULL, since no fake makes bits",
+        ] {
+            assert!(yaml.contains(rule), "the draft lacks `{rule}`:\n{yaml}");
+        }
     }
 
     #[test]

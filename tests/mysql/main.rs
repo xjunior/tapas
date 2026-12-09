@@ -24,6 +24,7 @@ mod repeated_requests;
 mod rerun;
 mod run_flags;
 mod sanitize;
+mod sanitize_bit_refusals;
 mod sanitize_bit_values;
 mod sanitize_blanks;
 mod sanitize_command;

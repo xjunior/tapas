@@ -19,16 +19,21 @@ async fn refuses_a_source_with_no_tables() -> Result<()> {
 }
 
 #[tokio::test]
-async fn drafts_null_for_bit_columns_the_run_then_accepts() -> Result<()> {
+async fn drafts_null_for_a_bit_column_the_run_then_accepts() -> Result<()> {
+    init::drafts_null_for_a_bit_column_the_run_then_accepts::<Postgres>().await
+}
+
+#[tokio::test]
+async fn drafts_null_for_a_bit_varying_column_the_run_then_accepts() -> Result<()> {
     let Some(base) = Postgres::url() else {
         return Ok(());
     };
-    let database = "tapas_init_bits";
+    let database = "tapas_init_bit_varying";
     Postgres::create(
         &base,
         database,
-        "CREATE TABLE people (id integer PRIMARY KEY, ssn_bits bit(9), phone_mask bit varying(16));
-         INSERT INTO people VALUES (1, B'101010101', B'1'), (2, B'000000001', B'10');",
+        "CREATE TABLE people (id integer PRIMARY KEY, phone_mask bit varying(16));
+         INSERT INTO people VALUES (1, B'1'), (2, B'10');",
     )
     .await?;
     let source = format!("{base}/{database}");
@@ -41,13 +46,9 @@ async fn drafts_null_for_bit_columns_the_run_then_accepts() -> Result<()> {
     let written = tapas(&["init", "--source", &source, "-o", config_arg])?;
     assert!(written.status.success(), "{}", text(&written.stderr));
     let draft = fs::read_to_string(&config)?;
-    for rule in [
-        // An ssn fake is digits, which fit a number and not a string of bits.
-        "      ssn_bits: null  # looks like a government ID; NULL, since no fake makes bits",
-        "      phone_mask: null  # looks like a phone number; NULL, since no fake makes bits",
-    ] {
-        assert!(draft.contains(rule), "the draft lacks `{rule}`:\n{draft}");
-    }
+    let rule =
+        "      phone_mask: null  # looks like a phone number; NULL, since no fake makes bits";
+    assert!(draft.contains(rule), "the draft lacks `{rule}`:\n{draft}");
 
     let ran = tapas(&[config_arg, "--source", &source, "-o", sample_arg])?;
     assert!(ran.status.success(), "{}", text(&ran.stderr));

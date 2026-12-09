@@ -19,6 +19,11 @@ async fn refuses_a_source_with_no_tables() -> Result<()> {
 }
 
 #[tokio::test]
+async fn drafts_null_for_a_bit_column_the_run_then_accepts() -> Result<()> {
+    init::drafts_null_for_a_bit_column_the_run_then_accepts::<MySql>().await
+}
+
+#[tokio::test]
 async fn drafts_null_for_a_birth_year_the_run_then_accepts() -> Result<()> {
     let Some(base) = MySql::url() else {
         return Ok(());

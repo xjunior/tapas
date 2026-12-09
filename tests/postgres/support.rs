@@ -227,6 +227,11 @@ impl Database for Postgres {
         )),
     };
     const WRONG_PASSWORD: &'static str = "password authentication failed";
+    // A `BIT` holds a string of bits here.
+    const REFUSED_BIT_VALUES: &'static [(&'static str, &'static str)] = &[
+        ("12", "holds bits, but `12` isn't made of 0s and 1s"),
+        ("inf", "holds bits, but `inf` isn't made of 0s and 1s"),
+    ];
 
     fn url() -> Option<String> {
         url()

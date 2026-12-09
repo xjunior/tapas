@@ -200,3 +200,41 @@ pub async fn refuses_a_source_with_no_tables<D: Database>() -> Result<()> {
     assert!(output.stdout.is_empty());
     D::drop_database(&base, database).await
 }
+
+pub async fn drafts_null_for_a_bit_column_the_run_then_accepts<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else { return Ok(()) };
+    let database = "tapas_init_bit";
+    D::create(
+        &base,
+        database,
+        "CREATE TABLE people (id INT PRIMARY KEY, ssn BIT(9), credit_card BIT(16), phone BIT(8));
+         INSERT INTO people VALUES (1, B'101010101', B'1010101010101010', B'10101010'),
+           (2, NULL, NULL, NULL);",
+    )
+    .await?;
+    let source = format!("{base}/{database}");
+    let config = env::temp_dir().join(format!("tapas-init-bit-{}.yml", process::id()));
+    let sample = env::temp_dir().join(format!("tapas-init-bit-{}.sql", process::id()));
+    let config_arg = config.to_str().expect("the path is UTF-8");
+    let sample_arg = sample.to_str().expect("the path is UTF-8");
+    fs::remove_file(&config).ok();
+
+    let written = tapas(&["init", "--source", &source, "-o", config_arg])?;
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    let draft = fs::read_to_string(&config)?;
+    for rule in [
+        // A fake of digits fits a number column, and not a column of bits.
+        "      ssn: null  # looks like a government ID; NULL, since no fake makes bits",
+        "      credit_card: null  # looks like payment details; NULL, since no fake makes bits",
+        "      phone: null  # looks like a phone number; NULL, since no fake makes bits",
+    ] {
+        assert!(draft.contains(rule), "the draft lacks `{rule}`:\n{draft}");
+    }
+
+    let ran = tapas(&[config_arg, "--source", &source, "-o", sample_arg])?;
+    assert!(ran.status.success(), "{}", text(&ran.stderr));
+
+    fs::remove_file(&config)?;
+    fs::remove_file(&sample)?;
+    D::drop_database(&base, database).await
+}
