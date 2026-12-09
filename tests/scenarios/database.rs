@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
 use tapas::db::Dialect;
+use tapas::output::Conflict;
 
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
@@ -50,6 +51,9 @@ pub trait Database: Sized {
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
+    /// The words that start the clause of an INSERT that says what to do with a row whose key
+    /// the table holds already.
+    const ON_CONFLICT: &'static str;
     /// The database every server has, for a URL that must name one.
     const ADMIN_DATABASE: &'static str;
     /// What the database's error says when it refuses a user's password.
@@ -122,6 +126,14 @@ pub trait Database: Sized {
 
     /// How tapas writes the whole number `number` in the SQL it sends the database.
     fn literal(number: i64) -> String;
+
+    /// What follows the rows of an INSERT that tapas writes with `on_conflict` into a table of
+    /// `columns`, the first of them its key, up to its semicolon.
+    fn conflict_clause(on_conflict: Conflict, columns: &[&str]) -> String;
+
+    /// What the database's error says when a value is too long for `column`, a
+    /// `VARCHAR(length)`.
+    fn too_long(column: &str, length: u32) -> String;
 
     /// What the database's error says when a query names a column its table lacks.
     fn unknown_column(column: &str) -> String;

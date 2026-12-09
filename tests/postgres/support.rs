@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tapas::db::Dialect;
-use tapas::{Config, Options, Output, Plan};
+use tapas::output::Conflict;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
 use super::scenarios::{Database, Rows};
@@ -199,24 +199,6 @@ pub async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) 
     bail!("`{query}` never gave the number the test waits for")
 }
 
-/// Samples `samplers` of the first database into the second.
-pub async fn rerun(
-    base: &str,
-    databases: [&str; 2],
-    samplers: &str,
-    options: Options,
-) -> Result<BTreeMap<String, u64>> {
-    let config: Config = samplers.parse()?;
-    tapas::command::run(
-        Plan::try_new(config, None)?,
-        &format!("{base}/{}", databases[0]),
-        2,
-        &Output::Database(format!("{base}/{}", databases[1])),
-        options,
-    )
-    .await
-}
-
 /// The number of rows of `table`.
 pub async fn count(client: &Client, table: &str) -> Result<String> {
     scalar(client, &format!("SELECT count(*) FROM {table}")).await
@@ -245,6 +227,7 @@ impl Database for Postgres {
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
+    const ON_CONFLICT: &'static str = "ON CONFLICT";
     const ADMIN_DATABASE: &'static str = "postgres";
     const WRONG_PASSWORD: &'static str = "password authentication failed";
 
@@ -339,6 +322,29 @@ impl Database for Postgres {
     fn literal(number: i64) -> String {
         // tapas sends every value as text, which Postgres casts to the column's type.
         format!("'{number}'")
+    }
+
+    fn conflict_clause(on_conflict: Conflict, columns: &[&str]) -> String {
+        match on_conflict {
+            Conflict::Fail => ";".to_string(),
+            Conflict::Skip => "\nON CONFLICT DO NOTHING;".to_string(),
+            Conflict::Update => {
+                // The key stays as it is; every other column takes the sampled value.
+                let sets: Vec<String> = columns[1..]
+                    .iter()
+                    .map(|column| format!("\"{column}\" = EXCLUDED.\"{column}\""))
+                    .collect();
+                format!(
+                    "\nON CONFLICT (\"{}\") DO UPDATE SET {};",
+                    columns[0],
+                    sets.join(", ")
+                )
+            }
+        }
+    }
+
+    fn too_long(_column: &str, length: u32) -> String {
+        format!("value too long for type character varying({length})")
     }
 
     fn unknown_column(column: &str) -> String {

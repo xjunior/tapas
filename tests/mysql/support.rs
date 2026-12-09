@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, Row, Value};
 use tapas::db::Dialect;
+use tapas::output::Conflict;
 use tapas::{Config, Options, Output, Plan, Since};
 
 use super::scenarios::{Database, Rows};
@@ -151,6 +152,7 @@ impl Database for MySql {
     const BEGIN: &'static str = "START TRANSACTION";
     const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
     const NO_TABLES_HINT: &'static str = "";
+    const ON_CONFLICT: &'static str = "ON DUPLICATE KEY";
     const ADMIN_DATABASE: &'static str = "mysql";
     const WRONG_PASSWORD: &'static str = "ERROR 1045 (28000)";
 
@@ -264,6 +266,24 @@ impl Database for MySql {
 
     fn literal(number: i64) -> String {
         number.to_string()
+    }
+
+    fn conflict_clause(on_conflict: Conflict, columns: &[&str]) -> String {
+        match on_conflict {
+            Conflict::Fail => ";".to_string(),
+            Conflict::Skip => format!("\nON DUPLICATE KEY UPDATE `{0}` = `{0}`;", columns[0]),
+            Conflict::Update => {
+                let sets: Vec<String> = columns
+                    .iter()
+                    .map(|column| format!("`{column}` = new.`{column}`"))
+                    .collect();
+                format!("\nAS new\nON DUPLICATE KEY UPDATE {};", sets.join(", "))
+            }
+        }
+    }
+
+    fn too_long(column: &str, _length: u32) -> String {
+        format!("Data too long for column '{column}'")
     }
 
     fn unknown_column(column: &str) -> String {
