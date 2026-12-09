@@ -3,7 +3,7 @@
 
 pub(crate) mod advice;
 pub mod cli;
-mod command;
+pub mod command;
 pub(crate) mod config;
 pub mod db;
 pub mod extract;
