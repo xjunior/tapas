@@ -57,6 +57,24 @@ INSERT INTO orders (user_id, total, placed_at)
   FROM generate_series(1, 300) u, generate_series(1, 3) k;
 "#;
 
+// Users 291-300 bring their managers 191-200, who bring 91-100.
+pub const SAMPLERS: &str = r#"
+samplers:
+  - table: countries
+    limit: all
+
+  - table: users
+    limit: all
+    where: id > 290
+    deps:
+      manager_id: users.id
+
+  - table: orders
+    limit: { since: placed_at }
+    of:
+      user_id: users.id
+"#;
+
 const URL: &str = "TAPAS_TEST_POSTGRES_URL";
 
 /// The URL of the test server, or nothing when the tests should skip. A missing URL fails under
