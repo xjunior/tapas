@@ -13,10 +13,6 @@ pub type Rows = Vec<Vec<Option<String>>>;
 ///
 /// Where the databases really differ, in a type's name or an error's words, this trait says so,
 /// so that no scenario asks which database it runs on.
-#[allow(
-    async_fn_in_trait,
-    reason = "the scenarios use it through generics, never `Send` bounds"
-)]
 pub trait Database: Sized {
     /// The scheme of the database's URLs, which is also how tapas names it in an error.
     const SCHEME: &'static str;
