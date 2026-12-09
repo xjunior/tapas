@@ -18,6 +18,15 @@ pub(crate) fn driver_cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
     mysql::errors::cause(link).or_else(|| postgres::errors::cause(link))
 }
 
+/// Whether `error` is a server saying it can't answer the query that asks what it is, because it
+/// lacks or refuses what the query reads. Any other failure, such as a lost connection, isn't.
+pub(crate) fn cannot_say_what_it_is(error: &anyhow::Error) -> bool {
+    let mut links = error.chain();
+    links.any(|link| {
+        mysql::errors::cannot_say_what_it_is(link) || postgres::errors::cannot_say_what_it_is(link)
+    })
+}
+
 /// The text of `link` with the row values it quotes hidden, when it's one of a driver's errors
 /// that quotes them, or an error of a database's row loop about a value.
 pub(crate) fn driver_text_without_values(link: &(dyn StdError + 'static)) -> Option<String> {

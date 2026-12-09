@@ -8,7 +8,7 @@ mod target;
 pub use file::SqlFile;
 pub(crate) use file::{Encoding, PartialFile, gzip};
 pub use sink::{
-    Checkpoint, Closed, Conflict, Create, Message, Outcome, Output, OutputStopped, Sink, Statement,
-    Transaction, WriterReport,
+    Checkpoint, Closed, Conflict, Create, Message, Opened, Outcome, Output, OutputStopped, Sink,
+    Statement, Transaction, WriterReport,
 };
 pub use target::Target;

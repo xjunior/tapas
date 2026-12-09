@@ -110,6 +110,8 @@ pub enum Catalog {
     PrimaryKeys,
     /// The definitions of the tables, for `--create` and `--force-create`.
     Definitions,
+    /// Which database the connection reached, to tell the target from the source.
+    Identity,
 }
 
 impl Display for Catalog {
@@ -120,6 +122,7 @@ impl Display for Catalog {
             Catalog::ForeignKeys => "the foreign keys",
             Catalog::PrimaryKeys => "the primary keys",
             Catalog::Definitions => "the table definitions for --create",
+            Catalog::Identity => "the identity",
         })
     }
 }

@@ -7,7 +7,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::{ColumnRef, Columns};
 use crate::db::Dialect;
+use crate::db::dialect::identity_query;
 use crate::db::endpoint::dialect_of;
+use crate::db::identity::Identity;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
@@ -241,6 +243,13 @@ impl Source {
             .map(|row| (text(row, 0), text(row, 1)))
             .collect();
         Ok(group_primary_keys(rows))
+    }
+
+    /// Asks the server which database the source's connections reach.
+    /// Nothing when it can't say.
+    pub(super) async fn identity(&self) -> Result<Option<Identity>> {
+        let query = identity_query(self.dialect());
+        Identity::from_answer(self.text_rows(query, Catalog::Identity).await)
     }
 
     /// Runs `query`, which reads `catalog`, on one of the database's connections, and returns its

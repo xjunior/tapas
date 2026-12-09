@@ -7,10 +7,12 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TaskHandle;
 
 use super::sink::{
-    Checkpoint, Closed, Message, Outcome, QUEUE, Statement, Stop, Transaction, WriterReport,
+    Checkpoint, Closed, Message, Opened, Outcome, QUEUE, Sink, Statement, Stop, Transaction,
+    WriterReport,
 };
+use crate::db::identity::refuse_same_server;
 use crate::db::session::{Refusal, Unwritten};
-use crate::db::{Dialect, Endpoint, Session, Side};
+use crate::db::{Endpoint, Session, Side, Source};
 use crate::interrupt::{Interrupt, Interrupted};
 use crate::report::{self, At, Note, ParsingUrl, Purpose, Step};
 use crate::sql;
@@ -91,23 +93,33 @@ pub struct Target {
 }
 
 impl Target {
-    /// Connects to the `dialect` database at `url`, which `place` names in errors, starts a
-    /// transaction, and starts the task that runs the INSERTs into `tables`. With `debug`, a
-    /// refused statement shows in full in the error. When `interrupt` fires, it finishes the
-    /// statement it runs, rolls back and stops. The task tells `report` what it does. Returns the
-    /// target and the sender to send statements through.
+    /// Connects to the database at `url`, of the dialect of `source`, which `place` names in
+    /// errors. Refuses it when it is the database `source` reads, before it runs anything that
+    /// writes. Then starts a transaction, and the task that runs the INSERTs into `tables`. With
+    /// `debug`, a refused statement shows in full in the error. When `interrupt` fires, it
+    /// finishes the statement it runs, rolls back and stops. The task tells `report` what it
+    /// does. Returns the target, the sender to send statements through, and what the
+    /// run has to note when a server couldn't say what it is.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn connect(
         url: &str,
-        dialect: Dialect,
+        source: &Source,
         place: TargetPlace,
         tables: &[&str],
         debug: bool,
         transaction: Transaction,
         mut interrupt: Interrupt,
         report: WriterReport,
-    ) -> Result<(Self, mpsc::Sender<Message>)> {
+    ) -> Result<Opened> {
+        let dialect = source.dialect();
         let mut session = Session::connect(dialect, url, Purpose::Writing).await?;
+        let unasked = match refuse_same_server(source, &mut session).await {
+            Ok(unasked) => unasked,
+            Err(error) => {
+                session.close().await;
+                return Err(error);
+            }
+        };
         session.start_writing().await?;
         let footer = if dialect.runs_footer() {
             String::from_utf8(sql::file_footer(dialect, tables))
@@ -183,15 +195,16 @@ impl Target {
                 Ended { written, committed }
             }
         });
-        Ok((
-            Self {
+        Ok(Opened {
+            sink: Sink::Database(Self {
                 task,
                 footer,
                 report,
                 stop,
-            },
+            }),
             sender,
-        ))
+            unasked,
+        })
     }
 
     /// Waits for every statement to run, then runs the footer and commits, or rolls back unless

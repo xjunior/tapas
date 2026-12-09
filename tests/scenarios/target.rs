@@ -1,5 +1,6 @@
 //! Writes a sample straight into a target database.
 
+use std::net::{Ipv6Addr, SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, process};
@@ -135,21 +136,69 @@ sanitize:
     finish::<D>(&base, name).await
 }
 
+/// What tapas says when the target is the database it reads.
+const TARGET_IS_SOURCE: &str =
+    "the target is the source database; tapas won't write into what it reads";
+
+/// The pairs of URLs that reach the database `name` on the test server at `base` through two
+/// spellings of its host, when it is on this machine: its address and its name, in either letter
+/// case, with a trailing dot, and over IPv6 where the server listens on it. A server elsewhere has
+/// none, which fails under CI.
+fn loopback_spellings<D: Database>(base: &str, name: &str) -> Result<Vec<(String, String)>> {
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    let credentials = base.strip_suffix(server).expect("the URL ends in its host");
+    let local = server
+        .rsplit_once(':')
+        .filter(|(host, _)| ["127.0.0.1", "localhost"].contains(host));
+    let Some((_, port)) = local else {
+        // Skipping these under CI would leave the check of two connected servers untested.
+        assert!(
+            env::var_os("CI").is_none(),
+            "the test server must be at 127.0.0.1 or localhost, with its port, in CI: {server}"
+        );
+        eprintln!("the test server isn't on this machine, skipping its other spellings");
+        return Ok(Vec::new());
+    };
+    let at = |host: &str| format!("{credentials}{host}:{port}/{name}");
+    let mut pairs = vec![
+        (at("127.0.0.1"), at("localhost")),
+        (at("localhost"), at("127.0.0.1")),
+        (at("127.0.0.1"), at("LOCALHOST")),
+        (at("localhost"), at("LOCALHOST")),
+        // Refused before anything connects, so the dotted name needn't resolve.
+        (at("localhost"), at("localhost.")),
+        (at("LOCALHOST."), at("localhost")),
+    ];
+    let ipv6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port.parse::<u16>()?));
+    if D::IPV6_HOSTS && TcpStream::connect_timeout(&ipv6, Duration::from_secs(2)).is_ok() {
+        pairs.push((at("127.0.0.1"), at("[::1]")));
+        pairs.push((at("[::1]"), at("localhost")));
+    }
+    pairs.extend(D::reordered_hosts(
+        &format!("{credentials}127.0.0.1:{port}"),
+        &format!("localhost:{port}"),
+        name,
+    ));
+    Ok(pairs)
+}
+
 pub async fn refuses_to_write_into_the_source_however_its_url_is_spelled<D: Database>() -> Result<()>
 {
     let Some(base) = D::url() else {
         return Ok(());
     };
-    let database = "tapas_same_source";
+    let (database, other) = ("tapas_same_source", "tapas_same_other");
     // A table with no key takes its own rows again, so a run that wrote into it would show.
+    let events = "CREATE TABLE events (name VARCHAR(100));";
     let mut source = D::create(
         &base,
         database,
-        "CREATE TABLE events (name VARCHAR(100)); INSERT INTO events VALUES ('a'), ('b'), ('c');",
+        &format!("{events} INSERT INTO events VALUES ('a'), ('b'), ('c');"),
     )
     .await?;
     let config = env::temp_dir().join(format!("tapas-same-source-{}.yml", process::id()));
-    fs::write(&config, "samplers:\n  - table: events\n    limit: all\n")?;
+    let samplers = "samplers:\n  - table: events\n    limit: all\n";
+    fs::write(&config, samplers)?;
     let url = format!("{base}/{database}");
     let server = base.rsplit('@').next().expect("the URL has a host");
     let mut spellings = vec![
@@ -158,30 +207,120 @@ pub async fn refuses_to_write_into_the_source_however_its_url_is_spelled<D: Data
         format!("{base}/{}", database.replace('_', "%5F")),
     ];
     spellings.extend(D::other_spellings(&base, database));
+    let mut pairs: Vec<(String, String)> = spellings
+        .into_iter()
+        .map(|target| (url.clone(), target))
+        .collect();
+    let loopback = loopback_spellings::<D>(&base, database)?;
+    pairs.extend(loopback.iter().cloned());
 
-    for target in spellings {
-        let output = tapas_command()
-            .arg(&config)
-            .args(["--source", &url, "--target", &target])
-            .output()?;
+    // What empties or drops the target's tables comes before any row, and is refused with them.
+    let prepared: [&[&str]; 3] = [&[], &["--truncate"], &["--force-create"]];
+    for (source_url, target) in &pairs {
+        for flags in prepared {
+            let output = tapas_command()
+                .arg(&config)
+                .args(["--source", source_url, "--target", target])
+                .args(flags)
+                .output()?;
+            assert_eq!(
+                (
+                    String::from_utf8_lossy(&output.stderr).as_ref(),
+                    output.status.code(),
+                    source.count("events").await?,
+                ),
+                (format!("Error: {TARGET_IS_SOURCE}\n").as_str(), Some(1), 3),
+                "what tapas said, its exit code and the source's rows, with --source \
+                 {source_url} --target {target} {flags:?}"
+            );
+        }
+    }
+
+    // Whatever calls the library is refused too, and another database of the same server, which
+    // only its other spelling could be mistaken for the source, takes the sample.
+    if let Some((source_url, target)) = loopback.first() {
+        let plan = || -> Result<Plan> { Plan::try_new(samplers.parse::<Config>()?, None) };
+        let options = || Options {
+            truncate: true,
+            ..Options::default()
+        };
+        let refused = tapas::command::run(
+            plan()?,
+            source_url,
+            1,
+            &Output::Database(target.clone()),
+            options(),
+        )
+        .await
+        .expect_err("the target is the source, spelled another way");
+        assert_eq!(refused.to_string(), TARGET_IS_SOURCE);
+        assert_eq!(source.count("events").await?, 3);
+
+        let mut copy = D::create(&base, other, events).await?;
+        let elsewhere = Output::Database(target.replace(database, other));
+        let rows_written =
+            tapas::command::run(plan()?, source_url, 1, &elsewhere, options()).await?;
+        assert_eq!(rows_written["events"], 3, "{source_url} into {elsewhere}");
         assert_eq!(
-            (
-                String::from_utf8_lossy(&output.stderr).as_ref(),
-                output.status.code(),
-                source.count("events").await?,
-            ),
-            (
-                "Error: the target is the source database; tapas won't write into what it reads\n",
-                Some(1),
-                3,
-            ),
-            "what tapas said, its exit code and the source's rows, with --target {target}"
+            (source.count("events").await?, copy.count("events").await?),
+            (3, 3)
         );
+        drop(copy);
+        D::drop_database(&base, other).await?;
     }
 
     fs::remove_file(&config)?;
     drop(source);
     D::drop_database(&base, database).await
+}
+
+pub async fn a_source_that_wont_say_what_it_is_is_told_from_the_target_by_its_url<D: Database>()
+-> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let (source, mut target) = databases::<D>(
+        &base,
+        "unnamed",
+        (USERS, "INSERT INTO users VALUES (1, 'ana');"),
+        USERS,
+    )
+    .await?;
+    let user = "tapas_unnamed";
+    let reader =
+        D::create_user_the_server_wont_name_itself_to(&base, "tapas_unnamed_source", user).await?;
+    if let Some(reader) = &reader {
+        let config = env::temp_dir().join(format!("tapas-unnamed-{}.yml", process::id()));
+        fs::write(&config, "samplers:\n  - table: users\n    limit: all\n")?;
+        let output = tapas_command()
+            .arg(&config)
+            .args(["--source", reader])
+            .args(["--target", &format!("{base}/tapas_unnamed_target")])
+            .output()?;
+        fs::remove_file(&config)?;
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        assert_eq!(target.count("users").await?, 1, "{said}");
+        // One line of the run's log, which shows no URL.
+        let notes: Vec<&str> = said
+            .lines()
+            .filter_map(|line| line.split_once("] couldn't ask "))
+            .map(|(_, note)| note)
+            .collect();
+        assert_eq!(
+            notes,
+            ["the source which database it is, so only the URLs told the target from the source"],
+            "{said}"
+        );
+    }
+
+    drop((source, target));
+    D::drop_database(&base, "tapas_unnamed_source").await?;
+    D::drop_database(&base, "tapas_unnamed_target").await?;
+    if reader.is_some() {
+        D::drop_user(&base, user).await?;
+    }
+    Ok(())
 }
 
 pub async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds<

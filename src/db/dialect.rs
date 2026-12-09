@@ -55,6 +55,10 @@ pub(crate) trait Syntax {
     /// the catalogs only, never a table. A table with no columns has one row, without a column.
     /// Rows come ordered by table, and by the column's position.
     const SCHEMA_QUERY: &'static str;
+    /// The query that says which database a connection reached, in one row: equal for two
+    /// connections to the same database on the same server, whatever host or route each took, and
+    /// different for any other two. A user with no privilege can run it.
+    const IDENTITY_QUERY: &'static str;
     /// The query that lists the columns of tables in the current database, split around the
     /// list of table names: name, type, and the most characters a value holds.
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]);
@@ -532,6 +536,15 @@ pub fn schema_query(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::MySql => MySql::SCHEMA_QUERY,
         Dialect::Postgres => Postgres::SCHEMA_QUERY,
+    }
+}
+
+/// Returns the query that says which database a connection reached, in one row: equal for two
+/// connections to the same database on the same server, and different for any other two.
+pub(crate) fn identity_query(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::MySql => MySql::IDENTITY_QUERY,
+        Dialect::Postgres => Postgres::IDENTITY_QUERY,
     }
 }
 

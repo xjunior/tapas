@@ -232,6 +232,7 @@ impl Database for Postgres {
         ("12", "holds bits, but `12` isn't made of 0s and 1s"),
         ("inf", "holds bits, but `inf` isn't made of 0s and 1s"),
     ];
+    const IPV6_HOSTS: bool = true;
 
     fn url() -> Option<String> {
         url()
@@ -252,6 +253,14 @@ impl Database for Postgres {
             // Without a database, Postgres connects to the one named after the user.
             format!("{scheme}://{name}@{server}"),
         ]
+    }
+
+    fn reordered_hosts(first: &str, second: &str, name: &str) -> Option<(String, String)> {
+        let (credentials, first) = first.rsplit_once('@').expect("the URL names a user");
+        Some((
+            format!("{credentials}@{first},{second}/{name}"),
+            format!("{credentials}@{second},{first}/{name}"),
+        ))
     }
 
     async fn connect(url: &str) -> Result<Self> {
@@ -300,6 +309,23 @@ impl Database for Postgres {
             .await?;
         let (_, host) = base.split_once('@').context("the test URL has a user")?;
         Ok(format!("postgres://{user}:pw@{host}/{name}"))
+    }
+
+    async fn create_user_the_server_wont_name_itself_to(
+        base: &str,
+        name: &str,
+        user: &str,
+    ) -> Result<Option<String>> {
+        let url = Self::create_user_who_cannot_read(base, name, user).await?;
+        // A function belongs to its database, so this ends with it.
+        connect(&format!("{base}/{name}"))
+            .await?
+            .batch_execute(&format!(
+                "GRANT SELECT ON ALL TABLES IN SCHEMA public TO {user}; \
+                 REVOKE EXECUTE ON FUNCTION pg_postmaster_start_time() FROM PUBLIC"
+            ))
+            .await?;
+        Ok(Some(url))
     }
 
     async fn drop_user(base: &str, user: &str) -> Result<()> {

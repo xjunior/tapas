@@ -6,16 +6,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use tokio::sync::mpsc;
 
 use super::prepared::Prepared;
-use crate::db::endpoint::{dialect_of, same_database};
+use crate::db::endpoint::dialect_of;
+use crate::db::identity::refuse_same_url;
 use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupt, Interrupted};
 use crate::output::tables::make_ready;
 use crate::output::{
-    Create, Message, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
+    Create, Opened, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
 };
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
@@ -31,7 +31,8 @@ use crate::tui::Tui;
 ///
 /// It guards the target, which is why [`run`] and its siblings check, and not only the command
 /// line: whatever calls them can't write into the source, into a database of another kind, or
-/// with fakes a re-run would change.
+/// with fakes a re-run would change. A target that is the source under another name passes here:
+/// only the servers can tell, so the output asks them as it opens, before it writes.
 fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, Side::Source)?;
@@ -43,9 +44,7 @@ fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> R
                  target of the same kind"
             );
         }
-        if same_database(source_url, target_url) {
-            bail!("the target is the source database; tapas won't write into what it reads");
-        }
+        refuse_same_url(source_url, target_url)?;
         if options.transaction == Transaction::Table
             && options.sanitize_seed.is_none()
             && plan.sanitize.uses_fakes()
@@ -173,9 +172,9 @@ async fn run_on(
     let counters = Arc::new(Counters::default());
     let opening = open_sink(
         &plan,
+        &source,
         &tables,
         output,
-        dialect,
         &options,
         &ctrl_c,
         WriterReport::new(
@@ -188,9 +187,14 @@ async fn run_on(
         opened = opening => opened,
         () = interrupt.first() => Err(Interrupted::default().into()),
     };
-    let (sink, sender) = match opened {
+    let Opened {
+        sink,
+        sender,
+        unasked,
+    } = match opened {
         Ok(opened) => opened,
         Err(error) => {
+            source.disconnect().await;
             close_display(display, board.as_deref(), false).await;
             return Err(error);
         }
@@ -207,6 +211,9 @@ async fn run_on(
         () = watch.closed() => Err(OutputStopped.into()),
     };
     let report = RunReport::new_with_progress(board.clone(), counters);
+    if let Some(unasked) = unasked {
+        report.log(&unasked.to_string());
+    }
     // Runs until the output finishes, so a writer still draining its queue or committing after
     // the extraction ended shows in the log.
     let heartbeat = report.heartbeat(options.heartbeat);
@@ -298,17 +305,17 @@ fn start_screen(
     }
 }
 
-/// Opens `output` for the plan's `tables`, with its writer telling `report` what it does.
-/// Returns the sink and the sender its statements go to.
+/// Opens `output` for the plan's `tables`, which `source` reads, with its writer telling `report`
+/// what it does.
 async fn open_sink(
     plan: &Plan,
+    source: &Source,
     tables: &[&str],
     output: &Output,
-    dialect: Dialect,
     options: &Options,
     ctrl_c: &CtrlC,
     report: WriterReport,
-) -> Result<(Sink, mpsc::Sender<Message>)> {
+) -> Result<Opened> {
     let sampler_tables: Vec<&str> = plan
         .samplers
         .iter()
@@ -316,7 +323,7 @@ async fn open_sink(
         .collect();
     Sink::open(
         output,
-        dialect,
+        source,
         tables,
         &sampler_tables,
         options.debug,
@@ -696,6 +703,34 @@ mod tests {
             !Path::new("never-written.sql.partial").exists(),
             "nothing is written"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refuses_the_source_as_its_target_before_it_connects() -> anyhow::Result<()> {
+        let plan = Plan::try_new(
+            "samplers:\n  - table: users\n    limit: all\n".parse()?,
+            None,
+        )?;
+        // No server has these names: reaching for one would be another error.
+        for (source, target) in [
+            ("mysql://db.invalid/shop", "mysql://DB.invalid./shop"),
+            ("postgres://db.invalid/shop", "postgres://DB.invalid./shop"),
+            (
+                "postgres://a.invalid,b.invalid/shop",
+                "postgres://b.invalid,a.invalid/shop",
+            ),
+        ] {
+            let output = Output::Database(target.to_string());
+            let error = run(plan.clone(), source, 1, &output, Options::default())
+                .await
+                .expect_err("the target is the source");
+            assert_eq!(
+                error.to_string(),
+                "the target is the source database; tapas won't write into what it reads",
+                "{source} into {target}"
+            );
+        }
         Ok(())
     }
 

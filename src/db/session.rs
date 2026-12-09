@@ -3,10 +3,12 @@
 use anyhow::{Context, Result};
 use mysql_async::Conn;
 
+use crate::db::dialect::identity_query;
+use crate::db::identity::Identity;
 use crate::db::mysql;
 use crate::db::postgres::{self, Connected};
 use crate::db::{Dialect, Endpoint, Side};
-use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
+use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::sql;
 
 /// One connection that runs statements on the target: a database being written, or one
@@ -77,6 +79,17 @@ impl Session {
             }
         };
         rows.at(|| self.at(step))
+    }
+
+    /// Asks the server which database the connection reached.
+    /// Nothing when it can't say.
+    pub(super) async fn identity(&mut self) -> Result<Option<Identity>> {
+        let dialect = match &self.connection {
+            Connection::MySql(_) => Dialect::MySql,
+            Connection::Postgres(_) => Dialect::Postgres,
+        };
+        let step = Step::Catalog(Catalog::Identity);
+        Identity::from_answer(self.text_rows(identity_query(dialect), step).await)
     }
 
     /// Returns the first column of every row `query`, the work of `step`, returns, leaving out

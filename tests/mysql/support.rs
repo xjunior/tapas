@@ -187,6 +187,8 @@ impl Database for MySql {
             "holds a number kept as bits, but `bits` isn't a finite number",
         ),
     ];
+    // The driver looks `[::1]` up as a name, brackets and all, and finds no such host.
+    const IPV6_HOSTS: bool = false;
 
     fn url() -> Option<String> {
         url()
@@ -195,6 +197,10 @@ impl Database for MySql {
     fn other_spellings(base: &str, name: &str) -> Vec<String> {
         // An option of the connection says nothing about where the database is.
         vec![format!("{base}/{name}?tcp_keepalive=30000")]
+    }
+
+    fn reordered_hosts(_first: &str, _second: &str, _name: &str) -> Option<(String, String)> {
+        None
     }
 
     async fn connect(url: &str) -> Result<Self> {
@@ -256,6 +262,15 @@ impl Database for MySql {
         connection.disconnect().await?;
         let (_, host) = base.split_once('@').context("the test URL has a user")?;
         Ok(format!("mysql://{user}:pw@{host}/{name}"))
+    }
+
+    async fn create_user_the_server_wont_name_itself_to(
+        _base: &str,
+        _name: &str,
+        _user: &str,
+    ) -> Result<Option<String>> {
+        // Every user reads the server's variables.
+        Ok(None)
     }
 
     async fn drop_user(base: &str, user: &str) -> Result<()> {

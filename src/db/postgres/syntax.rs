@@ -46,6 +46,10 @@ impl Syntax for Postgres {
          WHERE c.relnamespace = current_schema()::regnamespace \
          AND c.relkind IN ('r', 'p') AND NOT c.relispartition \
          ORDER BY c.relname, a.attnum";
+    // No two servers start in the same microsecond, and a server restored from another's backup
+    // starts at its own. As seconds, so the session's time zone doesn't change how it reads.
+    const IDENTITY_QUERY: &'static str = "SELECT extract(epoch FROM pg_postmaster_start_time()), oid \
+         FROM pg_database WHERE datname = current_database()";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT table_name, column_name, data_type, character_maximum_length \
           FROM information_schema.columns \
