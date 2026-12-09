@@ -14,17 +14,18 @@ Base: Rust Style Guide + API Guidelines (API rules = strong advice here; prefer 
 - Avoid `Rc`/`Arc` unless alternative is much worse. Borrow over `.clone()`.
 - Params: `&T`, `&[T]`, `&str`, `Option<&T>`; never `&Box<T>`, `&Vec<T>`, `&String`, `&Option<T>`.
 - Returning `Vec`/taking `&[T]` is fine; no `impl Into<T>` params.
-- Non-obvious bool param → enum, else `/* name */` comment at call site.
+- Non-obvious bool param → enum, else `/* name */` comment at call site. Never reduce an existing enum to a `bool` to pass it.
 - Errors: `Option` = obvious failure; `Result` = caller needs detail; `panic!` = bug/invariant only.
 
 ## Types/traits
-- Newtype over alias when semantics differ. Named fields over tuples (except 1-field newtype, very local).
+- Newtype over alias when semantics differ. Ids and indexes are newtypes (`SamplerId`, `CycleId`), never a bare `usize` in a signature. Named fields over tuples (except 1-field newtype, very local).
 - `#[derive]` when possible. Std traits over ad-hoc methods (`FromStr`, not just `from_str`).
 - Generics/`impl Trait` over `dyn` (unless code size). Traits only for generics, `impl`/`dyn` use, or extension (`FooExt`); not for grouping code.
 - `Clone` on most types (not external resources). `Copy` if it'll stay `Copy`. `Default` if `new()` or natural default. `PartialEq`/`PartialOrd` unless `Eq`/`Ord` needed. Map keys: `Hash + Eq` (+ `Ord`).
 - Important `From` impl → also `new`/`from_foo` constructor. Option-bag structs: impl `Default`.
 
 ## Naming
+- One meaning per name, crate-wide: grep before naming a type or fn. If the name is taken, pick one that says the role (`PoolArgs`, not a second `Pool`; `Job`, not a second `Unit`). The twins in `db/mysql/` and `db/postgres/` share names on purpose.
 - `as_`/`to_`/`into_` per std `self` convention.
 - Constructors: `new`, `new_with_foo`, `try_new` (fallible), `from_foo` (+ `From`).
 - Accessors: `foo()` (get), `foo_mut()`, `set_foo(T)`, `take_foo()`, `replace_foo(T)`, `with_foo(|x|)`.

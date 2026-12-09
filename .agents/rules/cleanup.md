@@ -5,7 +5,7 @@ Each change looks at the code it touches and the code right around it, and leave
 ## Look for
 - Code made dead or redundant by the change: unused functions, fields, variants, imports, config keys, and branches that can't happen any more.
 - Duplication that the change adds or exposes. Pull it into one place once there are two real copies, not before.
-- Names, docs, comments, error messages, `--help` text, `README.md` and `docs/` that no longer describe what the code does.
+- Names, docs, comments, error messages, `--help` text, `README.md`, `docs/` and these rule files that no longer describe what the code does. When a path or function they name moves or is renamed, update them in the same PR.
 - Clones, allocations and conversions on the changed path that now have no reason to be there (see `performance.md`).
 - Existing code near the change that breaks `style-guide.md`.
 

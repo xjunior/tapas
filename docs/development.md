@@ -123,7 +123,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `main` | The binary: parses the arguments and hands them to `command::dispatch`. At exit it waits at most half a second for blocking work a failed run cut off, such as a hostname lookup, so Ctrl+C doesn't wait for the resolver. |
 
 The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `since`, `advice`, `duration` and `report`, and in
-`db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
+`db` the files `dialect.rs`, `timeouts.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`architecture.md`](../.agents/rules/architecture.md) asks. `config`
 still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
 their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
 however the path is written: `crate::extract`, `use crate::{extract, output}`, `super::` up to the root, or an alias
@@ -314,7 +314,8 @@ must not contain.
 ## Rules
 
 Code, tests and docs follow the rules in [`.agents/rules/`](../.agents/rules): the style guide, tests first,
-cleanup, performance, design and documentation. `.claude` links to `.agents`, so Claude Code reads the same rules.
+cleanup, performance, design, architecture and documentation. `.claude` links to `.agents`, so Claude Code reads the
+same rules.
 
 ## Benchmark
 
