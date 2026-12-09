@@ -70,3 +70,8 @@ async fn an_empty_schema_has_nothing_to_sanitize_and_says_which_schema_tapas_rea
 async fn a_dry_run_prints_the_sql_and_changes_nothing() -> Result<()> {
     sanitize_command::a_dry_run_prints_the_sql_and_changes_nothing::<Postgres>().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slice_rows_sets_the_rows_of_each_update() -> Result<()> {
+    sanitize_command::slice_rows_sets_the_rows_of_each_update::<Postgres>().await
+}
