@@ -56,15 +56,18 @@ impl KeyMemory {
         }
     }
 
-    /// Remembers the values that children read from a named sampler's own rows, from every row of
-    /// `batch`, even rows another sampler of the table already wrote. `tuple` is scratch space for
-    /// composite keys.
+    /// Remembers the values that children read from a named sampler's own rows, when `keep` says
+    /// the rows are a named sampler's, from every row of `batch`, even rows another sampler of the
+    /// table already wrote. `tuple` is scratch space for composite keys.
     pub(super) fn remember_named(
         &self,
-        named: &NamedKeep<'_>,
+        keep: &Keep<'_>,
         batch: &[Vec<Vec<u8>>],
         tuple: &mut Vec<u8>,
     ) {
+        let Some(named) = &keep.named else {
+            return;
+        };
         let mut state = lock(&self.named[named.name]);
         for row in batch {
             for column in &named.columns {

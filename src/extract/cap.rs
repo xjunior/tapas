@@ -1,5 +1,6 @@
 //! The cap on the rows a run writes, across all tables.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,6 +29,21 @@ impl RowCap {
             Some(max) if total > max => Err(total),
             Some(_) | None => Ok(()),
         }
+    }
+
+    /// Counts `rows` more written rows. Once the total is over the cap, fails naming the table
+    /// with the most rows among the counts `tables` returns, which it asks for only then, so
+    /// locking every table costs nothing on the way there.
+    pub(super) fn count<'name>(
+        &self,
+        rows: u64,
+        tables: impl FnOnce() -> BTreeMap<&'name str, u64>,
+    ) -> Result<()> {
+        let Err(written) = self.add(rows) else {
+            return Ok(());
+        };
+        let max = self.max.expect("only a run with a cap goes over it");
+        Err(too_many_rows(written, max, tables().into_iter()))
     }
 }
 

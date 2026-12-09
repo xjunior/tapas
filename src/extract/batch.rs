@@ -8,7 +8,6 @@ use anyhow::{Result, anyhow};
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::Extraction;
-use super::cap::too_many_rows;
 use super::memory::{Keep, KeptColumn, NamedKeep};
 use super::query::WriterWait;
 use crate::config::Columns;
@@ -108,18 +107,63 @@ impl<'query> Batcher<'query> {
         if let Some(query) = self.query {
             query.add_rows(batch.len() as u64);
         }
-        let statement = build_statement(
-            self.context,
-            self.index,
-            self.table,
-            &self.names,
-            &self.keep,
-            &self.sanitize,
-            batch,
-        )?;
-        match statement {
+        match self.build_statement(batch)? {
             Some(statement) => self.queue(statement).await,
             None => Ok(()),
+        }
+    }
+
+    /// Turns `batch` into one INSERT: remembers a named sampler's keys, keeps the rows the table
+    /// doesn't have yet and remembers theirs, reports them, counts them against the cap,
+    /// sanitizes them and writes the INSERT. Returns nothing when no row is left.
+    fn build_statement(&self, batch: Vec<Vec<Vec<u8>>>) -> Result<Option<Statement>> {
+        let Extraction {
+            memory,
+            report,
+            outbox,
+            ..
+        } = self.context;
+        // Reused for every composite key of the batch.
+        let mut tuple: Vec<u8> = Vec::new();
+        memory.remember_named(&self.keep, &batch, &mut tuple);
+        let returned = batch.len() as u64;
+        let mut rows = memory.keep_new(self.table, &self.keep, batch, &mut tuple);
+        report.wrote(self.index, returned, rows.len() as u64);
+        outbox
+            .cap
+            .count(rows.len() as u64, || memory.rows_by_table())?;
+        // After dedupe and keys, which need the original values, and only for rows that are written.
+        sanitize(&self.sanitize, &mut rows);
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.insert(&rows)))
+    }
+
+    /// Writes the INSERT of `rows`, which does what `--on-conflict` says with a row the table
+    /// already has.
+    fn insert(&self, rows: &[Vec<Vec<u8>>]) -> Statement {
+        let context = self.context;
+        let on_conflict = match context.options.on_conflict {
+            Conflict::Fail => OnConflict::Fail,
+            Conflict::Skip => OnConflict::Skip,
+            Conflict::Update => OnConflict::Update {
+                key: context
+                    .primary_keys
+                    .get(self.table)
+                    .map_or(&[], Vec::as_slice),
+            },
+        };
+        Statement {
+            sql: sql::insert(
+                context.source.dialect(),
+                self.table,
+                &self.names,
+                rows,
+                on_conflict,
+            ),
+            sampler: Some(self.index),
+            rows: rows.len(),
         }
     }
 
@@ -195,62 +239,13 @@ fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize>
     positions.unwrap_or_default()
 }
 
-/// Turns the `batch` of sampler `index`'s rows into one INSERT. Drops the rows the table already
-/// has, remembers the values the table's children need, and replaces the sanitized values. Returns
-/// nothing when no row is left.
-fn build_statement(
-    context: &Extraction,
-    index: SamplerId,
-    table: &str,
-    names: &[String],
-    keep: &Keep<'_>,
-    sanitize: &Placed<'_>,
-    batch: Vec<Vec<Vec<u8>>>,
-) -> Result<Option<Statement>> {
-    // Reused for every composite key of the batch.
-    let mut tuple: Vec<u8> = Vec::new();
-
-    // A named sampler's keys come from every row it returned, even rows another sampler of the
-    // table already wrote.
-    if let Some(named) = &keep.named {
-        context.memory.remember_named(named, &batch, &mut tuple);
+/// Replaces the values `sanitize` covers in each of `rows`.
+fn sanitize(sanitize: &Placed<'_>, rows: &mut [Vec<Vec<u8>>]) {
+    if sanitize.is_empty() {
+        return;
     }
-
-    let returned = batch.len() as u64;
-    let mut rows = context.memory.keep_new(table, keep, batch, &mut tuple);
-    context.report.wrote(index, returned, rows.len() as u64);
-    if let Err(written) = context.outbox.cap.add(rows.len() as u64) {
-        let max = context
-            .options
-            .max_rows
-            .expect("only a run with a cap goes over it");
-        // Only on the way out, so locking each table here costs nothing on the hot path.
-        let counts = context.memory.rows_by_table();
-        return Err(too_many_rows(written, max, counts.into_iter()));
+    let mut scratch = Scratch::default();
+    for row in rows {
+        sanitize.apply(row, &mut scratch);
     }
-
-    // After dedupe and keys, which need the original values, and only for rows that are written.
-    if !sanitize.is_empty() {
-        let mut scratch = Scratch::default();
-        for row in &mut rows {
-            sanitize.apply(row, &mut scratch);
-        }
-    }
-
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let on_conflict = match context.options.on_conflict {
-        Conflict::Fail => OnConflict::Fail,
-        Conflict::Skip => OnConflict::Skip,
-        Conflict::Update => OnConflict::Update {
-            key: context.primary_keys.get(table).map_or(&[], Vec::as_slice),
-        },
-    };
-    let sql = sql::insert(context.source.dialect(), table, names, &rows, on_conflict);
-    Ok(Some(Statement {
-        sql,
-        sampler: Some(index),
-        rows: rows.len(),
-    }))
 }
