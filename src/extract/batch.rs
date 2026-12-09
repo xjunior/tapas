@@ -1,6 +1,6 @@
 //! Gathers a query's rows into batches and turns each batch into an INSERT statement.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem;
 use std::time::Instant;
 
@@ -9,11 +9,10 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::Extraction;
 use super::cap::too_many_rows;
-use super::memory::{Keep, KeptColumn, NamedKeep, identity_hash, remember};
+use super::memory::{Keep, KeptColumn, NamedKeep};
 use super::query::WriterWait;
 use crate::config::Columns;
 use crate::db::source::RowSink;
-use crate::lock::lock;
 use crate::output::{Conflict, Message, OutputStopped, Statement};
 use crate::plan::SamplerId;
 use crate::progress::activity::QueryTicket;
@@ -214,40 +213,12 @@ fn build_statement(
     // A named sampler's keys come from every row it returned, even rows another sampler of the
     // table already wrote.
     if let Some(named) = &keep.named {
-        let mut state = lock(&context.memory.named[named.name]);
-        for row in &batch {
-            for column in &named.columns {
-                let keys = state
-                    .keys
-                    .get_mut(column.columns)
-                    .expect("a named sampler's state has a key set per kept column");
-                remember(keys, row, &column.positions, &mut tuple);
-            }
-        }
+        context.memory.remember_named(named, &batch, &mut tuple);
     }
 
     let returned = batch.len() as u64;
-    let mut rows = {
-        let dedupe = context.plan.tables[table].dedupe;
-        let mut state = lock(&context.memory.tables[table]);
-        let mut rows = Vec::with_capacity(batch.len());
-        for row in batch {
-            if dedupe && !state.seen.insert(identity_hash(&row, &keep.identity)) {
-                continue;
-            }
-            for column in &keep.table {
-                let keys = state
-                    .keys
-                    .get_mut(column.columns)
-                    .expect("a table's state has a key set per kept column");
-                remember(keys, &row, &column.positions, &mut tuple);
-            }
-            rows.push(row);
-        }
-        state.rows += rows.len() as u64;
-        context.progress.add_rows(rows.len() as u64);
-        rows
-    };
+    let mut rows = context.memory.keep_new(table, keep, batch, &mut tuple);
+    context.progress.add_rows(rows.len() as u64);
     if let Some(board) = &context.board {
         board.wrote(index, returned, rows.len() as u64);
     }
@@ -257,12 +228,7 @@ fn build_statement(
             .max_rows
             .expect("only a run with a cap goes over it");
         // Only on the way out, so locking each table here costs nothing on the hot path.
-        let counts: BTreeMap<&str, u64> = context
-            .memory
-            .tables
-            .iter()
-            .map(|(name, state)| (name.as_str(), lock(state).rows))
-            .collect();
+        let counts = context.memory.rows_by_table();
         return Err(too_many_rows(written, max, counts.into_iter()));
     }
 

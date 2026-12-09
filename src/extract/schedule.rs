@@ -12,7 +12,6 @@ use tokio::task::JoinSet;
 use super::query::{Chunk, run_query};
 use super::{Extraction, log};
 use crate::config::Sampler;
-use crate::lock::lock;
 use crate::output::{Checkpoint, Message, OutputStopped};
 use crate::plan::{CycleId, SamplerId};
 use crate::sql::{self, Allowed, Dep};
@@ -209,10 +208,7 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
 
 #[must_use]
 fn cycle_rows(context: &Extraction, members: &[String]) -> u64 {
-    members
-        .iter()
-        .map(|table| lock(&context.memory.tables[table]).rows)
-        .sum()
+    members.iter().map(|table| context.memory.rows(table)).sum()
 }
 
 /// Returns the values each dep of sampler `index` allows right now. With `cursors`, a sampler
@@ -240,21 +236,15 @@ fn current_deps(
                     allowed: Allowed::AnyValue,
                 };
             }
-            let state = match context.memory.named.get(&parent.table) {
-                Some(named) => lock(named),
-                None => lock(&context.memory.tables[&parent.table]),
-            };
-            let keys = &state.keys[&parent.columns];
-            let from = match cursors.as_deref_mut() {
+            let cursor = match cursors.as_deref_mut() {
                 Some(cursors) if cycle_deps == [&columns] => {
-                    let cursor = cursors.entry(index).or_insert(0);
-                    mem::replace(cursor, keys.found())
+                    Some(cursors.entry(index).or_insert(0))
                 }
-                _ => 0,
+                _ => None,
             };
             Dep {
                 columns,
-                allowed: Allowed::Values(keys.values_from(from)),
+                allowed: Allowed::Values(context.memory.values(parent, cursor)),
             }
         })
         .collect()
@@ -281,8 +271,7 @@ fn skip_requested(context: &Extraction, sampler: &Sampler, deps: &mut [Dep]) {
     ] = deps
     {
         let asked = mem::take(values);
-        let mut requested = lock(&context.memory.requested);
-        *values = requested.unasked(&sampler.table, columns, asked);
+        *values = context.memory.unasked(&sampler.table, columns, asked);
     }
 }
 

@@ -18,7 +18,6 @@ use self::cap::RowCap;
 use self::memory::KeyMemory;
 use self::schedule::{Job, Started, send_checkpoint, start_ready};
 use crate::db::source::Source;
-use crate::lock::lock;
 use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
@@ -287,7 +286,7 @@ pub async fn extract(
             Job::Checkpoint => continue,
         };
         for &table in &finished_tables {
-            let rows = lock(&context.memory.tables[table]).rows;
+            let rows = context.memory.rows(table);
             log(&context, &format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
@@ -297,11 +296,11 @@ pub async fn extract(
         start_ready(&context, &done, &mut started, &mut running);
     }
 
-    let mut rows = BTreeMap::new();
-    for (name, state) in &context.memory.tables {
-        rows.insert(name.clone(), lock(state).rows);
-    }
-    Ok(rows)
+    let rows = context.memory.rows_by_table();
+    Ok(rows
+        .into_iter()
+        .map(|(name, rows)| (name.to_string(), rows))
+        .collect())
 }
 
 /// Reads the primary keys of the tables that need them: the ones that drop duplicate rows, which

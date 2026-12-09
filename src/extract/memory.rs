@@ -2,23 +2,28 @@
 //! table already has, and the values each query already asked for.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem;
 use std::sync::Mutex;
 
 use hashbrown::{HashTable, hash_table};
 use xxhash_rust::xxh3;
 
-use crate::config::Columns;
+use crate::config::{ColumnRef, Columns};
+use crate::lock::lock;
 use crate::plan::Plan;
 use crate::sql;
 
 /// What a run remembers between queries: per table, the values its children need and the rows it
 /// already has; per named sampler, the values of its own rows; and the values each query already
 /// asked for.
+///
+/// It takes its own locks, and none of its methods is `async`, so no lock is ever held across an
+/// `.await`, a query or a channel send.
 pub(super) struct KeyMemory {
-    pub(super) tables: HashMap<String, Mutex<TableState>>,
+    tables: HashMap<String, Mutex<TableState>>,
     /// Keys of named samplers' own rows; only `keys` is used.
-    pub(super) named: HashMap<String, Mutex<TableState>>,
-    pub(super) requested: Mutex<Requested>,
+    named: HashMap<String, Mutex<TableState>>,
+    requested: Mutex<Requested>,
 }
 
 impl KeyMemory {
@@ -29,7 +34,10 @@ impl KeyMemory {
             .tables
             .iter()
             .map(|(name, table)| {
-                let state = TableState::new_with_keys(&table.keep);
+                let state = TableState {
+                    dedupe: table.dedupe,
+                    ..TableState::new_with_keys(&table.keep)
+                };
                 (name.clone(), Mutex::new(state))
             })
             .collect();
@@ -46,6 +54,105 @@ impl KeyMemory {
             named,
             requested: Mutex::default(),
         }
+    }
+
+    /// Remembers the values that children read from a named sampler's own rows, from every row of
+    /// `batch`, even rows another sampler of the table already wrote. `tuple` is scratch space for
+    /// composite keys.
+    pub(super) fn remember_named(
+        &self,
+        named: &NamedKeep<'_>,
+        batch: &[Vec<Vec<u8>>],
+        tuple: &mut Vec<u8>,
+    ) {
+        let mut state = lock(&self.named[named.name]);
+        for row in batch {
+            for column in &named.columns {
+                let keys = state
+                    .keys
+                    .get_mut(column.columns)
+                    .expect("a named sampler's state has a key set per kept column");
+                remember(keys, row, &column.positions, tuple);
+            }
+        }
+    }
+
+    /// Drops the rows of `batch` that `table` already has, when it drops duplicates, remembers
+    /// the values `keep` names in the rest, and counts them. Returns the rows left, in order. It
+    /// takes one lock and makes one pass. `tuple` is scratch space for composite keys.
+    #[must_use]
+    pub(super) fn keep_new(
+        &self,
+        table: &str,
+        keep: &Keep<'_>,
+        batch: Vec<Vec<Vec<u8>>>,
+        tuple: &mut Vec<u8>,
+    ) -> Vec<Vec<Vec<u8>>> {
+        let mut state = lock(&self.tables[table]);
+        let TableState {
+            keys,
+            seen,
+            rows: written,
+            dedupe,
+        } = &mut *state;
+        let mut rows = Vec::with_capacity(batch.len());
+        for row in batch {
+            if *dedupe && !seen.insert(identity_hash(&row, &keep.identity)) {
+                continue;
+            }
+            for column in &keep.table {
+                let keys = keys
+                    .get_mut(column.columns)
+                    .expect("a table's state has a key set per kept column");
+                remember(keys, &row, &column.positions, tuple);
+            }
+            rows.push(row);
+        }
+        *written += rows.len() as u64;
+        rows
+    }
+
+    /// Returns the values found so far in the columns `parent` reads, from its table or named
+    /// sampler. With a `cursor`, returns only the values found since it, and moves it past them.
+    #[must_use]
+    pub(super) fn values(&self, parent: &ColumnRef, cursor: Option<&mut usize>) -> Vec<Vec<u8>> {
+        let state = match self.named.get(&parent.table) {
+            Some(named) => lock(named),
+            None => lock(&self.tables[&parent.table]),
+        };
+        let keys = &state.keys[&parent.columns];
+        let from = match cursor {
+            Some(cursor) => mem::replace(cursor, keys.found()),
+            None => 0,
+        };
+        keys.values_from(from)
+    }
+
+    /// Returns the `values` no earlier call asked `table` for in `columns`, once each, and
+    /// remembers them as asked.
+    #[must_use]
+    pub(super) fn unasked(
+        &self,
+        table: &str,
+        columns: &Columns,
+        values: Vec<Vec<u8>>,
+    ) -> Vec<Vec<u8>> {
+        lock(&self.requested).unasked(table, columns, values)
+    }
+
+    /// Returns how many rows `table` has written.
+    #[must_use]
+    pub(super) fn rows(&self, table: &str) -> u64 {
+        lock(&self.tables[table]).rows
+    }
+
+    /// Returns how many rows each table has written, by name.
+    #[must_use]
+    pub(super) fn rows_by_table(&self) -> BTreeMap<&str, u64> {
+        self.tables
+            .iter()
+            .map(|(name, state)| (name.as_str(), lock(state).rows))
+            .collect()
     }
 }
 
@@ -132,18 +239,20 @@ fn nth<'bytes>(bytes: &'bytes [u8], ends: &[usize], position: usize) -> &'bytes 
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct TableState {
+struct TableState {
     /// Literals of the values extracted so far, per kept column.
-    pub(super) keys: BTreeMap<Columns, KeySet>,
+    keys: BTreeMap<Columns, KeySet>,
     /// Hashes of rows written so far, for tables with more than one sampler.
-    pub(super) seen: HashSet<u128>,
-    pub(super) rows: u64,
+    seen: HashSet<u128>,
+    rows: u64,
+    /// Whether the same row can come back twice, so rows already in `seen` are dropped.
+    dedupe: bool,
 }
 
 impl TableState {
     /// Starts with no rows, keeping the values of `columns`.
     #[must_use]
-    pub(super) fn new_with_keys(columns: &BTreeSet<Columns>) -> Self {
+    fn new_with_keys(columns: &BTreeSet<Columns>) -> Self {
         let keys: BTreeMap<Columns, KeySet> = columns
             .iter()
             .map(|column| (column.clone(), KeySet::default()))
@@ -215,7 +324,7 @@ pub(super) fn remember(
 /// Hashes the values that tell a row apart: the ones at `identity`, or every value when it is
 /// empty.
 #[must_use]
-pub(super) fn identity_hash(row: &[Vec<u8>], identity: &[usize]) -> u128 {
+fn identity_hash(row: &[Vec<u8>], identity: &[usize]) -> u128 {
     if identity.is_empty() {
         row_hash(row)
     } else {
