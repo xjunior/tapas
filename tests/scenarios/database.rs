@@ -84,6 +84,10 @@ pub trait Database: Sized {
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.
     fn url() -> Option<String>;
 
+    /// The other ways a URL names the database `name` on the server at `base`, besides
+    /// `{base}/{name}`: each is that same database, as this kind of server reads its URLs.
+    fn other_spellings(base: &str, name: &str) -> Vec<String>;
+
     /// Connects to the database at `url`.
     async fn connect(url: &str) -> Result<Self>;
 

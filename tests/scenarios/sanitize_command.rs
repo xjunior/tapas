@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::{env, fs, process};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use tapas::output::Transaction;
 use tapas::report::{Values, render};
@@ -585,6 +585,57 @@ pub async fn a_dry_run_prints_the_sql_and_changes_nothing<D: Database>() -> Resu
         ))
         .await?,
         0
+    );
+    db.finish().await
+}
+
+pub async fn slice_rows_sets_the_rows_of_each_update<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else { return Ok(()) };
+    let db = Fixture::<D>::with(
+        &base,
+        "slices",
+        "CREATE TABLE users (id INT PRIMARY KEY, email VARCHAR(100));
+         INSERT INTO users VALUES (1, 'ana@corp.com'), (2, 'bo@corp.com'), (3, 'cy@corp.com');",
+    )
+    .await?;
+    let rules = config(
+        "slices",
+        "sanitize:\n  tables:\n    users:\n      email: { fake: email }\n",
+    )?;
+    // What follows each UPDATE's one assignment: the keys of its slice.
+    let slices = |flags: &[&str]| -> Result<Vec<String>> {
+        let output = tapas_command()
+            .args(["sanitize", &rules, "--dry-run", "--target", &db.url])
+            .args(flags)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let sql = String::from_utf8(output.stdout)?;
+        let updates = sql.lines().filter(|line| line.starts_with("UPDATE "));
+        Ok(updates
+            .filter_map(|update| update.rsplit_once(" END"))
+            .map(|(_, slice)| slice.to_string())
+            .collect())
+    };
+    let id = format!("{quote}id{quote}", quote = D::QUOTE);
+
+    assert_eq!(
+        slices(&["--slice-rows", "2"])?,
+        [format!(" WHERE {id} <= 2;"), format!(" WHERE {id} > 2;")]
+    );
+    assert_eq!(slices(&[])?, [";"], "50000 rows by default");
+    assert_eq!(
+        slices(&["--slice-rows", "0"])?,
+        [
+            format!(" WHERE {id} <= 1;"),
+            format!(" WHERE {id} > 1 AND {id} <= 2;"),
+            format!(" WHERE {id} > 2 AND {id} <= 3;"),
+            format!(" WHERE {id} > 3;"),
+        ],
+        "an UPDATE needs a row, so 0 means 1"
     );
     db.finish().await
 }

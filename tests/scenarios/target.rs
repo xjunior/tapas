@@ -135,6 +135,55 @@ sanitize:
     finish::<D>(&base, name).await
 }
 
+pub async fn refuses_to_write_into_the_source_however_its_url_is_spelled<D: Database>() -> Result<()>
+{
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let database = "tapas_same_source";
+    // A table with no key takes its own rows again, so a run that wrote into it would show.
+    let mut source = D::create(
+        &base,
+        database,
+        "CREATE TABLE events (name VARCHAR(100)); INSERT INTO events VALUES ('a'), ('b'), ('c');",
+    )
+    .await?;
+    let config = env::temp_dir().join(format!("tapas-same-source-{}.yml", process::id()));
+    fs::write(&config, "samplers:\n  - table: events\n    limit: all\n")?;
+    let url = format!("{base}/{database}");
+    let server = base.rsplit('@').next().expect("the URL has a host");
+    let mut spellings = vec![
+        url.clone(),
+        format!("{}://someone:else@{server}/{database}", D::SCHEME),
+        format!("{base}/{}", database.replace('_', "%5F")),
+    ];
+    spellings.extend(D::other_spellings(&base, database));
+
+    for target in spellings {
+        let output = tapas_command()
+            .arg(&config)
+            .args(["--source", &url, "--target", &target])
+            .output()?;
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&output.stderr).as_ref(),
+                output.status.code(),
+                source.count("events").await?,
+            ),
+            (
+                "Error: the target is the source database; tapas won't write into what it reads\n",
+                Some(1),
+                3,
+            ),
+            "what tapas said, its exit code and the source's rows, with --target {target}"
+        );
+    }
+
+    fs::remove_file(&config)?;
+    drop(source);
+    D::drop_database(&base, database).await
+}
+
 pub async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds<
     D: Database,
 >() -> Result<()> {

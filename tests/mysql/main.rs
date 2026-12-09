@@ -22,6 +22,7 @@ mod reach;
 mod references;
 mod repeated_requests;
 mod rerun;
+mod run_flags;
 mod sanitize;
 mod sanitize_blanks;
 mod sanitize_command;

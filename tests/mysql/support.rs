@@ -169,6 +169,11 @@ impl Database for MySql {
         url()
     }
 
+    fn other_spellings(base: &str, name: &str) -> Vec<String> {
+        // An option of the connection says nothing about where the database is.
+        vec![format!("{base}/{name}?tcp_keepalive=30000")]
+    }
+
     async fn connect(url: &str) -> Result<Self> {
         Ok(Self(connect(url).await?))
     }

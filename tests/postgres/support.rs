@@ -232,6 +232,23 @@ impl Database for Postgres {
         url()
     }
 
+    fn other_spellings(base: &str, name: &str) -> Vec<String> {
+        let (scheme, rest) = base.split_once("://").expect("the URL has a scheme");
+        let other_scheme = match scheme {
+            "postgres" => "postgresql",
+            _ => "postgres",
+        };
+        let server = base.rsplit('@').next().expect("the URL has a host");
+        vec![
+            format!("{other_scheme}://{rest}/{name}"),
+            // An option of the connection says nothing about where the database is.
+            format!("{base}/{name}?connect_timeout=5"),
+            format!("{base}?dbname={name}"),
+            // Without a database, Postgres connects to the one named after the user.
+            format!("{scheme}://{name}@{server}"),
+        ]
+    }
+
     async fn connect(url: &str) -> Result<Self> {
         Ok(Self(connect(url).await?))
     }

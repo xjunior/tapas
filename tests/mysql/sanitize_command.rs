@@ -72,6 +72,11 @@ async fn a_dry_run_prints_the_sql_and_changes_nothing() -> Result<()> {
     sanitize_command::a_dry_run_prints_the_sql_and_changes_nothing::<MySql>().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn slice_rows_sets_the_rows_of_each_update() -> Result<()> {
+    sanitize_command::slice_rows_sets_the_rows_of_each_update::<MySql>().await
+}
+
 /// A MySQL URL may name no database, and then the target has no tables. A Postgres URL without
 /// one connects to the database named after its user.
 #[tokio::test(flavor = "multi_thread")]
