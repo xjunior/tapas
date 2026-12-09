@@ -2,6 +2,50 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0](https://github.com/xjunior/tapas/compare/v2.1.0...v3.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* a config with a fake, or a value that isn't a finite number, on a MySQL bit column now refuses to start.
+* refuse to sanitize a foreign key whose parent keeps every row ([#88](https://github.com/xjunior/tapas/issues/88))
+* scripts that check for exactly 1 after a database failure now see 3 for the source, 4 for the target, or 130 for Ctrl+C.
+* **tui:** open on Activity and drop the All, tree and Cycles views ([#65](https://github.com/xjunior/tapas/issues/65))
+
+### Features
+
+* say which side, step and fix in every error ([#67](https://github.com/xjunior/tapas/issues/67)) ([43b16a9](https://github.com/xjunior/tapas/commit/43b16a90bad09cb26b57ca5348a6571a2d49f1f0))
+* show the writer in the heartbeat, and fail when the screen can't start ([#85](https://github.com/xjunior/tapas/issues/85)) ([dc648a7](https://github.com/xjunior/tapas/commit/dc648a7d72ef832265e47e58e70d728b6c9213e2))
+* **tui:** open on Activity and drop the All, tree and Cycles views ([#65](https://github.com/xjunior/tapas/issues/65)) ([ad07ffc](https://github.com/xjunior/tapas/commit/ad07ffccb4ea3921876211567a293fcfe39ea1a4))
+
+
+### Bug Fixes
+
+* close the source when the output doesn't open ([77aee3a](https://github.com/xjunior/tapas/commit/77aee3a1761049de8254bee0743943be6c1f8ceb))
+* correct five texts users read before 3.0 ([#89](https://github.com/xjunior/tapas/issues/89)) ([24d5738](https://github.com/xjunior/tapas/commit/24d573846190daf1aa0a1c95c75f9d34ad817edd))
+* correct two texts [#89](https://github.com/xjunior/tapas/issues/89) left wrong before 3.0 ([#92](https://github.com/xjunior/tapas/issues/92)) ([d5bd39f](https://github.com/xjunior/tapas/commit/d5bd39f99232ea068c69b6405e28cc848ead1765))
+* **deps:** move off yanked dependency versions ([#80](https://github.com/xjunior/tapas/issues/80)) ([638b4b9](https://github.com/xjunior/tapas/commit/638b4b9c4662060552012b5cfedb4cc42cb75269))
+* draft a numeric rule for year and bit columns in tapas init ([147e639](https://github.com/xjunior/tapas/commit/147e639b5dd54264d70efcd5a48094144e6c81f5))
+* exit with 130 when a second Ctrl+C stops a run ([#115](https://github.com/xjunior/tapas/issues/115)) ([0f6a7fe](https://github.com/xjunior/tapas/commit/0f6a7fe48f3c8a2e4f01e2d1718f9d0ec9fbf940)), closes [#106](https://github.com/xjunior/tapas/issues/106)
+* keep an empty Postgres bytea empty when sanitizing ([#91](https://github.com/xjunior/tapas/issues/91)) ([bf635a0](https://github.com/xjunior/tapas/commit/bf635a0f4b4609babeb0a6e9a575e968560fb225))
+* keep an empty value under a null rule in tapas sanitize ([#104](https://github.com/xjunior/tapas/issues/104)) ([1b60fd9](https://github.com/xjunior/tapas/commit/1b60fd910bb902c81d8a0cfd1faccc92b393cf21)), closes [#94](https://github.com/xjunior/tapas/issues/94)
+* keep values out of errors and exit cleanly on every failure ([4a18d60](https://github.com/xjunior/tapas/commit/4a18d60a896d05a7d4fb1072441415859c3ea9d4))
+* let an explicit --output win over TAPAS_TARGET_URL ([#70](https://github.com/xjunior/tapas/issues/70)) ([0ec099e](https://github.com/xjunior/tapas/commit/0ec099e9719142f9197b92d6c5b926b6a786b8bb))
+* refuse a fake and a non-finite value on a MySQL bit column ([#99](https://github.com/xjunior/tapas/issues/99)) ([1bd2200](https://github.com/xjunior/tapas/commit/1bd220097076028131fb4276d7dad9a9ba00a856))
+* refuse a target that is the source under another spelling ([#96](https://github.com/xjunior/tapas/issues/96)) ([77aee3a](https://github.com/xjunior/tapas/commit/77aee3a1761049de8254bee0743943be6c1f8ceb)), closes [#93](https://github.com/xjunior/tapas/issues/93)
+* refuse to sanitize a foreign key whose parent keeps every row ([#88](https://github.com/xjunior/tapas/issues/88)) ([24c7c03](https://github.com/xjunior/tapas/commit/24c7c0321abcf46e1fc1aebc42c4e6b552052b05))
+* register for Ctrl+C before CtrlC::listen returns ([#102](https://github.com/xjunior/tapas/issues/102)) ([26c26c5](https://github.com/xjunior/tapas/commit/26c26c540245699b6a70d1ecca76964178acbc59)), closes [#100](https://github.com/xjunior/tapas/issues/100)
+* roll back and exit with 130 when Ctrl+C stops tapas sanitize ([#105](https://github.com/xjunior/tapas/issues/105)) ([79252ad](https://github.com/xjunior/tapas/commit/79252adc25aea1e6eb079349dbc706109006bd0c)), closes [#103](https://github.com/xjunior/tapas/issues/103)
+* three inconsistencies in init, plan and sanitize --output ([#68](https://github.com/xjunior/tapas/issues/68)) ([147e639](https://github.com/xjunior/tapas/commit/147e639b5dd54264d70efcd5a48094144e6c81f5))
+* time out connecting, and keep long runs connected ([#82](https://github.com/xjunior/tapas/issues/82)) ([2c4d652](https://github.com/xjunior/tapas/commit/2c4d6526fc682b4635893634ca2d0c44b2909c5c))
+* treat a Postgres bit column as bits, not as a number ([#87](https://github.com/xjunior/tapas/issues/87)) ([509f9aa](https://github.com/xjunior/tapas/commit/509f9aad2cdfa360fc4c4c8778b7feb871e6be0a))
+* write a value rule on a MySQL bit column as a number ([#97](https://github.com/xjunior/tapas/issues/97)) ([f0dd8e4](https://github.com/xjunior/tapas/commit/f0dd8e4e26873a9289f87abe71fcde72ec255702))
+
+
+### Performance Improvements
+
+* use mimalloc as the global allocator ([#79](https://github.com/xjunior/tapas/issues/79)) ([f9b6ed3](https://github.com/xjunior/tapas/commit/f9b6ed32a019afed61134b886507ea1e2a00b818))
+
 ## [2.1.0](https://github.com/xjunior/tapas/compare/v2.0.0...v2.1.0) (2026-12-08)
 
 
