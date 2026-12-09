@@ -372,6 +372,16 @@ SQL
 /usr/bin/time -l target/release/tapas bench.yml --source postgres://postgres:tapas@127.0.0.1:5499/bench -o bench.sql
 ```
 
+## Dependencies
+
+[Renovate](https://docs.renovatebot.com) keeps the crates, the GitHub Actions and the Dockerfile's base image
+current, as [`.github/renovate.json5`](../.github/renovate.json5) says. Early on Mondays it opens one PR for every
+minor and patch crate update, one per major (or 0.x minor), and a `cargo update` of the whole lock, which also
+replaces yanked versions. It skips crate versions that need a newer Rust than `rust-version`, so raise the config's
+`rust` constraint with it; CI's `msrv` job catches the rest. Security fixes come at once. Runtime crates and security
+fixes get `fix(deps):`, which ships a release, and the rest `chore(deps):`. Nothing merges on its own. It needs the
+[Renovate GitHub App](https://github.com/apps/renovate) installed on the repository.
+
 ## Commits
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/). They decide the next version
