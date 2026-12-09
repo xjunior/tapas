@@ -84,31 +84,6 @@ pub async fn run(
     .await
 }
 
-/// Like [`run`], and shows a live display of the progress, which takes over the terminal until
-/// the user closes it once the run succeeds. The caller makes sure stdout is a terminal.
-///
-/// # Panics
-///
-/// Like [`run`].
-pub async fn run_with_tui(
-    plan: Plan,
-    source_url: &str,
-    connections: usize,
-    output: &Output,
-    options: Options,
-) -> Result<BTreeMap<String, u64>> {
-    run_on(
-        plan,
-        source_url,
-        None,
-        connections,
-        output,
-        options,
-        Progress::Screen,
-    )
-    .await
-}
-
 /// Like [`run`], and updates `board` as the samplers run, when there is one. It needs a [`Board`]
 /// with one slot per sampler of `plan`.
 ///
