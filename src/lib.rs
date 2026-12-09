@@ -48,6 +48,10 @@ mod tests {
         "fake.rs",
         "since.rs",
         "advice",
+        "report.rs",
+        "db/dialect.rs",
+        "db/mysql/syntax.rs",
+        "db/postgres/syntax.rs",
     ];
 
     /// The modules at the crate's root that talk to a database, a file, the terminal or the
@@ -56,13 +60,35 @@ mod tests {
         "extract",
         "interrupt",
         "output",
-        "postgres",
         "progress",
         "rewrite",
         "run",
-        "source",
-        "target_tables",
         "tui",
+    ];
+
+    /// The items of `db`, and of `db/mysql` and `db/postgres`, that talk to a database. The rest
+    /// of `db` (`Dialect`, `Endpoint`, the hints' words) is pure.
+    const DB_IO: &[&str] = &[
+        "catalog",
+        "connect",
+        "Connected",
+        "pool",
+        "Pool",
+        "rows",
+        "session",
+        "Session",
+        "source",
+        "Source",
+    ];
+
+    /// What only `db/` names: the drivers, and the variants that tell the databases apart.
+    const DB_TEXT: &[&str] = &[
+        "mysql_async",
+        "tokio_postgres",
+        "Dialect::MySql",
+        "Dialect::Postgres",
+        "Dialect::{",
+        "Dialect::*",
     ];
 
     /// What only code that does I/O names: the runtime, the drivers and the screen.
@@ -74,17 +100,23 @@ mod tests {
         ".await",
     ];
 
-    /// The code of a file: the text above its `tests` module, without its comment lines.
+    /// The code of a file: the text above its `tests` module, without its comment lines and the
+    /// one-line `use`s compiled only for tests.
     fn code(path: &Path) -> String {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("{} is unreadable: {error}", path.display()));
         let above_tests = text
             .split_once("#[cfg(test)]\nmod tests {")
             .map_or(text.as_str(), |(code, _)| code);
-        let lines: Vec<&str> = above_tests
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect();
+        let mut lines = Vec::new();
+        let mut for_tests = false;
+        for line in above_tests.lines() {
+            let line_for_tests = for_tests && line.trim_start().starts_with("use ");
+            for_tests = line.trim() == "#[cfg(test)]";
+            if !(for_tests || line_for_tests || line.trim_start().starts_with("//")) {
+                lines.push(line);
+            }
+        }
         lines.join("\n")
     }
 
@@ -115,10 +147,21 @@ mod tests {
         items
     }
 
-    /// The names at the crate's root that lead to I/O: the modules, and what `lib.rs`
-    /// re-exports from them, such as `Options` and `run_command`.
+    /// The names at the crate's root that lead to I/O: the modules, what `lib.rs` re-exports
+    /// from them, such as `Options` and `run_command`, and what it re-exports of `db`'s I/O.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a listed module is gone, so a stale list fails loudly.
     fn io_roots() -> Vec<String> {
-        let lib = code(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"));
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for module in IO_MODULES {
+            assert!(
+                src.join(format!("{module}.rs")).is_file() || src.join(module).is_dir(),
+                "`{module}` is listed in IO_MODULES, but src/ has no such module; update the list"
+            );
+        }
+        let lib = code(&src.join("lib.rs"));
         let mut roots: Vec<String> = IO_MODULES.iter().map(|name| name.to_string()).collect();
         for statement in lib.split(';') {
             let Some(path) = statement.trim().strip_prefix("pub use ") else {
@@ -127,12 +170,12 @@ mod tests {
             let Some((module, rest)) = path.split_once("::") else {
                 continue;
             };
-            if IO_MODULES.contains(&module) {
-                for item in items(rest) {
-                    let name = item
-                        .rsplit([' ', ':'])
-                        .next()
-                        .expect("rsplit yields a piece");
+            for item in items(rest) {
+                let name = item
+                    .rsplit([' ', ':'])
+                    .next()
+                    .expect("rsplit yields a piece");
+                if IO_MODULES.contains(&module) || (module == "db" && DB_IO.contains(&name)) {
                     roots.push(name.to_string());
                 }
             }
@@ -153,6 +196,24 @@ mod tests {
             for (index, _) in code.match_indices(prefix.as_str()) {
                 let before = code[..index].chars().next_back();
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+                    continue;
+                }
+                for item in items(&code[index + prefix.len()..]) {
+                    names.push(item.split([':', ' ']).next().expect("split yields a piece"));
+                }
+            }
+        }
+        names
+    }
+
+    /// The names `code` reaches inside `db` and its databases' folders: after `db::`,
+    /// `mysql::` and `postgres::`, and after `super::`, which inside `db/` climbs to them.
+    fn db_names(code: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        for prefix in ["db::", "mysql::", "postgres::", "super::"] {
+            for (index, _) in code.match_indices(prefix) {
+                let before = code[..index].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
                     continue;
                 }
                 for item in items(&code[index + prefix.len()..]) {
@@ -214,10 +275,38 @@ mod tests {
                     path.display()
                 );
             }
+            for name in db_names(&code) {
+                assert!(
+                    !DB_IO.contains(&name),
+                    "{} reaches `{name}` in db, which talks to a database, but it must stay free \
+                     of I/O",
+                    path.display()
+                );
+            }
             for name in IO_TEXT {
                 assert!(
                     !code.contains(name),
                     "{} names `{name}`, but it must stay free of I/O",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// Only `db/` knows which databases exist: the rest names no driver and no `Dialect`
+    /// variant, and asks `Dialect` instead.
+    #[test]
+    fn only_db_names_a_database() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for path in rust_files(&[""]) {
+            if path.starts_with(src.join("db")) || path.ends_with("tests.rs") {
+                continue;
+            }
+            let code = code(&path);
+            for name in DB_TEXT {
+                assert!(
+                    !code.contains(name),
+                    "{} names `{name}`, but only src/db/ may tell the databases apart",
                     path.display()
                 );
             }
