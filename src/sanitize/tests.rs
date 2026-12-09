@@ -10,7 +10,7 @@ use super::*;
 use crate::config::{Config, Replacement, Rule};
 use crate::db::Dialect;
 use crate::plan::Plan;
-use crate::schema::{Column, ForeignKey};
+use crate::schema::{Column, ForeignKey, TypeFamily};
 use crate::sql::Kind;
 
 fn plan(yaml: &str) -> Result<Plan> {
@@ -368,6 +368,61 @@ fn leaves_null_and_empty_values_alone() -> Result<()> {
     let blank = ["1", "NULL", "''", "NULL", "''", "NULL", "''"];
     let rows = sanitize(&people()?, "users", &USERS, &[&blank])?;
     assert_eq!(rows[0], blank);
+    Ok(())
+}
+
+/// Sanitizes one value of `t.token`, a column of `family` whose values are written as `kind`,
+/// with a rule that replaces it with `Redacted`.
+fn redact(dialect: Dialect, family: TypeFamily, kind: Kind, value: &[u8]) -> Result<Vec<u8>> {
+    let config = plan(
+        "samplers:\n  - table: t\n    limit: all\nsanitize:\n  tables:\n    t:\n      token: { value: Redacted }\n",
+    )?;
+    let token = Column {
+        name: "token".to_string(),
+        family,
+        ..Column::default()
+    };
+    let columns = BTreeMap::from([("t".to_string(), vec![token])]);
+    let sanitizer = Sanitizer::try_new(&config, &columns, dialect, seed())?;
+    let placed = sanitizer.place("t", &["token".to_string()], &[kind])?;
+    let mut row = [value.to_vec()];
+    placed.apply(&mut row, &mut Scratch::default());
+    let [value] = row;
+    Ok(value)
+}
+
+#[test]
+fn leaves_an_empty_binary_value_alone_in_every_dialect() -> Result<()> {
+    for dialect in [Dialect::MySql, Dialect::Postgres] {
+        let empty = crate::sql::literal(dialect, Kind::Binary, Some(b""));
+        let full = crate::sql::literal(dialect, Kind::Binary, Some(b"full"));
+        // A database writes its bytes as binary literals, or as text that reads the same.
+        for kind in [Kind::Binary, Kind::Text] {
+            assert_eq!(
+                redact(dialect, TypeFamily::Binary, kind, &empty)?,
+                empty,
+                "{dialect} keeps bytes written as {kind:?} empty"
+            );
+            assert_eq!(
+                redact(dialect, TypeFamily::Binary, kind, &full)?,
+                b"'Redacted'",
+                "{dialect} replaces bytes written as {kind:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn replaces_text_that_reads_like_an_empty_binary_value() -> Result<()> {
+    for dialect in [Dialect::MySql, Dialect::Postgres] {
+        let looks_empty = crate::sql::literal(dialect, Kind::Binary, Some(b""));
+        assert_eq!(
+            redact(dialect, TypeFamily::Text, Kind::Text, &looks_empty)?,
+            b"'Redacted'",
+            "{dialect} has a text column, whose value is text however it reads"
+        );
+    }
     Ok(())
 }
 

@@ -23,6 +23,7 @@ mod references;
 mod repeated_requests;
 mod rerun;
 mod sanitize;
+mod sanitize_blanks;
 mod sanitize_command;
 mod sanitize_fakes;
 #[path = "../scenarios/mod.rs"]

@@ -33,6 +33,8 @@ pub(crate) trait Syntax {
     const QUOTE: u8;
     /// What a binary literal starts with, before its hex digits and a closing quote.
     const BINARY_PREFIX: &'static [u8];
+    /// The binary literal of no bytes: `BINARY_PREFIX` and the closing quote.
+    const EMPTY_BINARY: &'static [u8];
     /// Whether a backslash escapes the byte after it inside a text literal.
     const BACKSLASH_ESCAPES: bool;
     /// What follows the column list of an INSERT.
@@ -249,6 +251,15 @@ impl Dialect {
             "mysql" => Some(Dialect::MySql),
             "postgres" | "postgresql" => Some(Dialect::Postgres),
             _ => None,
+        }
+    }
+
+    /// The binary literal of no bytes, as `literal` writes it.
+    #[must_use]
+    pub fn empty_binary(self) -> &'static [u8] {
+        match self {
+            Dialect::MySql => MySql::EMPTY_BINARY,
+            Dialect::Postgres => Postgres::EMPTY_BINARY,
         }
     }
 

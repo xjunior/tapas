@@ -14,6 +14,7 @@ pub mod init;
 pub mod lint;
 pub mod make_ready;
 pub mod rerun;
+pub mod sanitize_blanks;
 pub mod sanitize_command;
 pub mod sanitize_fakes;
 mod tapas_command;
