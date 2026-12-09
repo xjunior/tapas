@@ -116,6 +116,10 @@ impl fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
+/// What the error says when a second Ctrl+C stopped tapas from waiting for the rollback.
+pub const STOPPED_WAITING: &str =
+    "interrupted again, so the target rolls back once it notices the closed connection";
+
 /// Waits for Ctrl+C. The first one asks a run to roll back and stop; a second one gives up
 /// waiting for that.
 #[derive(Debug, Clone)]
