@@ -25,6 +25,7 @@ mod rerun;
 mod sanitize;
 mod sanitize_command;
 mod sanitize_fakes;
+mod sanitize_references;
 #[path = "../scenarios/mod.rs"]
 mod scenarios;
 mod scheduler;

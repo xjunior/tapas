@@ -16,6 +16,7 @@ pub mod make_ready;
 pub mod rerun;
 pub mod sanitize_command;
 pub mod sanitize_fakes;
+pub mod sanitize_references;
 mod tapas_command;
 pub mod target;
 mod wait_for;
