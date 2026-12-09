@@ -41,6 +41,18 @@ fn cause_of_code(code: &str) -> Option<Cause> {
     }
 }
 
+/// Whether `link` is the server saying it can't answer the query that asks what it is.
+pub(crate) fn cannot_say_what_it_is(link: &(dyn StdError + 'static)) -> bool {
+    let error = link.downcast_ref::<tokio_postgres::error::DbError>();
+    error.is_some_and(|error| lacks_what_identity_reads(error.code().code()))
+}
+
+/// Whether the SQLSTATE `code` says the server has no such function (42883) or table (42P01), as
+/// one that is only compatible with Postgres may not, or doesn't let the user read it (42501).
+fn lacks_what_identity_reads(code: &str) -> bool {
+    matches!(code, "42883" | "42P01" | "42501")
+}
+
 /// The text of `link` with the values it quotes hidden, when it's a server error that may quote
 /// the row's values: its DETAIL line, such as `Key (id)=(1) already exists.` or `Failing row
 /// contains (…)`, and the value a data exception's message quotes.
@@ -216,6 +228,17 @@ mod tests {
         ];
         for (code, cause) in postgres {
             assert_eq!(cause_of_code(code), Some(cause), "{code}");
+        }
+    }
+
+    #[test]
+    fn only_a_server_that_lacks_or_refuses_the_identity_query_cannot_say_what_it_is() {
+        for code in ["42883", "42P01", "42501"] {
+            assert!(lacks_what_identity_reads(code), "{code}");
+        }
+        // A cancelled query, a server shutting down, a syntax error.
+        for code in ["57014", "57P01", "42601"] {
+            assert!(!lacks_what_identity_reads(code), "{code}");
         }
     }
 

@@ -2,9 +2,10 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::endpoint::same_database;
+use super::errors::cannot_say_what_it_is;
 use super::{Session, Source};
 
 /// Which database a connection reached, as its server says: equal for two connections to the
@@ -13,10 +14,19 @@ use super::{Session, Source};
 pub struct Identity(Vec<Option<String>>);
 
 impl Identity {
-    /// Reads the one row an identity query returned.
-    pub(super) fn from_rows(rows: Vec<Vec<Option<String>>>) -> Result<Self> {
-        let row = rows.into_iter().next();
-        row.map(Self).context("the server didn't say what it is")
+    /// Reads what an identity query `answered`: its one row. Nothing when the server can't say
+    /// what it is, because the query returned no row, or the server lacks or refuses what it
+    /// reads.
+    ///
+    /// # Errors
+    ///
+    /// Any other failure of the query, such as a lost connection: that server may be the source.
+    pub(super) fn from_answer(answered: Result<Vec<Vec<Option<String>>>>) -> Result<Option<Self>> {
+        match answered {
+            Ok(rows) => Ok(rows.into_iter().next().map(Self)),
+            Err(error) if cannot_say_what_it_is(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -46,28 +56,43 @@ pub(crate) fn refuse_same_url(source_url: &str, target_url: &str) -> Result<(), 
 /// Refuses a `target` connected to the database `source` reads, by asking both servers what they
 /// are: a round trip on each. Run it before the target is sent anything that writes.
 ///
-/// A server that doesn't answer, such as one that lacks what the query reads, is taken for another
-/// server: [`refuse_same_url`] is then all that tells the two apart.
-pub(crate) async fn refuse_same_server(
-    source: &Source,
-    target: &mut Session,
-) -> Result<(), TargetIsSource> {
-    let (Ok(source), Ok(target)) = (source.identity().await, target.identity().await) else {
+/// A server that can't say what it is, because it lacks or refuses what the query reads, is taken
+/// for another server: [`refuse_same_url`] is then all that tells the two apart.
+///
+/// # Errors
+///
+/// Fails with [`TargetIsSource`] when they are the same database, and with any other failure of
+/// either query, such as a lost connection: a run that couldn't ask doesn't write.
+pub(crate) async fn refuse_same_server(source: &Source, target: &mut Session) -> Result<()> {
+    let Some(source) = source.identity().await? else {
         return Ok(());
     };
-    if source == target {
-        return Err(TargetIsSource);
+    if Some(source) == target.identity().await? {
+        return Err(TargetIsSource.into());
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
 
     fn identity(values: [Option<&str>; 2]) -> Identity {
         let row = values.iter().map(|value| value.map(str::to_string));
-        Identity::from_rows(vec![row.collect()]).expect("there is a row")
+        Identity::from_answer(Ok(vec![row.collect()]))
+            .expect("the query worked")
+            .expect("there is a row")
+    }
+
+    fn server_error(code: u16) -> anyhow::Error {
+        let error = mysql_async::ServerError {
+            code,
+            message: "the server said no".to_owned(),
+            state: "HY000".to_owned(),
+        };
+        anyhow::Error::new(error).context("reading the identity")
     }
 
     #[test]
@@ -84,8 +109,27 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_returns_no_row_is_an_error() {
-        let error = Identity::from_rows(Vec::new()).expect_err("no row");
-        assert_eq!(error.to_string(), "the server didn't say what it is");
+    fn a_server_that_cannot_say_what_it_is_gives_no_identity() {
+        assert_eq!(
+            Identity::from_answer(Ok(Vec::new())).expect("the query worked"),
+            None,
+            "no row"
+        );
+        assert_eq!(
+            Identity::from_answer(Err(server_error(1193))).expect("the server lacks the variable"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_query_that_failed_for_another_reason_is_an_error() {
+        let lost = io::Error::new(io::ErrorKind::ConnectionReset, "Connection reset by peer");
+        let lost = anyhow::Error::new(mysql_async::Error::from(lost));
+        for error in [lost, server_error(3024), anyhow::anyhow!("no connection")] {
+            let shown = error.to_string();
+            let failed =
+                Identity::from_answer(Err(error)).expect_err("the server may be the source");
+            assert_eq!(failed.to_string(), shown);
+        }
     }
 }

@@ -85,6 +85,13 @@ fn cause_of_code(code: u16) -> Option<Cause> {
     }
 }
 
+/// Whether `link` is the server saying it can't answer the query that asks what it is: it has no
+/// such system variable (1193), as a server that is only compatible with MySQL may not.
+pub(crate) fn cannot_say_what_it_is(link: &(dyn StdError + 'static)) -> bool {
+    let error = link.downcast_ref::<mysql_async::ServerError>();
+    error.is_some_and(|error| error.code == 1193)
+}
+
 /// The text of `link` with the value it quotes hidden, when it's a server error that quotes one
 /// of the row's values, or the row loop's [`UnexpectedValue`].
 pub(crate) fn without_values(link: &(dyn StdError + 'static)) -> Option<String> {

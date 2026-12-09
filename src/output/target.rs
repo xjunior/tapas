@@ -113,7 +113,7 @@ impl Target {
         let mut session = Session::connect(dialect, url, Purpose::Writing).await?;
         if let Err(error) = refuse_same_server(source, &mut session).await {
             session.close().await;
-            return Err(error.into());
+            return Err(error);
         }
         session.start_writing().await?;
         let footer = if dialect.runs_footer() {

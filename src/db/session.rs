@@ -82,13 +82,14 @@ impl Session {
     }
 
     /// Asks the server which database the connection reached.
-    pub(super) async fn identity(&mut self) -> Result<Identity> {
+    /// Nothing when it can't say.
+    pub(super) async fn identity(&mut self) -> Result<Option<Identity>> {
         let dialect = match &self.connection {
             Connection::MySql(_) => Dialect::MySql,
             Connection::Postgres(_) => Dialect::Postgres,
         };
         let step = Step::Catalog(Catalog::Identity);
-        Identity::from_rows(self.text_rows(identity_query(dialect), step).await?)
+        Identity::from_answer(self.text_rows(identity_query(dialect), step).await)
     }
 
     /// Returns the first column of every row `query`, the work of `step`, returns, leaving out

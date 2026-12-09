@@ -246,9 +246,10 @@ impl Source {
     }
 
     /// Asks the server which database the source's connections reach.
-    pub(super) async fn identity(&self) -> Result<Identity> {
+    /// Nothing when it can't say.
+    pub(super) async fn identity(&self) -> Result<Option<Identity>> {
         let query = identity_query(self.dialect());
-        Identity::from_rows(self.text_rows(query, Catalog::Identity).await?)
+        Identity::from_answer(self.text_rows(query, Catalog::Identity).await)
     }
 
     /// Runs `query`, which reads `catalog`, on one of the database's connections, and returns its
