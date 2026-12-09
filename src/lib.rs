@@ -254,7 +254,7 @@ mod tests {
             }
             let code = code(&path);
             let relative = path.strip_prefix(&src).expect("the files are in src/");
-            // `plan.rs` and `sql/mod.rs` are one level down, `sql/select.rs` two.
+            // `since.rs` and `sql/mod.rs` are one level down, `sql/select.rs` two.
             let depth = relative.components().count() - usize::from(path.ends_with("mod.rs"));
             for name in root_names(&code, depth) {
                 assert!(

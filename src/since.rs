@@ -3,9 +3,6 @@
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
-use crate::db::Dialect;
-use crate::sql;
-
 /// How far back samplers with a `limit.since` reach: `--since '3 months'`, or `--since ever`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Since {
@@ -54,12 +51,6 @@ impl Since {
             Since::Ever => false,
             Since::Back { .. } => !columns.is_empty(),
         }
-    }
-
-    /// Returns the SQL condition for `columns`, as [`sql::since_condition`] builds it.
-    #[must_use]
-    pub fn condition(&self, dialect: Dialect, columns: &[String]) -> Option<String> {
-        sql::since_condition(dialect, *self, columns)
     }
 }
 
@@ -158,52 +149,6 @@ mod tests {
         assert!(
             !Since::Ever.narrows(&["created_at".to_string()]),
             "--since ever keeps every row"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn builds_conditions() -> Result<(), String> {
-        let since: Since = "2 weeks".parse()?;
-        assert_eq!(
-            since
-                .condition(Dialect::MySql, &["created_at".to_string()])
-                .as_deref(),
-            Some("`created_at` >= CURDATE() - INTERVAL 2 WEEK")
-        );
-        assert_eq!(
-            since
-                .condition(
-                    Dialect::MySql,
-                    &["created_at".to_string(), "updated_at".to_string()]
-                )
-                .as_deref(),
-            Some(
-                "(`created_at` >= CURDATE() - INTERVAL 2 WEEK OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK)"
-            )
-        );
-        assert_eq!(
-            Since::Ever.condition(Dialect::MySql, &["created_at".to_string()]),
-            None
-        );
-        assert_eq!(since.condition(Dialect::MySql, &[]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn builds_postgres_conditions() -> Result<(), String> {
-        let since: Since = "3 months".parse()?;
-        assert_eq!(
-            since
-                .condition(
-                    Dialect::Postgres,
-                    &["created_at".to_string(), "updatedAt".to_string()]
-                )
-                .as_deref(),
-            Some(
-                "(\"created_at\" >= CURRENT_DATE - INTERVAL '3 MONTH' \
-                 OR \"updatedAt\" >= CURRENT_DATE - INTERVAL '3 MONTH')"
-            )
         );
         Ok(())
     }

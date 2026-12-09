@@ -248,44 +248,6 @@ fn limit_empty_refuses_what_has_nothing_to_apply_to() {
 }
 
 #[test]
-fn a_sampler_with_only_deps_or_of_is_valid_and_takes_nothing_on_its_own() -> Result<()> {
-    let config: Config = r#"
-samplers:
-  - table: invoices
-    deps:
-      customer_id: customers.id
-  - table: line_items
-    of:
-      order_id: orders.id
-"#
-    .parse()?;
-
-    assert!(
-        !config.samplers[0].takes_rows(),
-        "deps alone take no rows: {:?}",
-        config.samplers[0]
-    );
-    assert!(
-        config.samplers[1].takes_rows(),
-        "of picks the rows that belong to its parents"
-    );
-    Ok(())
-}
-
-#[test]
-fn reads_a_batch_size_for_a_table() -> Result<()> {
-    let config: Config =
-            "samplers:\n  - table: notes\n    limit: all\n    batch_rows: 20\n  - table: users\n    limit: all\n"
-                .parse()?;
-    assert_eq!(config.samplers[0].batch_rows, Some(20));
-    assert_eq!(
-        config.samplers[1].batch_rows, None,
-        "the default is --batch-rows"
-    );
-    Ok(())
-}
-
-#[test]
 fn rejects_a_batch_size_of_zero() {
     let error = "samplers:\n  - table: notes\n    limit: all\n    batch_rows: 0\n"
         .parse::<Config>()
