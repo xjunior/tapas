@@ -423,9 +423,10 @@ fn transaction_help_says_why_table_is_the_default() {
     let words: Vec<&str> = help.split_whitespace().collect();
     assert!(
         words.join(" ").contains(
-            "The default, since a run-long transaction holds its locks for the whole run"
+            "`table` needs --sanitize-seed when the config has `fake` rules. It is the default, \
+             since a run-long transaction holds its locks for the whole run. `run` commits once"
         ),
-        "{help}"
+        "the seed is needed by `table`, not by the run-long transaction: {help}"
     );
 }
 

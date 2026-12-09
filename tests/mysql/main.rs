@@ -24,8 +24,10 @@ mod repeated_requests;
 mod rerun;
 mod run_flags;
 mod sanitize;
+mod sanitize_blanks;
 mod sanitize_command;
 mod sanitize_fakes;
+mod sanitize_references;
 #[path = "../scenarios/mod.rs"]
 mod scenarios;
 mod scheduler;

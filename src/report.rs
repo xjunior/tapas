@@ -1492,7 +1492,7 @@ mod tests {
         };
         assert!(
             shown(Cause::IdleTimeout, &postgres(Side::Target))[0].ends_with(
-                "the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it \
+                "the idle_in_transaction_session_timeout the target URL sets ended it. Raise it \
                  there, or leave it out and tapas turns it off"
             ),
             "tapas turns it off on the target unless the URL sets it"
@@ -1827,7 +1827,7 @@ mod tests {
         assert_eq!(
             shown[0].to_string(),
             "the connection sat idle in its transaction for 9m40s waiting for the source's rows. \
-             tapas turns off idle_in_transaction_session_timeout unless the --target URL sets it, \
+             tapas turns off idle_in_transaction_session_timeout unless the target URL sets it, \
              so a timeout there, or a proxy or load balancer idle timeout, shorter than that \
              closed it"
         );

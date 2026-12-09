@@ -11,6 +11,7 @@ impl Syntax for Postgres {
     const NAME: &'static str = "Postgres";
     const QUOTE: u8 = b'"';
     const BINARY_PREFIX: &'static [u8] = b"'\\x";
+    const EMPTY_BINARY: &'static [u8] = b"'\\x'";
     const BACKSLASH_ESCAPES: bool = false;
     // Identity columns declared GENERATED ALWAYS take the copied values too.
     const VALUES_CLAUSE: &'static [u8] = b") OVERRIDING SYSTEM VALUE VALUES\n";

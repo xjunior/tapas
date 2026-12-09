@@ -21,8 +21,10 @@ mod make_ready;
 mod rerun;
 mod run_flags;
 mod sanitize_bits;
+mod sanitize_blanks;
 mod sanitize_command;
 mod sanitize_fakes;
+mod sanitize_references;
 #[path = "../scenarios/mod.rs"]
 mod scenarios;
 mod support;

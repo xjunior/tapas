@@ -63,6 +63,9 @@ pub struct Plan {
     pub named: BTreeMap<String, SamplerId>,
     /// Columns whose values children read from a named sampler's own rows.
     pub named_keep: BTreeMap<String, BTreeSet<Columns>>,
+    /// The source's foreign keys that the sample reaches and no `deps` entry declares. Each is a
+    /// reference even when its parent keeps every row, so that it pulls nothing in.
+    pub followed_keys: Vec<ForeignKey>,
     /// How far back samplers with a `limit.since` reach, when `--since` was given.
     pub since: Option<Since>,
     /// What to write in place of sensitive values.
@@ -90,7 +93,7 @@ impl Plan {
             foreign_keys: _,
         } = config;
         let configured = samplers.len();
-        pull_referenced_rows(&mut samplers, since, foreign_keys)?;
+        let followed_keys = pull_referenced_rows(&mut samplers, since, foreign_keys)?;
         let mut notes: Vec<Notes> = (0..samplers.len())
             .map(|index| Notes {
                 pulled_in: index >= configured,
@@ -115,6 +118,7 @@ impl Plan {
             cycles,
             named,
             named_keep,
+            followed_keys,
             since,
             sanitize,
         };

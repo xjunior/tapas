@@ -1152,6 +1152,32 @@ fn a_table_that_keeps_every_row_is_not_pulled_again() -> Result<()> {
 }
 
 #[test]
+fn a_foreign_key_that_pulls_nothing_in_is_still_a_reference() -> Result<()> {
+    let keys = [key(
+        "invites_account_fk",
+        "invites",
+        &["account_email"],
+        "users",
+        &["email"],
+    )];
+    let yaml = "samplers:\n  - table: users\n    limit: all\n  - table: invites\n    limit: all\n";
+    let plan = plan_with(yaml, &keys)?;
+
+    assert_eq!(pulls_of(&plan, "users").len(), 1, "only its own sampler");
+    assert_eq!(
+        plan.references("invites"),
+        BTreeSet::from(["account_email"]),
+        "sanitizing the key's column would break the reference"
+    );
+    assert_eq!(
+        plan.references("users"),
+        BTreeSet::from(["email"]),
+        "and so would sanitizing the column it points at"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_foreign_key_to_its_own_table_makes_a_cycle() -> Result<()> {
     let keys = [key(
         "manager_fk",

@@ -138,10 +138,11 @@ pub(crate) fn target_idle(f: &mut Formatter<'_>, idle: Duration) -> fmt::Result 
     write!(
         f,
         "the connection sat idle in its transaction for {} waiting for the source's rows. \
-         tapas turns off idle_in_transaction_session_timeout unless the --target URL sets it, \
+         tapas turns off idle_in_transaction_session_timeout unless {} URL sets it, \
          so a timeout there, or a proxy or load balancer idle timeout, shorter than that \
          closed it",
-        duration::format(idle)
+        duration::format(idle),
+        Side::Target
     )
 }
 
@@ -167,8 +168,8 @@ pub(crate) fn idle_timeout(f: &mut Formatter<'_>, side: Side) -> fmt::Result {
         Side::Target => write!(
             f,
             "tapas keeps a transaction open on {side} while it waits for the other side, and \
-             the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it \
-             there, or leave it out and tapas turns it off"
+             the idle_in_transaction_session_timeout {side} URL sets ended it. Raise it there, \
+             or leave it out and tapas turns it off"
         ),
     }
 }
