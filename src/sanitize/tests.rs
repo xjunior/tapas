@@ -614,7 +614,7 @@ fn rejects_a_fake_and_a_value_that_is_no_finite_number_on_a_bit_column_of_number
         );
     }
     for value in [
-        "inf", "nan", "infinity", "+inf", "-inf", "NaN", "Infinity", "1e999",
+        "inf", "nan", "infinity", "+inf", "-inf", "NaN", "Infinity", "1e999", "none",
     ] {
         assert_eq!(
             error(
@@ -622,8 +622,8 @@ fn rejects_a_fake_and_a_value_that_is_no_finite_number_on_a_bit_column_of_number
                 flags()
             ),
             format!(
-                "config sanitize.tables.users.flags: users.flags holds numbers, but `{value}` \
-                 isn't one"
+                "config sanitize.tables.users.flags: users.flags holds a number kept as bits, but \
+                 `{value}` isn't a finite number"
             ),
         );
     }

@@ -217,20 +217,26 @@ fn choose<'a>(
 fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
     let name = &column.name;
-    let is_number = match column.family {
+    match column.family {
         TypeFamily::WholeNumber | TypeFamily::Decimal | TypeFamily::Float | TypeFamily::Year => {
-            text.parse::<f64>().is_ok()
+            if text.parse::<f64>().is_err() {
+                bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
+            }
         }
         // Bits can't hold an infinity or a NaN, which a float column takes.
-        TypeFamily::Bit => text.parse::<f64>().is_ok_and(f64::is_finite),
+        TypeFamily::Bit => {
+            if !text.parse::<f64>().is_ok_and(f64::is_finite) {
+                bail!(
+                    "{origin}: {table}.{name} holds a number kept as bits, but `{text}` isn't a \
+                     finite number"
+                );
+            }
+        }
         TypeFamily::BitString
         | TypeFamily::Text
         | TypeFamily::Binary
         | TypeFamily::DateTime
-        | TypeFamily::Other => true,
-    };
-    if !is_number {
-        bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
+        | TypeFamily::Other => {}
     }
     if column.family == TypeFamily::BitString && text.bytes().any(|bit| !matches!(bit, b'0' | b'1'))
     {
