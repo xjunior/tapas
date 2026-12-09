@@ -19,6 +19,8 @@ fn main() -> ExitCode {
     let started = Instant::now();
     // Before the runtime, while this is the only thread.
     return_freed_memory_at_once();
+    #[cfg(target_os = "linux")]
+    keep_transparent_huge_pages_off();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -34,13 +36,24 @@ fn return_freed_memory_at_once() {
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, 0) };
 }
 
+/// Stops the kernel from backing tapas's memory with transparent huge pages. Hosts with THP set to
+/// `always` would otherwise grow mimalloc's peak memory past what musl's malloc used. mimalloc's own
+/// `allow_thp` option does the same, but only when read at startup, before `main`.
+#[cfg(target_os = "linux")]
+fn keep_transparent_huge_pages_off() {
+    // The result is ignored: a kernel without the option (before 3.15) keeps huge pages, which costs
+    // memory, not correctness.
+    // SAFETY: PR_SET_THP_DISABLE takes no pointers and only sets a flag on this process.
+    unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn freed_memory_goes_back_to_the_os_at_once() {
-        // SAFETY: this is the only test in this binary, so nothing writes the option meanwhile.
+        // SAFETY: no other test writes mimalloc's options.
         let purge_delay = || unsafe { libmimalloc_sys::mi_option_get(PURGE_DELAY) };
         assert_eq!(
             purge_delay(),
@@ -52,6 +65,18 @@ mod tests {
             purge_delay(),
             0,
             "mimalloc should return freed pages to the OS without waiting"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn transparent_huge_pages_stay_off() {
+        keep_transparent_huge_pages_off();
+        // SAFETY: PR_GET_THP_DISABLE takes no pointers and only reads this process's flag.
+        let disabled = unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) };
+        assert_eq!(
+            disabled, 1,
+            "the kernel should not back tapas's memory with huge pages"
         );
     }
 }

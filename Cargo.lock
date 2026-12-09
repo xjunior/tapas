@@ -1947,6 +1947,7 @@ dependencies = [
  "futures-util",
  "glob",
  "hashbrown",
+ "libc",
  "libmimalloc-sys",
  "mimalloc",
  "mysql_async",
