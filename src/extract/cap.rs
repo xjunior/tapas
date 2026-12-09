@@ -23,7 +23,7 @@ impl RowCap {
     }
 
     /// Counts `rows` more written rows. Fails with the total so far once it is over the cap.
-    pub(super) fn add(&self, rows: u64) -> Result<(), u64> {
+    fn add(&self, rows: u64) -> Result<(), u64> {
         let total = self.written.fetch_add(rows, Ordering::Relaxed) + rows;
         match self.max {
             Some(max) if total > max => Err(total),
@@ -71,7 +71,7 @@ impl std::error::Error for RowCapExceeded {}
 
 /// The error for a run that wrote `written` rows, over the cap `max`. It names the table with
 /// the most rows among `tables`, taking the first by name on a tie.
-pub(super) fn too_many_rows<'name>(
+fn too_many_rows<'name>(
     written: u64,
     max: u64,
     tables: impl Iterator<Item = (&'name str, u64)>,
@@ -90,4 +90,40 @@ pub(super) fn too_many_rows<'name>(
         name: name.to_string(),
         rows,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cap_trips_once_the_total_is_over_it() {
+        let cap = RowCap::new(Some(10));
+        assert_eq!(cap.add(6), Ok(()));
+        assert_eq!(cap.add(4), Ok(()), "exactly the cap is allowed");
+        assert_eq!(cap.add(1), Err(11), "reports the total written");
+        assert_eq!(cap.add(2), Err(13), "keeps counting");
+    }
+
+    #[test]
+    fn without_a_cap_nothing_trips() {
+        let cap = RowCap::new(None);
+        assert_eq!(cap.add(u64::from(u32::MAX)), Ok(()));
+    }
+
+    #[test]
+    fn the_error_names_the_table_with_the_most_rows() {
+        let tables = [
+            ("orders", 900),
+            ("phones", 100),
+            ("users", 900),
+            ("zips", 3),
+        ];
+        let error = too_many_rows(1_003, 1_000, tables.into_iter());
+        assert_eq!(
+            error.to_string(),
+            "stopped after writing 1003 rows, over --max-rows 1000; \
+             orders has the most rows (900)"
+        );
+    }
 }

@@ -137,7 +137,11 @@ impl RunReport {
 
     /// Prints a line of the run's log, or keeps it on the board when a display owns the terminal.
     pub(crate) fn log(&self, message: &str) {
-        log_at(self.started, self.board.as_deref(), message);
+        let line = format!("[{:>7.2}s] {message}", self.started.elapsed().as_secs_f64());
+        match &self.board {
+            Some(board) if board.captures_log() => board.log(line),
+            Some(_) | None => eprintln!("{line}"),
+        }
     }
 }
 
@@ -174,12 +178,21 @@ impl QueryReport<'_> {
     }
 }
 
-/// Prints `message` with the time since `started`, or keeps it on `board` when a display owns the
-/// terminal.
-pub(crate) fn log_at(started: Instant, board: Option<&Board>, message: &str) {
-    let line = format!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
-    match board {
-        Some(board) if board.captures_log() => board.log(line),
-        Some(_) | None => eprintln!("{line}"),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {
+        let board = Arc::new(Board::new_with_samplers(0));
+        board.capture_log();
+        let report = RunReport::new(Some(Arc::clone(&board)));
+
+        // The heartbeat logs through a clone of the extraction's report.
+        report.clone().log("still running: orders");
+
+        let kept = board.take_log();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].ends_with("] still running: orders"), "{kept:?}");
     }
 }

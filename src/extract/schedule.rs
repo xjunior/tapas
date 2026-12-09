@@ -17,7 +17,7 @@ use crate::plan::{CycleId, SamplerId};
 use crate::sql::{self, Allowed, Dep};
 
 /// Starts `task` on a task of its own in `running`, with its own handle on the run's state.
-pub(super) fn spawn<T, Task>(
+fn spawn<T, Task>(
     running: &mut JoinSet<Result<T>>,
     context: &Arc<Extraction>,
     task: impl FnOnce(Arc<Extraction>) -> Task,

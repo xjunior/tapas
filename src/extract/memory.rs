@@ -191,7 +191,7 @@ pub(super) struct Keep<'plan> {
 /// There can be tens of millions of values, so they share one buffer instead of owning an
 /// allocation each: a value costs its bytes, the offset of its end and one slot of the index.
 #[derive(Debug, Clone, Default)]
-pub(super) struct KeySet {
+struct KeySet {
     /// Every value, one after another, in the order found.
     bytes: Vec<u8>,
     /// Where each value ends in `bytes`.
@@ -202,7 +202,7 @@ pub(super) struct KeySet {
 
 impl KeySet {
     /// Remembers `value` unless it is already there. Returns whether it was new.
-    pub(super) fn insert(&mut self, value: &[u8]) -> bool {
+    fn insert(&mut self, value: &[u8]) -> bool {
         let Self { bytes, ends, index } = self;
         let entry = index.entry(
             xxh3::xxh3_64(value),
@@ -220,13 +220,13 @@ impl KeySet {
 
     /// Returns how many distinct values were found so far.
     #[must_use]
-    pub(super) fn found(&self) -> usize {
+    fn found(&self) -> usize {
         self.ends.len()
     }
 
     /// Returns the values found after the first `from`, in the order they were found.
     #[must_use]
-    pub(super) fn values_from(&self, from: usize) -> Vec<Vec<u8>> {
+    fn values_from(&self, from: usize) -> Vec<Vec<u8>> {
         let mut values = Vec::with_capacity(self.ends.len() - from);
         for position in from..self.ends.len() {
             values.push(nth(&self.bytes, &self.ends, position).to_vec());
@@ -270,7 +270,7 @@ impl TableState {
 /// The values each query already asked a table for, per column, so no later query asks again.
 /// It holds one entry per distinct value asked, which is at most the values children keep.
 #[derive(Debug, Default)]
-pub(super) struct Requested {
+struct Requested {
     asked: BTreeMap<(String, Columns), KeySet>,
 }
 
@@ -278,7 +278,7 @@ impl Requested {
     /// Returns the `values` no earlier call asked `table` for in `columns`, once each, and
     /// remembers them as asked.
     #[must_use]
-    pub(super) fn unasked(
+    fn unasked(
         &mut self,
         table: &str,
         columns: &Columns,
@@ -297,12 +297,7 @@ impl Requested {
 /// reference the literals of its columns as a tuple, such as `(1, 2)`, which `IN` takes as it is.
 /// A NULL in any of the columns points at nothing, so nothing is remembered. `tuple` is scratch
 /// space, reused from row to row.
-pub(super) fn remember(
-    keys: &mut KeySet,
-    row: &[Vec<u8>],
-    positions: &[usize],
-    tuple: &mut Vec<u8>,
-) {
+fn remember(keys: &mut KeySet, row: &[Vec<u8>], positions: &[usize], tuple: &mut Vec<u8>) {
     if let [position] = positions {
         if row[*position] != sql::NULL {
             keys.insert(&row[*position]);
@@ -336,7 +331,7 @@ fn identity_hash(row: &[Vec<u8>], identity: &[usize]) -> u128 {
 }
 
 #[must_use]
-pub(super) fn row_hash(row: &[Vec<u8>]) -> u128 {
+fn row_hash(row: &[Vec<u8>]) -> u128 {
     hash_literals(row.iter())
 }
 
@@ -349,4 +344,130 @@ fn hash_literals<'row>(literals: impl Iterator<Item = &'row Vec<u8>>) -> u128 {
         hasher.update(literal);
     }
     hasher.digest128()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_values_are_not_asked_for_again() {
+        let mut requested = Requested::default();
+        let id = Columns::from("id");
+        assert_eq!(
+            requested.unasked("owners", &id, row(&[b"1", b"2", b"1"])),
+            row(&[b"1", b"2"]),
+            "a repeated value is asked once"
+        );
+        assert_eq!(
+            requested.unasked("owners", &id, row(&[b"2", b"3"])),
+            row(&[b"3"]),
+            "only what no earlier query asked"
+        );
+        assert_eq!(
+            requested.unasked("cars", &id, row(&[b"2"])),
+            row(&[b"2"]),
+            "another table is asked on its own"
+        );
+        assert_eq!(
+            requested.unasked("owners", &Columns::from("owner_id"), row(&[b"2"])),
+            row(&[b"2"]),
+            "another column is asked on its own"
+        );
+    }
+
+    #[test]
+    fn requested_values_keep_their_order_and_leave_the_input_values_alone() {
+        let mut requested = Requested::default();
+        let id = Columns::from("id");
+        let first = row(&[b"b", b"a", b"b"]);
+        assert_eq!(requested.unasked("t", &id, first), row(&[b"b", b"a"]));
+        assert_eq!(
+            requested.unasked("t", &id, row(&[b"c", b"a", b"d"])),
+            row(&[b"c", b"d"])
+        );
+    }
+
+    fn row(values: &[&[u8]]) -> Vec<Vec<u8>> {
+        values.iter().map(|value| value.to_vec()).collect()
+    }
+
+    #[test]
+    fn remembers_a_composite_key_as_one_tuple() {
+        let row = row(&[b"7", b"1", b"NULL", b"'a'"]);
+        let mut tuple = Vec::new();
+
+        let mut keys = KeySet::default();
+        remember(&mut keys, &row, &[1, 0], &mut tuple);
+        remember(&mut keys, &row, &[0, 3], &mut tuple);
+        assert_eq!(
+            keys.values_from(0),
+            [b"(1, 7)".to_vec(), b"(7, 'a')".to_vec()],
+            "each key is its columns' literals in order"
+        );
+
+        let mut keys = KeySet::default();
+        remember(&mut keys, &row, &[0, 2], &mut tuple);
+        assert_eq!(keys.found(), 0, "a key with a NULL part points at nothing");
+
+        remember(&mut keys, &row, &[1], &mut tuple);
+        assert_eq!(
+            keys.values_from(0),
+            [b"1".to_vec()],
+            "one column is remembered as it is"
+        );
+        remember(&mut keys, &row, &[2], &mut tuple);
+        assert_eq!(keys.found(), 1, "a NULL is not remembered");
+    }
+
+    #[test]
+    fn key_sets_keep_each_value_once_in_the_order_found() {
+        let mut keys = KeySet::default();
+        for value in [b"3", b"1", b"3", b"2", b"1"] {
+            keys.insert(value);
+        }
+        assert_eq!(keys.found(), 3);
+        assert_eq!(keys.values_from(0), row(&[b"3", b"1", b"2"]));
+        assert_eq!(keys.values_from(1), row(&[b"1", b"2"]));
+        assert_eq!(keys.values_from(3), row(&[]));
+    }
+
+    #[test]
+    fn key_sets_survive_growth_and_keep_values_that_share_bytes_apart() {
+        let mut keys = KeySet::default();
+        keys.insert(b"");
+        keys.insert(b"1");
+        keys.insert(b"12");
+        keys.insert(b"1");
+        let distinct = 10_000;
+        for number in 0..distinct {
+            keys.insert(number.to_string().as_bytes());
+            keys.insert(number.to_string().as_bytes());
+        }
+
+        // "", "1" and "12" are among the numbers, except the empty value.
+        assert_eq!(keys.found(), distinct + 1);
+        let found = keys.values_from(0);
+        assert_eq!(found[..3], row(&[b"", b"1", b"12"]), "the order found");
+        assert_eq!(found[3], b"0", "later values follow in order");
+        assert_eq!(found.last(), Some(&b"9999".to_vec()));
+    }
+
+    #[test]
+    fn row_hashes_match_for_equal_rows() {
+        assert_eq!(
+            row_hash(&row(&[b"1", b"'a'"])),
+            row_hash(&row(&[b"1", b"'a'"]))
+        );
+    }
+
+    #[test]
+    fn row_hashes_tell_where_each_value_ends() {
+        assert_ne!(
+            row_hash(&row(&[b"ab", b"c"])),
+            row_hash(&row(&[b"a", b"bc"])),
+            "moving a byte between columns makes another row"
+        );
+        assert_ne!(row_hash(&row(&[b"a", b""])), row_hash(&row(&[b"a"])));
+    }
 }

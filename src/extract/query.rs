@@ -33,9 +33,7 @@ pub(super) async fn run_query(
             table,
             &query,
             || report.connected(),
-            |names, kinds| {
-                Batcher::try_new(context, index, names, kinds, Some(&report), &writer_wait)
-            },
+            |names, kinds| Batcher::try_new(context, index, names, kinds, &report, &writer_wait),
         )
         .await;
     let mut waited = Duration::ZERO;
@@ -126,16 +124,16 @@ pub(super) struct Chunk {
 
 /// How long a query took, in seconds.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Timing {
+struct Timing {
     /// From asking for a connection to the last row.
-    pub(super) total: f64,
+    total: f64,
     /// Of `total`, waiting for one of the source's connections.
-    pub(super) waited: f64,
+    waited: f64,
 }
 
 /// The log line for a finished query: which one it is, how many rows it returned, how long it
 /// took once it had a connection, how long it waited for one, and the SQL as sent.
-pub(super) fn query_line(
+fn query_line(
     origin: &str,
     chunk: usize,
     of: usize,
@@ -161,4 +159,30 @@ fn shown_query(context: &Extraction, index: SamplerId, query: &[u8], limit: Opti
     let mut outline = context.plan.query_outline(index, context.source.dialect());
     sql::push_limit(&mut outline, limit);
     String::from_utf8_lossy(&outline).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_query_line_shows_its_sampler_rows_time_and_sql() {
+        let timing = Timing {
+            total: 1.5,
+            waited: 0.25,
+        };
+        let line = query_line(
+            "a/tapas.yml sampler #3 (users)",
+            2,
+            4,
+            timing,
+            120,
+            b"SELECT 1",
+        );
+        assert_eq!(
+            line,
+            "query 3/4 of a/tapas.yml sampler #3 (users): 120 rows in 1.25s, after waiting 0.25s \
+for a connection: SELECT 1"
+        );
+    }
 }

@@ -30,8 +30,8 @@ pub(super) struct Batcher<'query> {
     /// The most rows in a batch: the table's own `batch_rows`, or else `--batch-rows`.
     batch_rows: usize,
     returned: u64,
-    /// What the query tells whoever is watching. Only a unit test runs a batcher outside a query.
-    query: Option<&'query QueryReport<'query>>,
+    /// What the query tells whoever is watching.
+    query: &'query QueryReport<'query>,
     /// Where to note how long a send waited for the writer.
     writer_wait: &'query WriterWait,
 }
@@ -46,7 +46,7 @@ impl<'query> Batcher<'query> {
         index: SamplerId,
         names: &[String],
         kinds: &[Kind],
-        query: Option<&'query QueryReport<'query>>,
+        query: &'query QueryReport<'query>,
         writer_wait: &'query WriterWait,
     ) -> Result<Self> {
         let sampler = context.plan.sampler(index);
@@ -85,7 +85,7 @@ impl<'query> Batcher<'query> {
     }
 
     /// Adds a row of literals, and writes the batch out once it's full.
-    pub(super) async fn push_row(&mut self, row: Vec<Vec<u8>>) -> Result<()> {
+    async fn push_row(&mut self, row: Vec<Vec<u8>>) -> Result<()> {
         self.batch.push(row);
         self.returned += 1;
         if self.batch.len() >= self.batch_rows {
@@ -104,9 +104,7 @@ impl<'query> Batcher<'query> {
 
     async fn write(&self, batch: Vec<Vec<Vec<u8>>>) -> Result<()> {
         // Once per batch, never per row.
-        if let Some(query) = self.query {
-            query.add_rows(batch.len() as u64);
-        }
+        self.query.add_rows(batch.len() as u64);
         match self.build_statement(batch)? {
             Some(statement) => self.queue(statement).await,
             None => Ok(()),
@@ -179,16 +177,12 @@ impl<'query> Batcher<'query> {
             Err(TrySendError::Full(message)) => message,
             Err(TrySendError::Closed(_)) => return Err(OutputStopped.into()),
         };
-        if let Some(query) = self.query {
-            query.waits_for_writer(true);
-        }
+        self.query.waits_for_writer(true);
         context.report.writer_queue(&context.outbox.queue);
         let blocked = Instant::now();
         let sent = context.outbox.queue.send(message).await;
         self.writer_wait.record(blocked.elapsed());
-        if let Some(query) = self.query {
-            query.waits_for_writer(false);
-        }
+        self.query.waits_for_writer(false);
         sent.map_err(|_| OutputStopped)?;
         context.report.writer_queue(&context.outbox.queue);
         Ok(())
@@ -247,5 +241,104 @@ fn sanitize(sanitize: &Placed<'_>, rows: &mut [Vec<Vec<u8>>]) {
     let mut scratch = Scratch::default();
     for row in rows {
         sanitize.apply(row, &mut scratch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::db::Side;
+    use crate::db::source::Source;
+    use crate::extract::Options;
+    use crate::plan::Plan;
+    use crate::progress::run_report::RunReport;
+    use crate::sanitize::Sanitizer;
+
+    const TWO_SAMPLERS: &str = "samplers:\n  - table: users\n    limit: 10\n  \
+        - table: users\n    where: id > 0\n    limit: all\n";
+
+    /// The statements that a run of `TWO_SAMPLERS` wrote when each sampler read id 1 and
+    /// `second_status` came back changed, as a live table's row does between two queries.
+    async fn inserts_of_a_row_that_changed(
+        primary_key: Option<&[&str]>,
+        second_status: &[u8],
+    ) -> Result<String> {
+        let plan = Plan::try_new(TWO_SAMPLERS.parse()?, None)?;
+        let source = Source::open(Side::Source, "mysql://root@127.0.0.1:1/shop", 1)?;
+        let (output, mut written) = mpsc::channel(8);
+        let primary_keys: HashMap<String, Vec<String>> = primary_key
+            .map(|columns| {
+                let columns = columns.iter().map(|column| column.to_string()).collect();
+                ("users".to_string(), columns)
+            })
+            .into_iter()
+            .collect();
+        let context = Extraction::new(
+            plan,
+            source,
+            Options {
+                on_conflict: Conflict::Fail,
+                ..Options::default()
+            },
+            Sanitizer::default(),
+            output,
+            RunReport::new(None),
+            primary_keys,
+        );
+        let names = vec!["id".to_string(), "status".to_string()];
+        let kinds = [Kind::Number, Kind::Text];
+        for (sampler, status) in [(0, &b"'idle'"[..]), (1, second_status)] {
+            let sampler = SamplerId::new(sampler);
+            let report = context.report.query_started(sampler, 0, 1);
+            let wait = WriterWait::default();
+            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds, &report, &wait)?;
+            batcher
+                .push_row(vec![b"1".to_vec(), status.to_vec()])
+                .await?;
+            batcher.finish().await?;
+        }
+        drop(context);
+        let mut statements = String::new();
+        while let Some(message) = written.recv().await {
+            if let Message::Statement(statement) = message {
+                statements.push_str(&String::from_utf8(statement.sql)?);
+            }
+        }
+        Ok(statements)
+    }
+
+    #[tokio::test]
+    async fn a_row_that_changed_between_two_queries_is_written_once_by_its_primary_key()
+    -> Result<()> {
+        let statements = inserts_of_a_row_that_changed(Some(&["id"]), b"'on_call'").await?;
+
+        assert_eq!(statements.matches("(1, ").count(), 1, "{statements}");
+        assert!(
+            statements.contains("'idle'"),
+            "the first read stays: {statements}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_primary_key_a_changed_row_still_counts_as_another_row() -> Result<()> {
+        let statements = inserts_of_a_row_that_changed(None, b"'on_call'").await?;
+
+        assert_eq!(statements.matches("(1, ").count(), 2, "{statements}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_row_is_written_once_with_or_without_a_primary_key() -> Result<()> {
+        for primary_key in [Some(&["id"][..]), None] {
+            let statements = inserts_of_a_row_that_changed(primary_key, b"'idle'").await?;
+
+            assert_eq!(statements.matches("(1, ").count(), 1, "{statements}");
+        }
+        Ok(())
     }
 }
