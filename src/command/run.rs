@@ -6,14 +6,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use tokio::sync::mpsc;
 
 use super::prepared::Prepared;
 use crate::db::endpoint::{dialect_of, same_database};
 use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
-use crate::interrupt::{CtrlC, Interrupted};
+use crate::interrupt::{CtrlC, Interrupt, Interrupted};
 use crate::output::tables::make_ready;
-use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
+use crate::output::{Create, Message, Outcome, Output, OutputStopped, Sink, Transaction};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
@@ -78,8 +79,7 @@ pub async fn run(
         connections,
         output,
         options,
-        None,
-        Screen::Off,
+        Progress::Quiet,
     )
     .await
 }
@@ -104,8 +104,7 @@ pub async fn run_with_tui(
         connections,
         output,
         options,
-        None,
-        Screen::Tui,
+        Progress::Screen,
     )
     .await
 }
@@ -131,25 +130,35 @@ pub async fn run_with_board(
         connections,
         output,
         options,
-        board,
-        Screen::Off,
+        board.map_or(Progress::Quiet, Progress::Board),
     )
     .await
 }
 
-/// Whether a run shows a live display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Screen {
-    Off,
-    Tui,
+/// What a run shows of its progress.
+enum Progress {
+    /// Nothing.
+    Quiet,
+    /// The caller's board, which the run updates.
+    Board(Arc<Board>),
+    /// The live progress screen, on a board of its own.
+    Screen,
+}
+
+impl Progress {
+    /// Returns the board a run updates: none when it's quiet, and for the screen a new one with
+    /// a slot for each of `samplers` samplers.
+    fn board(&self, samplers: usize) -> Option<Arc<Board>> {
+        match self {
+            Progress::Quiet => None,
+            Progress::Board(board) => Some(Arc::clone(board)),
+            Progress::Screen => Some(Arc::new(Board::new_with_samplers(samplers))),
+        }
+    }
 }
 
 /// Runs like [`run`], on `opened` when the command already opened the source at `source_url`,
 /// and otherwise on a new source with at most `connections` connections.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "split into steps in a later commit"
-)]
 async fn run_on(
     plan: Plan,
     source_url: &str,
@@ -157,23 +166,10 @@ async fn run_on(
     connections: usize,
     output: &Output,
     options: Options,
-    board: Option<Arc<Board>>,
-    screen: Screen,
+    progress: Progress,
 ) -> Result<BTreeMap<String, u64>> {
-    let dialect = match check(&plan, source_url, output, &options) {
-        Ok(dialect) => dialect,
-        Err(error) => {
-            if let Some(source) = opened {
-                source.disconnect().await;
-            }
-            return Err(error);
-        }
-    };
-    let source = match opened {
-        Some(source) => source,
-        None => Source::open(Side::Source, source_url, connections)?,
-    };
-
+    let (source, dialect) =
+        start_source(&plan, source_url, opened, connections, output, &options).await?;
     // Checked before the output opens, so a bad rule leaves nothing behind.
     let sanitizer = match sanitizer(&plan, &source, options.sanitize_seed).await {
         Ok(sanitizer) => sanitizer,
@@ -182,47 +178,28 @@ async fn run_on(
             return Err(error);
         }
     };
-    let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
-    let sampler_tables: Vec<&str> = plan
-        .samplers
-        .iter()
-        .map(|sampler| sampler.table.as_str())
-        .collect();
     let ctrl_c = CtrlC::listen();
     let mut interrupt = ctrl_c.interrupt();
-    let board = match (board, screen) {
-        (Some(board), Screen::Off | Screen::Tui) => Some(board),
-        (None, Screen::Tui) => Some(Arc::new(Board::new_with_samplers(plan.samplers.len()))),
-        (None, Screen::Off) => None,
-    };
+    let board = progress.board(plan.samplers.len());
     // Started before the output opens, so nothing else prints while it owns the terminal.
-    let display = match &board {
-        Some(board) if screen == Screen::Tui => {
-            board.capture_log();
-            let title = format!("{dialect} → {output}");
-            match Tui::try_start(&plan, Arc::clone(board), title, ctrl_c.presses()) {
-                Ok(display) => Some(display),
-                Err(error) => {
-                    source.disconnect().await;
-                    return Err(error);
-                }
-            }
+    let display = match start_screen(&plan, &progress, board.as_ref(), dialect, output, &ctrl_c) {
+        Ok(display) => display,
+        Err(error) => {
+            source.disconnect().await;
+            return Err(error);
         }
-        Some(_) | None => None,
     };
-    let activity = board.as_ref().map(|board| Arc::clone(board.activity()));
-    let (sink, sender) = match Sink::open(
+    let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
+    let opening = open_sink(
+        &plan,
+        &tables,
         output,
         dialect,
-        &tables,
-        &sampler_tables,
-        options.debug,
-        options.transaction,
-        ctrl_c.interrupt(),
-        activity,
-    )
-    .await
-    {
+        &options,
+        &ctrl_c,
+        board.as_ref(),
+    );
+    let (sink, sender) = match opening.await {
         Ok(opened) => opened,
         Err(error) => {
             close_display(display, board.as_deref(), false).await;
@@ -256,13 +233,114 @@ async fn run_on(
     if let Some(board) = &board {
         board.activity().set_phase(Phase::Finishing);
     }
-    let outcome = if extracted.is_ok() {
+    let (written, committed) = finish_output(sink, extracted.is_ok(), &mut interrupt).await;
+    close_source(source, extracted.is_ok()).await;
+    close_display(
+        display,
+        board.as_deref(),
+        extracted.is_ok() && written.is_ok(),
+    )
+    .await;
+    // The dispatch prints the error after `close_display` gave the terminal back.
+    combine(written, extracted)
+        .map_err(|error| with_what_was_kept(error, committed, output, dialect, &options))
+}
+
+/// Checks the run, then takes the source the command `opened`, or opens the one at `source_url`
+/// with at most `connections` connections. A refused run closes the source it was given. Returns
+/// the source and its dialect.
+async fn start_source(
+    plan: &Plan,
+    source_url: &str,
+    opened: Option<Source>,
+    connections: usize,
+    output: &Output,
+    options: &Options,
+) -> Result<(Source, Dialect)> {
+    let dialect = match check(plan, source_url, output, options) {
+        Ok(dialect) => dialect,
+        Err(error) => {
+            if let Some(source) = opened {
+                source.disconnect().await;
+            }
+            return Err(error);
+        }
+    };
+    let source = match opened {
+        Some(source) => source,
+        None => Source::open(Side::Source, source_url, connections)?,
+    };
+    Ok((source, dialect))
+}
+
+/// Starts the live progress screen on `board` when `progress` asks for it, titled with where the
+/// sample goes. The screen keeps the log lines until it closes, and Ctrl+C presses reach it
+/// through `ctrl_c`.
+fn start_screen(
+    plan: &Plan,
+    progress: &Progress,
+    board: Option<&Arc<Board>>,
+    dialect: Dialect,
+    output: &Output,
+    ctrl_c: &CtrlC,
+) -> Result<Option<Tui>> {
+    let Some(board) = board else {
+        return Ok(None);
+    };
+    match progress {
+        Progress::Screen => {
+            board.capture_log();
+            let title = format!("{dialect} → {output}");
+            Tui::try_start(plan, Arc::clone(board), title, ctrl_c.presses()).map(Some)
+        }
+        Progress::Quiet | Progress::Board(_) => Ok(None),
+    }
+}
+
+/// Opens `output` for the plan's `tables`, which `board`'s activity follows when there is one.
+/// Returns the sink and the sender its statements go to.
+async fn open_sink(
+    plan: &Plan,
+    tables: &[&str],
+    output: &Output,
+    dialect: Dialect,
+    options: &Options,
+    ctrl_c: &CtrlC,
+    board: Option<&Arc<Board>>,
+) -> Result<(Sink, mpsc::Sender<Message>)> {
+    let sampler_tables: Vec<&str> = plan
+        .samplers
+        .iter()
+        .map(|sampler| sampler.table.as_str())
+        .collect();
+    let activity = board.map(|board| Arc::clone(board.activity()));
+    Sink::open(
+        output,
+        dialect,
+        tables,
+        &sampler_tables,
+        options.debug,
+        options.transaction,
+        ctrl_c.interrupt(),
+        activity,
+    )
+    .await
+}
+
+/// Ends the output: keeps what it wrote when the extraction `succeeded`, and discards it
+/// otherwise. Returns how writing ended and, unless a second Ctrl+C on `interrupt` stopped
+/// waiting to find out, the tables a target committed.
+async fn finish_output(
+    sink: Sink,
+    succeeded: bool,
+    interrupt: &mut Interrupt,
+) -> (Result<()>, Option<Vec<String>>) {
+    let outcome = if succeeded {
         Outcome::Keep
     } else {
         Outcome::Discard
     };
-    // What a target committed per table, unless a second Ctrl+C stopped waiting to find out.
-    let (written, committed) = tokio::select! {
+    tokio::select! {
         finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
         () = interrupt.second() => {
             let error = anyhow!(
@@ -270,8 +348,12 @@ async fn run_on(
             );
             (Err(error), None)
         }
-    };
-    if extracted.is_ok() {
+    }
+}
+
+/// Closes the source once a run that `succeeded` is done with it, and lets a failed run's go.
+async fn close_source(source: Source, succeeded: bool) {
+    if succeeded {
         source.disconnect().await;
     } else {
         // Queries the failure cut off still hold their connections, and closing those politely
@@ -279,28 +361,28 @@ async fn run_on(
         // Dropping the source lets them finish in the background, and the error shows at once.
         drop(source);
     }
-    close_display(
-        display,
-        board.as_deref(),
-        extracted.is_ok() && written.is_ok(),
-    )
-    .await;
+}
 
-    let finished = combine(written, extracted);
-    // `main` prints the error after `close_display` gave the terminal back.
-    finished.map_err(|error| {
-        let Some(committed) = committed else {
-            return error;
-        };
-        let kept = kept(output, dialect, &options, committed);
-        match (error.downcast_ref::<Interrupted>(), output) {
-            (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
-                anyhow!("interrupted by Ctrl+C; {kept}")
-            }
-            (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
-            (None, Output::File(_)) => error,
+/// Adds to the `error` a run failed with what its output kept, once the output said which tables
+/// it `committed`. Ctrl+C gets an error of its own that says it.
+fn with_what_was_kept(
+    error: anyhow::Error,
+    committed: Option<Vec<String>>,
+    output: &Output,
+    dialect: Dialect,
+    options: &Options,
+) -> anyhow::Error {
+    let Some(committed) = committed else {
+        return error;
+    };
+    let kept = kept(output, dialect, options, committed);
+    match (error.downcast_ref::<Interrupted>(), output) {
+        (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
+            anyhow!("interrupted by Ctrl+C; {kept}")
         }
-    })
+        (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
+        (None, Output::File(_)) => error,
+    }
 }
 
 /// The outcome of a run whose output ended with `written` and whose extraction ended with
@@ -406,7 +488,11 @@ pub async fn run_command(
     started: Instant,
 ) -> Result<Ran> {
     let opened = prepared.take_source();
-    let screen = if tui { Screen::Tui } else { Screen::Off };
+    let progress = if tui {
+        Progress::Screen
+    } else {
+        Progress::Quiet
+    };
     let rows = run_on(
         prepared.plan,
         source,
@@ -414,8 +500,7 @@ pub async fn run_command(
         connections,
         output,
         options,
-        None,
-        screen,
+        progress,
     )
     .await?;
     Ok(Ran {
