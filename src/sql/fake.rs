@@ -52,10 +52,15 @@ pub(crate) fn assignment(dialect: Dialect, column: &Sanitized) -> String {
     };
     let body = dialect.assigned(body, column.family, &column.data_type);
     // Comparing a number, date or UUID with '' fails or means something else.
-    let blank = if matches!(column.family, TypeFamily::Text | TypeFamily::Binary) {
-        format!("{name} IS NULL OR {name} = ''")
-    } else {
-        format!("{name} IS NULL")
+    let blank = match column.family {
+        TypeFamily::Text | TypeFamily::Binary => format!("{name} IS NULL OR {name} = ''"),
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::Bit
+        | TypeFamily::Year
+        | TypeFamily::DateTime
+        | TypeFamily::Other => format!("{name} IS NULL"),
     };
     format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
 }

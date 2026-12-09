@@ -83,14 +83,16 @@ impl TypeFamily {
     /// Whether the type holds numbers, so a text value can't fill it.
     #[must_use]
     pub fn is_numeric(self) -> bool {
-        matches!(
-            self,
+        match self {
             TypeFamily::WholeNumber
-                | TypeFamily::Decimal
-                | TypeFamily::Float
-                | TypeFamily::Bit
-                | TypeFamily::Year
-        )
+            | TypeFamily::Decimal
+            | TypeFamily::Float
+            | TypeFamily::Bit
+            | TypeFamily::Year => true,
+            TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {
+                false
+            }
+        }
     }
 }
 
