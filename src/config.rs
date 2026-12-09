@@ -366,29 +366,21 @@ pub struct Sampler {
     /// Where the sampler was defined, for messages: `users.yml sampler #2 (users)`.
     #[serde(skip)]
     pub origin: String,
-    /// Whether the plan added the sampler to fetch the parents that a `deps` or foreign key
-    /// points at. Its `of` names the child, whose values are the ones to fetch.
-    #[serde(skip)]
-    pub pulled_in: bool,
-    /// Whether the plan found the sampler adds nothing, since another sampler of its table keeps
-    /// every row. It then takes no rows, and only declares what its `deps` say.
-    #[serde(skip)]
-    pub redundant: bool,
 }
 
 impl Sampler {
-    /// Returns whether the sampler takes rows: it has a `limit` other than `empty`, or an `of` that picks the rows
-    /// belonging to its parents. One that doesn't, or that the plan found [`redundant`], only
-    /// declares `deps`.
+    /// Returns whether the config asks the sampler to take rows: it has a `limit` other than
+    /// `empty`, or an `of` that picks the rows belonging to its parents. One that doesn't only
+    /// declares `deps`. [`Plan::takes_rows`] also says whether the plan runs it.
     ///
-    /// [`redundant`]: Sampler::redundant
+    /// [`Plan::takes_rows`]: crate::plan::Plan::takes_rows
     #[must_use]
     pub fn takes_rows(&self) -> bool {
         let limited = self
             .limit
             .as_ref()
             .is_some_and(|limit| limit.rows != Rows::Empty);
-        !self.redundant && (limited || !self.of.is_empty())
+        limited || !self.of.is_empty()
     }
 
     /// Returns whether the sampler has `limit: all` and no `where` or `of`. `--since` can still

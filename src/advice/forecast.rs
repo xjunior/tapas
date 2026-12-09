@@ -60,7 +60,7 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
             if forecaster.waits_for_a_parent(sampler) {
                 waiting.push((name, index));
             } else {
-                forecaster.samplers[index] = Some(forecaster.sampler_rows(sampler, stats));
+                forecaster.samplers[index] = Some(forecaster.sampler_rows(index, stats));
             }
         }
         forecaster.settle(name, stats);
@@ -68,11 +68,10 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
     // In walk order, each reading what the ones before it found.
     for (name, index) in waiting {
         let stats = forecaster.table_rows(name).expect("only known tables wait");
-        let sampler = &plan.samplers[index];
-        let rows = forecaster.sampler_rows(sampler, stats);
+        let rows = forecaster.sampler_rows(index, stats);
         // Rows pulled in may be rows the table took on its own already.
         forecaster.samplers[index] = Some(Estimate {
-            upper_bound: rows.upper_bound || sampler.pulled_in,
+            upper_bound: rows.upper_bound || plan.notes[index].pulled_in,
             ..rows
         });
         forecaster.settle(name, stats);
@@ -196,9 +195,10 @@ impl<'a> Forecaster<'a> {
         self.schema.tables.get(table)?.estimated_rows
     }
 
-    /// Returns the rows `sampler` adds to its table, which has `stats` rows.
-    fn sampler_rows(&self, sampler: &Sampler, stats: u64) -> Estimate {
-        let reach = if sampler.pulled_in {
+    /// Returns the rows sampler `index` adds to its table, which has `stats` rows.
+    fn sampler_rows(&self, index: usize, stats: u64) -> Estimate {
+        let sampler = &self.plan.samplers[index];
+        let reach = if self.plan.notes[index].pulled_in {
             self.pulled_in(sampler, stats)
         } else if sampler.of.is_empty() {
             self.unreferenced(sampler, stats)

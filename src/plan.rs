@@ -34,11 +34,24 @@ pub struct TablePlan {
     pub batch_rows: Option<usize>,
 }
 
+/// What the planner decided about one sampler.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// The planner added the sampler to fetch the parents that a `deps` or foreign key points
+    /// at. Its `of` names the child, whose values are the ones to fetch.
+    pub pulled_in: bool,
+    /// Another sampler of the table already keeps every row, so this one adds nothing. It takes
+    /// no rows, and only declares what its `deps` say.
+    pub redundant: bool,
+}
+
 /// Holds every sampler, and what the extraction needs to know to run them in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     /// The configured samplers, followed by the ones `deps` pull in.
     pub samplers: Vec<Sampler>,
+    /// What the planner decided about each sampler, by index into `samplers`.
+    pub notes: Vec<Notes>,
     /// Every table some sampler extracts from, by name.
     pub tables: BTreeMap<String, TablePlan>,
     /// Tables in an order where each comes after its parents; tables in a cycle sit together.
@@ -75,15 +88,22 @@ impl Plan {
             sanitize,
             foreign_keys: _,
         } = config;
+        let configured = samplers.len();
         pull_referenced_rows(&mut samplers, since, foreign_keys)?;
-        mark_redundant(&mut samplers, since);
+        let mut notes: Vec<Notes> = (0..samplers.len())
+            .map(|index| Notes {
+                pulled_in: index >= configured,
+                redundant: false,
+            })
+            .collect();
+        mark_redundant(&samplers, &mut notes, since);
 
         let mut tables: BTreeMap<String, TablePlan> = BTreeMap::new();
 
         for (index, sampler) in samplers.iter().enumerate() {
             let table = tables.entry(sampler.table.clone()).or_default();
             // A sampler that takes no rows only declares `deps`, so it never runs.
-            if sampler.takes_rows() {
+            if !notes[index].redundant && sampler.takes_rows() {
                 table.samplers.push(index);
             }
             if let Some(rows) = sampler.batch_rows {
@@ -123,7 +143,11 @@ impl Plan {
 
         let mut named_keep: BTreeMap<String, BTreeSet<Columns>> = BTreeMap::new();
         // A sampler that never runs reads no parent's values, so it leaves no `of` edge.
-        for sampler in samplers.iter().filter(|sampler| !sampler.redundant) {
+        let running = samplers
+            .iter()
+            .zip(&notes)
+            .filter(|(_, notes)| !notes.redundant);
+        for (sampler, _) in running {
             for (columns, parent) in &sampler.of {
                 // A dep names a table, or a named sampler of one.
                 let parent_table = match named.get(&parent.table) {
@@ -186,6 +210,7 @@ impl Plan {
 
         let plan = Self {
             samplers,
+            notes,
             tables,
             order,
             cycles,
@@ -228,8 +253,9 @@ impl Plan {
 
         let mut tips: Vec<String> = Vec::new();
         let mut seen_deps: BTreeSet<(&str, &Columns)> = BTreeSet::new();
-        for sampler in self.samplers.iter().filter(|sampler| !sampler.pulled_in) {
-            if sampler.redundant
+        let configured = self.samplers.iter().zip(&self.notes);
+        for (sampler, notes) in configured.filter(|(_, notes)| !notes.pulled_in) {
+            if notes.redundant
                 && let Some(full) = first_full(&sampler.table)
             {
                 tips.push(format!(
@@ -295,13 +321,24 @@ impl Plan {
     /// named sampler of it.
     #[must_use]
     pub fn allows_any(&self, index: usize, parent: &ColumnRef) -> bool {
-        if self.samplers[index].pulled_in {
+        if self.notes[index].pulled_in {
             return false;
         }
         match self.named.get(&parent.table) {
             Some(&index) => keeps_every_row(&self.samplers[index], self.since),
             None => self.tables[&parent.table].full,
         }
+    }
+
+    /// Returns whether sampler `index` runs: the config asks it to take rows, and the plan didn't
+    /// find it redundant. One that doesn't only declares `deps`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` isn't a sampler of this plan.
+    #[must_use]
+    pub fn takes_rows(&self, index: usize) -> bool {
+        !self.notes[index].redundant && self.samplers[index].takes_rows()
     }
 
     /// Returns the columns of `table` that references follow, from either side: the columns
@@ -435,7 +472,7 @@ impl Plan {
         for name in &self.order {
             for &index in &self.tables[name].samplers {
                 let sampler = &self.samplers[index];
-                if !sampler.takes_rows() {
+                if !self.takes_rows(index) {
                     continue;
                 }
                 let any_value = |parent| self.allows_any(index, parent);
@@ -698,7 +735,6 @@ fn pull_referenced_rows(
         .filter(|reference| !full.contains(reference.parent.table.as_str()))
         .map(|reference| Sampler {
             origin: format!("pulled in by {}", reference.source),
-            pulled_in: true,
             table: reference.parent.table,
             of: BTreeMap::from([(
                 reference.parent.columns,
@@ -714,21 +750,22 @@ fn pull_referenced_rows(
     Ok(())
 }
 
-/// Marks the samplers that add nothing, since another sampler of their table keeps every row, so
-/// they never run. A named sampler stays, because `of` children follow its own rows.
-fn mark_redundant(samplers: &mut [Sampler], since: Option<Since>) {
+/// Marks in `notes` the samplers that add nothing, since another sampler of their table keeps
+/// every row, so they never run. A named sampler stays, because `of` children follow its own
+/// rows.
+fn mark_redundant(samplers: &[Sampler], notes: &mut [Notes], since: Option<Since>) {
     let mut keeper: BTreeMap<String, usize> = BTreeMap::new();
     for (index, sampler) in samplers.iter().enumerate() {
         if sampler.takes_rows() && keeps_every_row(sampler, since) {
             keeper.entry(sampler.table.clone()).or_insert(index);
         }
     }
-    for (index, sampler) in samplers.iter_mut().enumerate() {
+    for (index, sampler) in samplers.iter().enumerate() {
         let beside_keeper = keeper
             .get(&sampler.table)
             .is_some_and(|&first| first != index);
         if sampler.takes_rows() && sampler.name.is_none() && beside_keeper {
-            sampler.redundant = true;
+            notes[index].redundant = true;
         }
     }
 }
@@ -915,7 +952,7 @@ samplers:
              limit: all\n",
         )?;
         assert_eq!(plan.tables["users"].samplers, [0], "only the full one runs");
-        assert!(plan.samplers[1].redundant);
+        assert!(plan.notes[1].redundant);
         assert!(
             !plan.tables["users"].dedupe,
             "one sampler can't repeat a row"
@@ -929,7 +966,7 @@ samplers:
             "samplers:\n  - table: categories\n    limit: all\n  - table: categories\n    of:\n      \
              parent_id: categories.id\n",
         )?;
-        assert!(plan.samplers[1].redundant);
+        assert!(plan.notes[1].redundant);
         assert!(
             plan.cycles.is_empty(),
             "every category is read once, with no rounds"
@@ -948,7 +985,7 @@ samplers:
             [0, 1],
             "phones follow its rows"
         );
-        assert!(!plan.samplers[1].redundant);
+        assert!(!plan.notes[1].redundant);
         Ok(())
     }
 
@@ -970,7 +1007,7 @@ samplers:
             "samplers:\n  - table: users\n    limit: all\n  - table: orders\n    limit: 10\n  - table: users\n    \
              of:\n      id: orders.user_id\n",
         )?;
-        assert!(plan.samplers[2].redundant);
+        assert!(plan.notes[2].redundant);
         assert!(
             plan.tables["orders"].keep.is_empty(),
             "nothing reads orders.user_id"
@@ -1503,7 +1540,7 @@ samplers:
         );
         assert!(!plan.loops(2), "projects' only cycle dep allows any value");
         assert!(
-            plan.samplers[3].redundant,
+            plan.notes[3].redundant,
             "project_tasks keeps every row, so the sampler that follows projects adds nothing"
         );
         assert!(plan.cycles.is_empty(), "so nothing depends on itself");

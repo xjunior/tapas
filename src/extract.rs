@@ -508,7 +508,7 @@ fn start_ready(
 
     for (index, sampler) in plan.samplers.iter().enumerate() {
         if started.samplers[index]
-            || !sampler.takes_rows()
+            || !plan.takes_rows(index)
             || plan.tables[&sampler.table].cycle.is_some()
             || !sampler
                 .of
