@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation matters. Keep it concise, direct and clear: say what a reader needs, once, and stop.
+Keep documentation concise, direct and clear: say what a reader needs, once, and stop.
 
 ## Where
 - Code: doc comments, as `style-guide.md` describes.
@@ -9,9 +9,9 @@ Documentation matters. Keep it concise, direct and clear: say what a reader need
 - Every change updates the docs it affects in the same PR: new flags, config keys, behaviour, limits and error messages. Docs that are stale count as a bug.
 
 ## How
-- Lead with the point. Put the answer first, then only the context needed to use it.
+- Put the answer first, then only the context needed to use it.
 - Use plain words and short sentences in the active voice. Cut filler ("simply", "basically", "note that", "in order to").
-- Be concrete. Show a real example (a YAML snippet, a command, the SQL it produces) rather than describing one.
+- Show a real example (a YAML snippet, a command, the SQL it produces) rather than describing one.
 - Say each thing in one place, and link to it from elsewhere instead of repeating it.
 - Don't keep by hand a list the tree or a tool already gives, such as every test file or every flag. Describe the layout and its rule instead, or pin the list with a test, as `tests/cli.rs` pins `docs/cli.md` to `--help`.
 - Document the why and the limits: what a reader can't get from the code or `--help`. Don't narrate the code.

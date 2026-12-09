@@ -1,9 +1,9 @@
 # Architecture
 
-Where code goes, and what each module may name. Two unit tests in `src/lib.rs` check the boundaries, and [`docs/development.md`](../../docs/development.md#architecture) describes each module.
+Two unit tests in `src/lib.rs` check the boundaries, and [`docs/development.md`](../../docs/development.md#architecture) describes each module.
 
 ## Modules
-Each module has one reason to change. Keep this split:
+Keep this split:
 - `config` reads and validates YAML.
 - `plan` decides what to extract and in what order. It does no I/O.
 - `schema` holds what the catalog says: tables, columns, types and keys. It is plain data.

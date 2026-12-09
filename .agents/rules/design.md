@@ -1,13 +1,13 @@
 # SOLID design
 
-Keep tapas easy to change: each piece has one job, and pieces depend on small, stable interfaces. Apply SOLID the Rust way, within `style-guide.md`. Don't add a trait or a layer just to tick a principle.
+Apply SOLID the Rust way, within `style-guide.md`. Don't add a trait or a layer just to tick a principle.
 
 ## Single responsibility
 Each module has one reason to change. `architecture.md` lists the modules and their jobs.
 
 Functions follow the same rule: if a description needs "and", split it. A function that does several jobs in a row reads as a short list of named steps, in the same order, as `build_statement` does. Add no `#[allow(clippy::too_many_arguments)]`: group the parameters into a struct or an enum.
 
-A decision also lives in one place: a list (which types are numbers), a message users see, a rule (which columns a reference follows), how a file lands on disk. Before writing one, grep for it. When callers differ in scope, each passes its scope to the one function, as the callers of `sanitize::followed_by` do. None copies the decision.
+A decision also lives in one place: a list (which types are numbers), a message users see, a rule (which columns a reference follows), how a file lands on disk. Before writing one, grep for it. When callers differ in scope, each passes its scope to the one function, as the callers of `sanitize::followed_by` do.
 
 A value is whole when it's built, and means the same for its whole life. Don't add a field that starts empty for another module to fill, or a method whose answer changes once a later stage has run. What a later stage learns lives on that stage's type: the planner's `Notes` are on the `Plan`, not on `config::Sampler`.
 
