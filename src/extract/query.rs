@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use super::Extraction;
 use super::batch::Batcher;
 use super::cap::RowCapExceeded;
-use super::{Extraction, log};
 use crate::db::source::Queried;
 use crate::plan::SamplerId;
 use crate::report::{self, Note};
@@ -24,11 +24,7 @@ pub(super) async fn run_query(
 ) -> Result<u64> {
     sql::push_limit(&mut query, limit);
     let started = Instant::now();
-    let _running = context.progress.start_query();
-    let ticket = context
-        .board
-        .as_ref()
-        .map(|board| board.activity().begin_query(index, chunk.number, chunk.of));
+    let report = context.report.query_started(index, chunk.number, chunk.of);
     let table = context.plan.sampler(index).table.as_str();
     let writer_wait = WriterWait::default();
     let batcher = context
@@ -36,13 +32,9 @@ pub(super) async fn run_query(
         .query(
             table,
             &query,
-            || {
-                if let Some(ticket) = &ticket {
-                    ticket.connected();
-                }
-            },
+            || report.connected(),
             |names, kinds| {
-                Batcher::try_new(context, index, names, kinds, ticket.as_ref(), &writer_wait)
+                Batcher::try_new(context, index, names, kinds, Some(&report), &writer_wait)
             },
         )
         .await;
@@ -64,8 +56,8 @@ pub(super) async fn run_query(
         }
         Err(error) => Err(error),
     };
-    if let (Some(board), Ok(_)) = (&context.board, &ran) {
-        board.query_done(index);
+    if ran.is_ok() {
+        context.report.query_done(index);
     }
     if context.options.log_queries
         && let Ok(rows) = &ran
@@ -75,10 +67,14 @@ pub(super) async fn run_query(
             total: started.elapsed().as_secs_f64(),
             waited: waited.as_secs_f64(),
         };
-        log(
-            context,
-            &query_line(origin, chunk.number, chunk.of, timing, *rows, &query),
-        );
+        context.report.log(&query_line(
+            origin,
+            chunk.number,
+            chunk.of,
+            timing,
+            *rows,
+            &query,
+        ));
     }
     ran.map_err(|error| {
         if error.is::<RowCapExceeded>() {

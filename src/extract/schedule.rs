@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 
+use super::Extraction;
 use super::query::{Chunk, run_query};
-use super::{Extraction, log};
 use crate::config::Sampler;
 use crate::output::{Checkpoint, Message, OutputStopped};
 use crate::plan::{CycleId, SamplerId};
@@ -65,18 +65,14 @@ pub(super) fn send_checkpoint(
         .try_send(Message::Checkpoint(Checkpoint::Tables(finished)))
     {
         Ok(()) => {
-            context.report_queue();
+            context.report.writer_queue(&context.outbox.queue);
             Ok(())
         }
         Err(TrySendError::Full(checkpoint)) => {
-            if let Some(board) = &context.board {
-                board.activity().commit_waiting();
-            }
+            context.report.commit_waiting();
             spawn(running, context, |context| async move {
                 let sent = context.outbox.queue.send(checkpoint).await;
-                if let Some(board) = &context.board {
-                    board.activity().commit_queued();
-                }
+                context.report.commit_queued();
                 sent.map_err(|_| OutputStopped)?;
                 Ok(Job::Checkpoint)
             });
@@ -149,8 +145,8 @@ pub(super) fn start_ready(
         started.cycles[cycle.index()] = true;
         spawn(running, context, move |context| async move {
             let _running = context
-                .progress
-                .start_unit(format!("cycle {}", context.plan.cycle(cycle).join(", ")));
+                .report
+                .unit_started(format!("cycle {}", context.plan.cycle(cycle).join(", ")));
             run_cycle(&context, cycle)
                 .await
                 .with_context(|| format!("cycle {}", context.plan.cycle(cycle).join(", ")))?;
@@ -189,11 +185,7 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
     loop {
         round += 1;
         let before = cycle_rows(context, members);
-        if let Some(board) = &context.board {
-            for &index in &looping {
-                board.round(index, round);
-            }
-        }
+        context.report.round(&looping, round);
 
         let mut running = JoinSet::new();
         for &index in &looping {
@@ -207,19 +199,14 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
         join_all(running, "sampler task panicked").await?;
 
         let added = cycle_rows(context, members) - before;
-        log(
-            context,
-            &format!(
-                "cycle {}: round {round} added {added} rows",
-                members.join(", ")
-            ),
-        );
+        context.report.log(&format!(
+            "cycle {}: round {round} added {added} rows",
+            members.join(", ")
+        ));
         if added == 0 {
-            if let Some(board) = &context.board {
-                for table in members {
-                    for &index in &plan.tables[table].samplers {
-                        board.finish(index);
-                    }
+            for table in members {
+                for &index in &plan.tables[table].samplers {
+                    context.report.sampler_finished(index);
                 }
             }
             return Ok(());
@@ -300,11 +287,9 @@ fn skip_requested(context: &Extraction, sampler: &Sampler, deps: &mut [Dep]) {
 /// cycle, which runs it again each round and says when it is done.
 async fn run_sampler(context: &Arc<Extraction>, index: SamplerId, deps: Vec<Dep>) -> Result<()> {
     run_queries(context, index, deps).await?;
-    if let Some(board) = &context.board {
-        let table = &context.plan.sampler(index).table;
-        if context.plan.tables[table].cycle.is_none() {
-            board.finish(index);
-        }
+    let table = &context.plan.sampler(index).table;
+    if context.plan.tables[table].cycle.is_none() {
+        context.report.sampler_finished(index);
     }
     Ok(())
 }
@@ -327,18 +312,17 @@ async fn run_queries(
     );
     // The queries hold the values now. Keeping this copy through the run would hold them twice.
     drop(deps);
-    if let Some(board) = &context.board {
-        board.start(index, queries.len(), sampler.row_cap());
-    }
+    context
+        .report
+        .sampler_started(index, queries.len(), sampler.row_cap());
     if queries.is_empty() {
         return Ok(());
     }
     let total = queries.len();
-    let _running = context.progress.start_unit(sampler.origin.clone());
-    log(
-        context,
-        &format!("{}: running {total} queries", sampler.origin),
-    );
+    let _running = context.report.unit_started(sampler.origin.clone());
+    context
+        .report
+        .log(&format!("{}: running {total} queries", sampler.origin));
 
     if let Some(limit) = sampler.row_cap() {
         // Chunks run one after another so the limit holds across all of them.

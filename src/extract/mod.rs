@@ -8,7 +8,6 @@ mod schedule;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -22,7 +21,8 @@ use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
-use crate::progress::heartbeat::{self, Heartbeat, Progress};
+use crate::progress::heartbeat::{self, Heartbeat};
+use crate::progress::run_report::RunReport;
 use crate::sanitize::{Sanitizer, Seed};
 
 // The tests below reach these through `use super::*` until they move next to their code.
@@ -37,7 +37,12 @@ use self::query::{Timing, WriterWait, query_line};
 #[cfg(test)]
 use crate::config::Columns;
 #[cfg(test)]
+use std::time::Instant;
+
+#[cfg(test)]
 use crate::plan::SamplerId;
+#[cfg(test)]
+use crate::progress::run_report::log_at;
 #[cfg(test)]
 use crate::sql::Kind;
 // The tests below still build it by its old name, before the keys are read.
@@ -58,13 +63,14 @@ impl Shared {
         output: mpsc::Sender<Message>,
         board: Option<Arc<Board>>,
     ) -> Extraction {
+        let report = RunReport::new(board);
         Extraction::new(
             plan,
             source,
             options,
             sanitizer,
             output,
-            board,
+            report,
             HashMap::new(),
         )
     }
@@ -131,10 +137,8 @@ struct Extraction {
     memory: KeyMemory,
     /// Where statements go, and the cap on the rows they hold.
     outbox: Outbox,
-    /// Where to count each sampler's progress, when something shows it.
-    board: Option<Arc<Board>>,
-    started: Instant,
-    progress: Arc<Progress>,
+    /// What the run tells the board, the activity, the heartbeat and the log.
+    report: RunReport,
 }
 
 /// Where a run's statements go, and the cap on the rows they hold.
@@ -145,19 +149,6 @@ struct Outbox {
 }
 
 impl Extraction {
-    /// Tells the activity, when there is one, how full the writer's queue is. The writer reports
-    /// it as it takes a statement, which a long statement leaves stale, so a query that adds one
-    /// does too.
-    fn report_queue(&self) {
-        if let Some(board) = &self.board {
-            let queue = &self.outbox.queue;
-            let capacity = queue.max_capacity();
-            board
-                .activity()
-                .set_writer_queue(capacity - queue.capacity(), capacity);
-        }
-    }
-
     /// Reads the primary keys the run needs, then starts it with no rows written. Its clock
     /// starts before the keys are read.
     async fn start(
@@ -168,36 +159,30 @@ impl Extraction {
         output: mpsc::Sender<Message>,
         board: Option<Arc<Board>>,
     ) -> Result<Self> {
-        let started = Instant::now();
-        if let Some(board) = &board {
-            board.activity().set_phase(Phase::ReadingKeys);
-        }
+        let report = RunReport::new(board);
+        report.phase(Phase::ReadingKeys);
         let primary_keys = primary_keys(&plan, &source, options.on_conflict).await?;
-        if let Some(board) = &board {
-            board.activity().set_phase(Phase::Extracting);
-        }
-        Ok(Self {
-            started,
-            ..Self::new(
-                plan,
-                source,
-                options,
-                sanitizer,
-                output,
-                board,
-                primary_keys,
-            )
-        })
+        report.phase(Phase::Extracting);
+        Ok(Self::new(
+            plan,
+            source,
+            options,
+            sanitizer,
+            output,
+            report,
+            primary_keys,
+        ))
     }
 
-    /// Starts a run with no rows written, which reads `primary_keys`.
+    /// Starts a run with no rows written, which reads `primary_keys` and tells `report` how it
+    /// goes.
     fn new(
         plan: Plan,
         source: Source,
         options: Options,
         sanitizer: Sanitizer,
         output: mpsc::Sender<Message>,
-        board: Option<Arc<Board>>,
+        report: RunReport,
         primary_keys: HashMap<String, Vec<String>>,
     ) -> Self {
         Self {
@@ -211,9 +196,7 @@ impl Extraction {
             options,
             sanitizer,
             primary_keys,
-            board,
-            started: Instant::now(),
-            progress: Arc::new(Progress::default()),
+            report,
         }
     }
 }
@@ -234,12 +217,11 @@ pub async fn extract(
 ) -> Result<BTreeMap<String, u64>> {
     let context = Extraction::start(plan, source, options, sanitizer, output, board).await?;
     let context = Arc::new(context);
-    let started = context.started;
-    let progress = Arc::clone(&context.progress);
-    let heartbeat_board = context.board.clone();
+    let progress = Arc::clone(context.report.progress());
+    let report = context.report.clone();
     // Dropped when the extraction ends, however it ends.
     let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
-        log_at(started, heartbeat_board.as_deref(), &message);
+        report.log(&message);
     });
 
     let mut samplers_left: HashMap<&str, usize> = context
@@ -287,7 +269,7 @@ pub async fn extract(
         };
         for &table in &finished_tables {
             let rows = context.memory.rows(table);
-            log(&context, &format!("{table}: done, {rows} rows"));
+            context.report.log(&format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
         // One per finished sampler or cycle, so the tables of a cycle commit together.
@@ -322,22 +304,6 @@ async fn primary_keys(
         .filter(|(_, table)| updates || table.dedupe)
         .filter_map(|(name, _)| keys.remove(name).map(|key| (name.clone(), key)))
         .collect())
-}
-
-/// Prints a line of the run's log, or keeps it on the progress board when a display owns the
-/// terminal.
-fn log(context: &Extraction, message: &str) {
-    log_at(context.started, context.board.as_deref(), message);
-}
-
-/// Prints `message` with the time since `started`, or keeps it on `board` when a display owns the
-/// terminal.
-fn log_at(started: Instant, board: Option<&Board>, message: &str) {
-    let line = format!("[{:>7.2}s] {message}", started.elapsed().as_secs_f64());
-    match board {
-        Some(board) if board.captures_log() => board.log(line),
-        Some(_) | None => eprintln!("{line}"),
-    }
 }
 
 #[cfg(test)]

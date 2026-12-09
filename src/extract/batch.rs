@@ -15,7 +15,7 @@ use crate::config::Columns;
 use crate::db::source::RowSink;
 use crate::output::{Conflict, Message, OutputStopped, Statement};
 use crate::plan::SamplerId;
-use crate::progress::activity::QueryTicket;
+use crate::progress::run_report::QueryReport;
 use crate::sanitize::{Placed, Scratch};
 use crate::sql::{self, Kind, OnConflict};
 
@@ -31,15 +31,15 @@ pub(super) struct Batcher<'query> {
     /// The most rows in a batch: the table's own `batch_rows`, or else `--batch-rows`.
     batch_rows: usize,
     returned: u64,
-    /// Where to count the rows the query has received, when something shows them.
-    ticket: Option<&'query QueryTicket<'query>>,
+    /// What the query tells whoever is watching. Only a unit test runs a batcher outside a query.
+    query: Option<&'query QueryReport<'query>>,
     /// Where to note how long a send waited for the writer.
     writer_wait: &'query WriterWait,
 }
 
 impl<'query> Batcher<'query> {
     /// Starts on the rows of a query of sampler `index`, whose columns are `names`, with values
-    /// written as `kinds`. Counts the rows it receives on `ticket`, when there is one, and notes
+    /// written as `kinds`. Reports the rows it receives and its waits on `query`, and notes
     /// on `writer_wait` how long a send waits for the writer. Fails if the query lacks a column
     /// that other samplers or a sanitize rule need.
     pub(super) fn try_new(
@@ -47,7 +47,7 @@ impl<'query> Batcher<'query> {
         index: SamplerId,
         names: &[String],
         kinds: &[Kind],
-        ticket: Option<&'query QueryTicket<'query>>,
+        query: Option<&'query QueryReport<'query>>,
         writer_wait: &'query WriterWait,
     ) -> Result<Self> {
         let sampler = context.plan.sampler(index);
@@ -80,7 +80,7 @@ impl<'query> Batcher<'query> {
             batch: Vec::with_capacity(batch_rows),
             batch_rows,
             returned: 0,
-            ticket,
+            query,
             writer_wait,
         })
     }
@@ -105,8 +105,8 @@ impl<'query> Batcher<'query> {
 
     async fn write(&self, batch: Vec<Vec<Vec<u8>>>) -> Result<()> {
         // Once per batch, never per row.
-        if let Some(ticket) = self.ticket {
-            ticket.add_rows(batch.len() as u64);
+        if let Some(query) = self.query {
+            query.add_rows(batch.len() as u64);
         }
         let statement = build_statement(
             self.context,
@@ -129,24 +129,24 @@ impl<'query> Batcher<'query> {
         let context = self.context;
         let message = match context.outbox.queue.try_send(Message::Statement(statement)) {
             Ok(()) => {
-                context.report_queue();
+                context.report.writer_queue(&context.outbox.queue);
                 return Ok(());
             }
             Err(TrySendError::Full(message)) => message,
             Err(TrySendError::Closed(_)) => return Err(OutputStopped.into()),
         };
-        if let Some(ticket) = self.ticket {
-            ticket.waits_for_writer(true);
+        if let Some(query) = self.query {
+            query.waits_for_writer(true);
         }
-        context.report_queue();
+        context.report.writer_queue(&context.outbox.queue);
         let blocked = Instant::now();
         let sent = context.outbox.queue.send(message).await;
         self.writer_wait.record(blocked.elapsed());
-        if let Some(ticket) = self.ticket {
-            ticket.waits_for_writer(false);
+        if let Some(query) = self.query {
+            query.waits_for_writer(false);
         }
         sent.map_err(|_| OutputStopped)?;
-        context.report_queue();
+        context.report.writer_queue(&context.outbox.queue);
         Ok(())
     }
 }
@@ -218,10 +218,7 @@ fn build_statement(
 
     let returned = batch.len() as u64;
     let mut rows = context.memory.keep_new(table, keep, batch, &mut tuple);
-    context.progress.add_rows(rows.len() as u64);
-    if let Some(board) = &context.board {
-        board.wrote(index, returned, rows.len() as u64);
-    }
+    context.report.wrote(index, returned, rows.len() as u64);
     if let Err(written) = context.outbox.cap.add(rows.len() as u64) {
         let max = context
             .options
