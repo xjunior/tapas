@@ -11,7 +11,7 @@ use tapas::db::{Dialect, Side};
 use tapas::output::Conflict;
 use tapas::{Config, Options, Output, Plan, Since};
 
-use super::scenarios::{Database, Rows, SessionSetting};
+use super::scenarios::{Database, Gate, Rows, SessionSetting};
 
 const URL: &str = "TAPAS_TEST_DATABASE_URL";
 
@@ -319,6 +319,17 @@ impl Database for MySql {
     fn sleep(seconds: f64) -> String {
         // SLEEP returns 0 once it has waited.
         format!("SLEEP({seconds}) = 0")
+    }
+
+    fn gate(name: &str) -> Gate {
+        // A lock's name is the whole server's, so it is the database's. A session keeps a lock
+        // until it releases it, and GET_LOCK runs first, as RELEASE_LOCK's argument.
+        Gate {
+            close: format!("SELECT GET_LOCK('{name}', 0)"),
+            wait: format!("RELEASE_LOCK(IF(GET_LOCK('{name}', 60) = 1, '{name}', NULL)) = 1"),
+            waiting: Self::sessions(name, Some("%GET_LOCK%")),
+            open: format!("SELECT RELEASE_LOCK('{name}')"),
+        }
     }
 
     fn literal(number: i64) -> String {

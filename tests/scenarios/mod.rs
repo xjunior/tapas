@@ -25,7 +25,7 @@ mod tapas_command;
 pub mod target;
 mod wait_for;
 
-pub use database::{Database, Rows, SessionSetting};
+pub use database::{Database, Gate, Rows, SessionSetting};
 pub use finish::finish;
 pub use tapas_command::tapas_command;
 pub use wait_for::wait_for;

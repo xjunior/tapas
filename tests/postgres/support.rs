@@ -10,7 +10,7 @@ use tapas::db::{Dialect, Side};
 use tapas::output::Conflict;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
-use super::scenarios::{Database, Rows, SessionSetting};
+use super::scenarios::{Database, Gate, Rows, SessionSetting};
 
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');
@@ -367,6 +367,17 @@ impl Database for Postgres {
     fn sleep(seconds: f64) -> String {
         // pg_sleep returns void, which is not NULL.
         format!("pg_sleep({seconds}) IS NOT NULL")
+    }
+
+    fn gate(name: &str) -> Gate {
+        // An advisory lock belongs to the database its session is in. A shared one waits for
+        // the exclusive one, ends with its statement, and returns void, which is not NULL.
+        Gate {
+            close: "SELECT pg_advisory_lock(1)".to_string(),
+            wait: "pg_advisory_xact_lock_shared(1) IS NOT NULL".to_string(),
+            waiting: Self::sessions(name, Some("%pg_advisory_xact_lock_shared%")),
+            open: "SELECT pg_advisory_unlock(1)".to_string(),
+        }
     }
 
     fn literal(number: i64) -> String {

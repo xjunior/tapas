@@ -157,29 +157,53 @@ samplers:
     D::drop_database(&base, name).await
 }
 
+/// How long a run's queries stay at the gate once as many wait there as the run may have open: a
+/// run that opens more has the time to show it.
+const HELD: Duration = Duration::from_millis(200);
+
 /// Runs `tapas run` on `samplers` from the database `name` with `flags`, and returns the most
-/// sessions it had open on that database at once, as `source` saw them.
+/// sessions it had open on that database at once, as `source` saw them. The run's queries wait
+/// at the database's gate, which opens [`HELD`] after `queries` of them got there.
 async fn most_sessions<D: Database>(
     source: &mut D,
     base: &str,
     name: &str,
     samplers: &str,
     flags: &[&str],
+    queries: u64,
 ) -> Result<u64> {
+    let gate = D::gate(name);
     let sessions = D::sessions(name, None);
     // The server takes a moment to end the sessions of a run that just exited.
     wait_for(source, &sessions, |open| open == 0).await?;
+    source.execute(&gate.close).await?;
     let mut run = Run::new(base, name, samplers, flags)?;
     let mut tapas = run.tapas.stderr(Stdio::piped()).spawn()?;
     let started = Instant::now();
     let mut most = 0;
+    let mut closed = true;
+    // When `queries` of them first waited at the gate.
+    let mut all_waited: Option<Instant> = None;
     while tapas.try_wait()?.is_none() {
         let open: u64 = source.scalar(&sessions).await?.parse()?;
         most = most.max(open);
+        if closed {
+            let waiting: u64 = source.scalar(&gate.waiting).await?.parse()?;
+            if waiting >= queries {
+                all_waited.get_or_insert_with(Instant::now);
+            }
+            if all_waited.is_some_and(|since| since.elapsed() > HELD) {
+                source.execute(&gate.open).await?;
+                closed = false;
+            }
+        }
         if started.elapsed() > Duration::from_secs(20) {
             tapas.kill()?;
             tapas.wait()?;
-            bail!("tapas still ran after 20 seconds with `{}`", run.flags);
+            bail!(
+                "tapas still ran after 20 seconds with `{}`, and had at most {most} sessions open",
+                run.flags
+            );
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -200,12 +224,12 @@ pub async fn connections_sets_the_most_sessions_open_on_the_source<D: Database>(
         })
         .collect();
     let mut source = D::create(&base, name, &schema).await?;
-    // Nothing joins the tables, so their four queries start at once, and the source holds each
-    // for a moment.
-    let slow = D::sleep(0.2);
+    // Nothing joins the tables, so their four queries start at once, and each waits at the gate
+    // on the session it got. The sessions are counted while they wait, not as they pass.
+    let wait = D::gate(name).wait;
     let samplers: String = tables
         .iter()
-        .map(|table| format!("  - table: {table}\n    limit: all\n    where: {slow}\n"))
+        .map(|table| format!("  - table: {table}\n    limit: all\n    where: {wait}\n"))
         .collect();
     let samplers = format!("samplers:\n{samplers}");
 
@@ -223,7 +247,7 @@ pub async fn connections_sets_the_most_sessions_open_on_the_source<D: Database>(
         ),
     ] {
         assert_eq!(
-            most_sessions(&mut source, &base, name, &samplers, flags).await?,
+            most_sessions(&mut source, &base, name, &samplers, flags, sessions).await?,
             sessions,
             "{why}"
         );
