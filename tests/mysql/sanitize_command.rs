@@ -10,7 +10,7 @@ use mysql_async::Conn;
 use mysql_async::prelude::Queryable;
 use tapas::output::Transaction;
 use tapas::report::render;
-use tapas::rewrite::Mode;
+use tapas::sanitize::in_place::Mode;
 
 use super::support::{connect, recreate, scalar, tapas_command, url};
 

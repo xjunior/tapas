@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use super::build::{Notes, Plan};
 use super::sampler_id::SamplerId;
 use crate::config::{ColumnRef, Columns, Sampler};
+use crate::sanitize::{ReferenceEnd, followed_by};
 use crate::schema::ForeignKey;
 use crate::since::Since;
 
@@ -45,49 +46,38 @@ impl Plan {
     /// reference.
     #[must_use]
     pub fn references(&self, table: &str) -> BTreeSet<&str> {
-        let mut columns: BTreeSet<&str> = BTreeSet::new();
-        let Some(plan) = self.tables.get(table) else {
-            return columns;
+        let Some((table, plan)) = self.tables.get_key_value(table) else {
+            return BTreeSet::new();
         };
-        columns.extend(plan.keep.iter().flat_map(Columns::iter).map(String::as_str));
-        for &index in &plan.samplers {
-            let sampler = self.sampler(index);
-            columns.extend(
-                sampler
-                    .of
-                    .keys()
-                    .flat_map(Columns::iter)
-                    .map(String::as_str),
-            );
-            if let Some(name) = &sampler.name
-                && let Some(kept) = self.named_keep.get(name)
-            {
-                columns.extend(kept.iter().flat_map(Columns::iter).map(String::as_str));
-            }
-        }
+        let end = |columns| ReferenceEnd { table, columns };
+        let kept = plan.keep.iter().map(end);
+        let running = plan.samplers.iter().map(|&index| self.sampler(index));
+        let own = running.flat_map(|sampler| {
+            let named = sampler
+                .name
+                .as_ref()
+                .and_then(|name| self.named_keep.get(name));
+            sampler
+                .of
+                .keys()
+                .chain(named.into_iter().flatten())
+                .map(end)
+        });
         // `deps` belong to the table, even on a sampler that takes no rows and so never runs.
-        for sampler in self
+        let deps = self
             .samplers
             .iter()
-            .filter(|sampler| sampler.table == table)
-        {
-            columns.extend(
-                sampler
-                    .deps
-                    .keys()
-                    .flat_map(Columns::iter)
-                    .map(String::as_str),
-            );
-        }
+            .filter(|sampler| &sampler.table == table)
+            .flat_map(|sampler| sampler.deps.keys().map(end));
         // A dep on a table that takes every row pulls nothing in, so it isn't in `keep`.
-        for sampler in &self.samplers {
-            for parent in sampler.deps.values() {
-                if parent.table == table {
-                    columns.extend(parent.columns.iter().map(String::as_str));
-                }
-            }
-        }
-        columns
+        let parents = self
+            .samplers
+            .iter()
+            .flat_map(|sampler| sampler.deps.values())
+            .filter(|parent| &parent.table == table)
+            .map(|parent| end(&parent.columns));
+        let ends = kept.chain(own).chain(deps).chain(parents);
+        followed_by(ends).remove(table.as_str()).unwrap_or_default()
     }
 }
 

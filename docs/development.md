@@ -106,16 +106,14 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. `load.rs` finds, reads and merges the files. `file.rs` holds the shapes of a file and how serde reads them, and is private to the folder. `sampler.rs`, `limit.rs`, `columns.rs` and `rules.rs` hold the types the rest of tapas reads. |
 | `since` | Parses `--since`, and says whether a span leaves out rows of a sampler with a `limit.since`. |
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. `build.rs` holds the `Plan`, with the planner's `Notes` on each sampler, and builds it in named steps. `references.rs` works out which references to follow, `cycles.rs` finds the cycles, `describe.rs` shows the plan and `warnings.rs` gives the tips. |
-| `sql` | Builds the queries with their `--since` condition and `LIMIT`, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. It asks `Dialect` how each database spells a statement, and names no database itself. |
-| `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
+| `sql` | Builds the queries with their `--since` condition and `LIMIT`, the `INSERT`s, the `UPDATE`s of an in-place sanitize, the expression each sanitized column is assigned and the fakes inside it, and the file's first and last lines, and writes values as literals, sanitized ones included (`replacement.rs`). It asks `Dialect` how each database spells a statement, and names no database itself. |
+| `sanitize` | Everything about sanitizing, with no I/O. `sanitizer.rs` holds the `Sanitizer`. `rules.rs` turns the config's rules into a decision per column, and holds the one rule about followed columns, `followed_by`, that `plan`, `init` and `tapas sanitize` each pass the references they protect. `values.rs` finds a query's sanitized columns and replaces their values as a row is written. `fake.rs` makes fake values and holds the word lists that `sql` also writes as SQL, from the `Seed` in `seed.rs`. `in_place.rs` works out what `tapas sanitize` does to each table: the slices, the statements, how they group into transactions, and the script. |
 | `schema` | The source's base tables, with their columns, their types and what each type holds (`TypeFamily`), primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
 | `advice/lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. |
 | `advice/forecast` | Works out the size forecast `plan --source` prints, from the source's catalog statistics alone. |
 | `advice/explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
 | `advice/init` | Turns a `schema` into the commented starter config `tapas init` writes. |
 | `advice/sensitive` | Says what a column's name suggests it holds, if it looks sensitive. The lint and `init` both use it. |
-| `fake` | Makes fake values from a seed, and holds the word lists that `sql` also writes as SQL. |
-| `rewrite` | Sanitizes a database in place through a `db::Session`: where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. `mod.rs` holds `extract` and the run's state, `Extraction`, which is built once the primary keys are read. `schedule.rs` starts each sampler and cycle once the tables it depends on are done, and spawns and joins every task. `query.rs` runs one query and streams its rows into `batch.rs`, which gathers them into batches and builds each `INSERT` in named steps. `memory.rs` holds the `KeyMemory`: what the run remembers between queries, behind locks it takes itself, so none is held across an `.await`. `cap.rs` counts the rows written against `--max-rows`. |
 | `db` | Everything one database does differently, and nothing else; no other module names a database. `db/mysql/` and `db/postgres/` hold the same files: `connect.rs` (URLs and connections, Postgres over TLS when the server offers it), `syntax.rs` (how it spells SQL, and what its type names mean as a `TypeFamily`), `rows.rs` (the row loop that streams a query's rows as SQL literals), `catalog.rs`, `session.rs` (running statements and writing rows) and `errors.rs` (what its errors mean, and the hints that name its settings), plus Postgres's `pool.rs`. What both share is written once beside them: `Dialect` picks a database's `Syntax`; `Source` opens the source's read-only connections, streams rows and reads the catalog; `Session` is the one connection a target and `tapas sanitize` run statements on; `Endpoint` says which side a database is on, and where it is without the URL's user and password. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
@@ -127,11 +125,11 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `progress/heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `progress/run_report` | `RunReport`: everything an extraction tells the board, the activity, the heartbeat and the log goes through it, and `QueryReport` does the same for one query. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. `view.rs` draws the header and the tab row, then the current tab's body: `activity_view.rs` or `tables_view.rs`. |
-| `command` | One file per subcommand: `run.rs`, `plan.rs`, `validate.rs`, `sanitize.rs` and `init.rs`. Each command opens its source once with `Source::open`, reads the schema at most once, and returns what it has to say. A `check` at the top of each file refuses what the config and the URLs can tell before anything is read; `run.rs`'s check also refuses a target of another kind, or the source itself, and every caller of `command::run` goes through it. `prepared.rs` reads the configs and the foreign keys the plan follows, and keeps that source open for the command's next steps. `dispatch.rs` runs the subcommand the command line names and prints its report. |
+| `command` | One file per subcommand: `run.rs`, `plan.rs`, `validate.rs`, `sanitize.rs` and `init.rs`. `sanitize.rs` also runs `sanitize::in_place`'s work on a `db::Session`: it finds where each slice ends and runs each group of statements in a transaction. Each command opens its source once with `Source::open`, reads the schema at most once, and returns what it has to say. A `check` at the top of each file refuses what the config and the URLs can tell before anything is read; `run.rs`'s check also refuses a target of another kind, or the source itself, and every caller of `command::run` goes through it. `prepared.rs` reads the configs and the foreign keys the plan follows, and keeps that source open for the command's next steps. `dispatch.rs` runs the subcommand the command line names and prints its report. |
 | `cli` | Defines the subcommands and the options each takes, fills in `run` when none is given, and checks how the flags combine, such as `--explain` without `--source`. |
 | `main` | The binary: parses the arguments and hands them to `command::dispatch`. |
 
-The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since`, `advice` and `report`, and in
+The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `since`, `advice` and `report`, and in
 `db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
 still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
 their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
@@ -342,7 +340,15 @@ samplers:
   - table: orders
     of:
       user_id: users.id
+sanitize:
+  tables:
+    users:
+      name: { fake: name }
+      bio: { template: "bio {id}" }
+      token: null
 ```
+
+The `sanitize` rules replace three values of every `users` row, one of each kind: a fake, a template and a literal.
 
 ```sh
 cargo build --release

@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 
 use super::sensitive::{self, Sensitive};
 use crate::db::Dialect;
+use crate::sanitize::{ReferenceEnd, followed_by};
 use crate::schema::{ForeignKey, Schema, SourceTable, TypeFamily};
 use crate::sql;
 
@@ -271,14 +272,19 @@ impl<'a> Drafter<'a> {
     }
 
     fn write_sanitize(&self, out: &mut String) {
-        let followed = self.followed_columns();
+        // A rule that changes either end of a foreign key would break the reference.
+        let keys = self.schema.foreign_keys.iter();
+        let followed = followed_by(keys.flat_map(ReferenceEnd::of_foreign_key));
         let mut tables: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (name, table) in &self.schema.tables {
             for column in &table.columns {
                 let Some(what) = sensitive::classify(&column.name) else {
                     continue;
                 };
-                let proposal = if followed.contains(&(name.as_str(), column.name.as_str())) {
+                let is_followed = followed
+                    .get(name.as_str())
+                    .is_some_and(|columns| columns.contains(column.name.as_str()));
+                let proposal = if is_followed {
                     Proposal::Keep
                 } else {
                     proposal_for(what, &column.name, column.family)
@@ -313,21 +319,6 @@ impl<'a> Drafter<'a> {
                 out.push('\n');
             }
         }
-    }
-
-    /// Returns the table and column of every end of a foreign key: a rule that changes one of
-    /// them would break the reference.
-    fn followed_columns(&self) -> BTreeSet<(&'a str, &'a str)> {
-        let mut followed = BTreeSet::new();
-        for key in &self.schema.foreign_keys {
-            for column in key.columns.iter() {
-                followed.insert((key.table.as_str(), column.as_str()));
-            }
-            for column in key.parent.columns.iter() {
-                followed.insert((key.parent.table.as_str(), column.as_str()));
-            }
-        }
-        followed
     }
 }
 

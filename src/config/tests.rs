@@ -9,7 +9,7 @@ use anyhow::Result;
 use super::limit::{Limit, Rows};
 use super::rules::ColumnPattern;
 use super::*;
-use crate::fake::Fake;
+use crate::sanitize::fake::Fake;
 
 fn count(rows: u64) -> Option<Limit> {
     Some(Limit {

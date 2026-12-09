@@ -5,7 +5,7 @@ use std::{env, fs, process};
 use anyhow::Result;
 use tapas::output::Transaction;
 use tapas::report::render;
-use tapas::rewrite::Mode;
+use tapas::sanitize::in_place::Mode;
 use tokio_postgres::Client;
 
 use super::{connect, rows, scalar, url};

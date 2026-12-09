@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use tapas::db::Dialect;
-use tapas::fake::Fake;
+use tapas::sanitize::fake::Fake;
 use tapas::sql::fake_expression;
 
 use super::{connect, rows, url};

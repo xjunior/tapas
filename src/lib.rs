@@ -7,14 +7,12 @@ pub mod command;
 pub(crate) mod config;
 pub mod db;
 pub mod extract;
-pub mod fake;
 pub(crate) mod interrupt;
 mod lock;
 pub mod output;
 pub(crate) mod plan;
 pub mod progress;
 pub mod report;
-pub mod rewrite;
 pub mod sanitize;
 pub(crate) mod schema;
 pub(crate) mod since;
@@ -38,9 +36,8 @@ mod tests {
         "config",
         "plan",
         "schema.rs",
-        "sanitize.rs",
+        "sanitize",
         "sql",
-        "fake.rs",
         "since.rs",
         "advice",
         "report.rs",
@@ -57,7 +54,6 @@ mod tests {
         "interrupt",
         "output",
         "progress",
-        "rewrite",
         "tui",
     ];
 
