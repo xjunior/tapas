@@ -1,8 +1,9 @@
 //! The SQL expressions that make fakes in place: what Postgres computes from them.
 
 use anyhow::Result;
+use tapas::db::Dialect;
 use tapas::fake::Fake;
-use tapas::sql::{Dialect, fake_expression};
+use tapas::sql::fake_expression;
 
 use super::{connect, rows, url};
 

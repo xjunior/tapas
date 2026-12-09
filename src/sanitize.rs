@@ -14,10 +14,11 @@ use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
 use crate::config::{Columns, Replacement, Rule, Sampler, Sanitize, TemplatePart};
+use crate::db::Dialect;
 use crate::fake::Fake;
 use crate::plan::Plan;
-use crate::schema::{ColumnInfo, ForeignKey};
-use crate::sql::{self, Dialect, Kind};
+use crate::schema::{Column, ForeignKey, TypeFamily};
+use crate::sql::{self, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
 /// one, run after run.
@@ -77,7 +78,7 @@ struct Sanitized {
     column: String,
     action: Action,
     max_chars: Option<usize>,
-    numeric: bool,
+    family: TypeFamily,
     data_type: String,
 }
 
@@ -94,7 +95,7 @@ impl Default for Sanitizer {
     fn default() -> Self {
         Self {
             seed: Seed(0),
-            dialect: Dialect::MySql,
+            dialect: Dialect::default(),
             tables: BTreeMap::new(),
         }
     }
@@ -106,7 +107,7 @@ impl Sanitizer {
     /// or writes something the column can't hold.
     pub fn try_new(
         plan: &Plan,
-        columns: &BTreeMap<String, Vec<ColumnInfo>>,
+        columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
     ) -> Result<Self> {
@@ -127,7 +128,7 @@ impl Sanitizer {
         rules: &Sanitize,
         tables: impl IntoIterator<Item = &'tables str>,
         references: impl Fn(&str) -> BTreeSet<&'refs str>,
-        columns: &BTreeMap<String, Vec<ColumnInfo>>,
+        columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
     ) -> Result<Self> {
@@ -220,13 +221,9 @@ impl Sanitizer {
                 }
             }
         };
-        // MySQL converts text to the column's type when it assigns. Postgres doesn't.
-        let body = match dialect {
-            Dialect::Postgres => postgres_cast(column, body),
-            Dialect::MySql => body,
-        };
+        let body = dialect.assigned(body, column.family, &column.data_type);
         // Comparing a number, date or UUID with '' fails or means something else.
-        let blank = if is_textual(&column.data_type) {
+        let blank = if matches!(column.family, TypeFamily::Text | TypeFamily::Binary) {
             format!("{name} IS NULL OR {name} = ''")
         } else {
             format!("{name} IS NULL")
@@ -322,7 +319,7 @@ fn resolve(
     own: &[Rule],
     global: &[Rule],
     references: &BTreeSet<&str>,
-    columns: &[ColumnInfo],
+    columns: &[Column],
 ) -> Result<Vec<Sanitized>> {
     for rule in own.iter().filter(|rule| rule.pattern.is_exact()) {
         if !columns
@@ -337,7 +334,7 @@ fn resolve(
         }
     }
 
-    let mut chosen: Vec<(&ColumnInfo, &Rule, String)> = Vec::new();
+    let mut chosen: Vec<(&Column, &Rule, String)> = Vec::new();
     for column in columns {
         let Some((rule, origin)) = pick(table, &column.name, own, global)? else {
             continue;
@@ -370,7 +367,7 @@ fn resolve(
             Replacement::Keep => continue,
             Replacement::Null => Action::Literal(sql::NULL.to_vec()),
             Replacement::Value(text) => {
-                if column.numeric && text.parse::<f64>().is_err() {
+                if column.family.is_numeric() && text.parse::<f64>().is_err() {
                     bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
                 }
                 let length = text.chars().count();
@@ -385,13 +382,13 @@ fn resolve(
                 Action::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
             }
             Replacement::Fake(fake) => {
-                if column.numeric && !fake.is_digits() {
+                if column.family.is_numeric() && !fake.is_digits() {
                     bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
                 }
                 Action::Fake(*fake)
             }
             Replacement::Template(template) => {
-                if column.numeric {
+                if column.family.is_numeric() {
                     bail!("{origin}: {table}.{name} holds numbers, but a template makes text");
                 }
                 let mut pieces = Vec::with_capacity(template.parts.len());
@@ -427,7 +424,7 @@ fn resolve(
             column: name.clone(),
             action,
             max_chars: column.max_chars,
-            numeric: column.numeric,
+            family: column.family,
             data_type: column.data_type.clone(),
         });
     }
@@ -535,46 +532,6 @@ impl Placed<'_> {
     }
 }
 
-/// Returns `body`, a text expression, as the type `column` holds, which Postgres needs before it
-/// takes text for a number, a date or bytes.
-#[must_use]
-fn postgres_cast(column: &Sanitized, body: String) -> String {
-    if column.numeric {
-        format!("CAST({body} AS numeric)")
-    } else if column.data_type == "date" || column.data_type.starts_with("timestamp") {
-        format!("CAST({body} AS {})", column.data_type)
-    } else if column.data_type == "bytea" {
-        format!("convert_to({body}, 'UTF8')")
-    } else {
-        body
-    }
-}
-
-/// Returns whether a column of this `DATA_TYPE` holds text or bytes, so it can be compared with an
-/// empty string.
-#[must_use]
-fn is_textual(data_type: &str) -> bool {
-    matches!(
-        data_type,
-        "char"
-            | "varchar"
-            | "tinytext"
-            | "text"
-            | "mediumtext"
-            | "longtext"
-            | "binary"
-            | "varbinary"
-            | "tinyblob"
-            | "blob"
-            | "mediumblob"
-            | "longblob"
-            // Postgres's names that MySQL doesn't share.
-            | "character"
-            | "character varying"
-            | "bytea"
-    )
-}
-
 /// Returns whether a literal is NULL or empty.
 #[must_use]
 fn is_blank(literal: &[u8]) -> bool {
@@ -648,12 +605,14 @@ mod tests {
         Plan::try_new(config, None)
     }
 
-    fn text(name: &str, max_chars: u64) -> ColumnInfo {
-        ColumnInfo::new(name.to_string(), "varchar", Some(max_chars))
+    /// A MySQL `varchar` column.
+    fn text(name: &str, max_chars: u64) -> Column {
+        typed(Dialect::MySql, name, "varchar", Some(max_chars))
     }
 
-    fn number(name: &str) -> ColumnInfo {
-        ColumnInfo::new(name.to_string(), "bigint", None)
+    /// A MySQL `bigint` column.
+    fn number(name: &str) -> Column {
+        typed(Dialect::MySql, name, "bigint", None)
     }
 
     fn seed() -> Seed {
@@ -738,15 +697,11 @@ sanitize:
         Sanitizer::try_new(&plan(PEOPLE)?, &columns, Dialect::MySql, seed)
     }
 
-    fn typed(name: &str, data_type: &str, max_chars: Option<u64>) -> ColumnInfo {
-        ColumnInfo::new(name.to_string(), data_type, max_chars)
+    fn typed(dialect: Dialect, name: &str, data_type: &str, max_chars: Option<u64>) -> Column {
+        Column::new(dialect, name.to_string(), data_type, max_chars)
     }
 
-    fn assignments(
-        yaml: &str,
-        dialect: Dialect,
-        columns: Vec<ColumnInfo>,
-    ) -> Result<Vec<Assignment>> {
+    fn assignments(yaml: &str, dialect: Dialect, columns: Vec<Column>) -> Result<Vec<Assignment>> {
         let columns = BTreeMap::from([("users".to_string(), columns)]);
         let sanitizer = Sanitizer::try_new(&plan(yaml)?, &columns, dialect, seed())?;
         Ok(sanitizer.assignments("users"))
@@ -779,7 +734,11 @@ sanitize:
     #[test]
     fn assigns_null_without_a_guard() -> Result<()> {
         let yaml = format!("{UPDATE_USERS}      birthday: null\n");
-        let found = assignments(&yaml, Dialect::MySql, vec![typed("birthday", "date", None)])?;
+        let found = assignments(
+            &yaml,
+            Dialect::MySql,
+            vec![typed(Dialect::MySql, "birthday", "date", None)],
+        )?;
         assert_eq!(found[0].expression, "NULL");
         Ok(())
     }
@@ -791,7 +750,7 @@ sanitize:
         let found = assignments(
             &yaml,
             Dialect::MySql,
-            vec![number("score"), typed("born", "date", None)],
+            vec![number("score"), typed(Dialect::MySql, "born", "date", None)],
         )?;
         assert_eq!(
             found[0].expression,
@@ -824,7 +783,10 @@ sanitize:
         let found = assignments(
             &yaml,
             Dialect::Postgres,
-            vec![typed("ssn", "integer", None), typed("born", "date", None)],
+            vec![
+                typed(Dialect::Postgres, "ssn", "integer", None),
+                typed(Dialect::Postgres, "born", "date", None),
+            ],
         )?;
         assert!(
             found[0].expression.contains("ELSE CAST(CAST("),
@@ -852,8 +814,12 @@ sanitize:
     #[test]
     fn cuts_a_fake_to_the_column_so_a_strict_database_accepts_it() -> Result<()> {
         let yaml = format!("{UPDATE_USERS}      email: {{ fake: email }}\n");
-        for dialect in [Dialect::MySql, Dialect::Postgres] {
-            let found = assignments(&yaml, dialect, vec![text("email", 20)])?;
+        for (dialect, varchar) in [
+            (Dialect::MySql, "varchar"),
+            (Dialect::Postgres, "character varying"),
+        ] {
+            let email = typed(dialect, "email", varchar, Some(20));
+            let found = assignments(&yaml, dialect, vec![email])?;
             let fake = crate::sql::fake_expression(
                 dialect,
                 Fake::Email,
@@ -876,7 +842,7 @@ sanitize:
         let found = assignments(
             &yaml,
             Dialect::Postgres,
-            vec![typed("token", "bytea", None)],
+            vec![typed(Dialect::Postgres, "token", "bytea", None)],
         )?;
         assert!(
             found[0].expression.contains("ELSE convert_to("),
@@ -940,15 +906,6 @@ sanitize:
         assert_eq!(columns("line_items"), ["id", "order_id"]);
         assert_eq!(columns("notes"), ["item_id"]);
         Ok(())
-    }
-
-    #[test]
-    fn reads_column_types() {
-        let id = ColumnInfo::new("id".to_string(), "BIGINT", None);
-        assert!(id.numeric, "{id:?}");
-        let email = ColumnInfo::new("email".to_string(), "varchar", Some(255));
-        assert!(!email.numeric, "{email:?}");
-        assert_eq!(email.max_chars, Some(255));
     }
 
     #[test]
@@ -1071,7 +1028,7 @@ sanitize:
         Ok(())
     }
 
-    fn error(yaml: &str, columns: Vec<ColumnInfo>) -> String {
+    fn error(yaml: &str, columns: Vec<Column>) -> String {
         let columns = BTreeMap::from([("users".to_string(), columns)]);
         let result =
             plan(yaml).and_then(|plan| Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed()));
@@ -1210,17 +1167,22 @@ sanitize:
              login: { template: \"it's_{id}\" }\n    bio: { value: \"it's\" }\n    \
              email: { fake: email }\n",
         )?;
-        let columns = BTreeMap::from([(
-            "users".to_string(),
-            vec![
-                number("id"),
-                text("login", 40),
-                text("bio", 100),
-                text("email", 100),
-            ],
-        )]);
+        let typed_columns = |dialect, number: &str, text: &str| {
+            let column = |name, data_type, max_chars| typed(dialect, name, data_type, max_chars);
+            BTreeMap::from([(
+                "users".to_string(),
+                vec![
+                    column("id", number, None),
+                    column("login", text, Some(40)),
+                    column("bio", text, Some(100)),
+                    column("email", text, Some(100)),
+                ],
+            )])
+        };
+        let columns = typed_columns(Dialect::MySql, "bigint", "varchar");
         let names = ["id", "login", "bio", "email"];
-        let postgres = Sanitizer::try_new(&config, &columns, Dialect::Postgres, seed())?;
+        let postgres_columns = typed_columns(Dialect::Postgres, "bigint", "character varying");
+        let postgres = Sanitizer::try_new(&config, &postgres_columns, Dialect::Postgres, seed())?;
         let rows = sanitize(
             &postgres,
             "users",

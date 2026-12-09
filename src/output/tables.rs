@@ -3,9 +3,10 @@
 use anyhow::Result;
 use tokio::sync::mpsc;
 
+use crate::db::Dialect;
+use crate::db::Source;
 use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
-use crate::source::Source;
-use crate::sql::{self, Dialect};
+use crate::sql;
 
 /// The line that opens the statements in a SQL file, since loading the file runs them.
 const FILE_NOTE: &str =
@@ -23,9 +24,10 @@ pub fn statements(
     definitions: &[String],
 ) -> Vec<String> {
     let mut statements = ready(dialect, tables, create, truncate, definitions);
-    // MySQL commits as it runs any of these, which ends the transaction the run's rows belong in.
-    if dialect == Dialect::MySql && !statements.is_empty() {
-        statements.push("START TRANSACTION".to_string());
+    // A database that commits as it runs any of these ends the transaction the run's rows belong
+    // in, so a new one starts.
+    if dialect.ddl_commits() && !statements.is_empty() {
+        statements.push(sql::begin(dialect).to_string());
     }
     statements
 }

@@ -10,9 +10,9 @@ use clap::{
     ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
 use tapas::Since;
+use tapas::db::Dialect;
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
-use tapas::sql::Dialect;
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 #[derive(Debug, Parser)]
@@ -400,8 +400,10 @@ pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
     let Some(source) = source else {
         bail!("--explain needs --source, since the source's optimizer does the explaining");
     };
-    if Dialect::from_url(source) == Some(Dialect::Postgres) {
-        bail!("--explain works with a MySQL source only, not Postgres");
+    if let Some(dialect) = Dialect::from_url(source)
+        && !dialect.explains()
+    {
+        bail!("--explain works with a MySQL source only, not {dialect}");
     }
     Ok(())
 }

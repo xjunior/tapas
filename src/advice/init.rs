@@ -7,8 +7,9 @@ use std::fmt::Write;
 use anyhow::{Result, bail};
 
 use super::sensitive::{self, Sensitive};
-use crate::schema::{self, ForeignKey, Schema, SourceTable};
-use crate::sql::{self, Dialect};
+use crate::db::Dialect;
+use crate::schema::{ForeignKey, Schema, SourceTable, TypeFamily};
+use crate::sql;
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.
 pub const SMALL_TABLE_ROWS: u64 = 10_000;
@@ -280,7 +281,7 @@ impl<'a> Drafter<'a> {
                 let proposal = if followed.contains(&(name.as_str(), column.name.as_str())) {
                     Proposal::Keep
                 } else {
-                    proposal_for(what, &column.name, &column.data_type)
+                    proposal_for(what, &column.name, column.family)
                 };
                 tables.entry(name).or_default().push(format!(
                     "      {}: {}  # looks like {}{}",
@@ -365,8 +366,8 @@ impl Proposal {
 }
 
 /// Returns the proposal for a column that looks like `what`.
-fn proposal_for(what: Sensitive, column: &str, data_type: &str) -> Proposal {
-    let numeric = schema::is_numeric(data_type);
+fn proposal_for(what: Sensitive, column: &str, family: TypeFamily) -> Proposal {
+    let numeric = family.is_numeric();
     let text = |kind: &'static str| {
         if numeric {
             Proposal::NullNumeric
@@ -440,7 +441,7 @@ fn since_column(table: &SourceTable) -> Option<(&str, Choice)> {
     let stamps: Vec<&str> = table
         .columns
         .iter()
-        .filter(|column| is_temporal(&column.data_type))
+        .filter(|column| column.family == TypeFamily::DateTime)
         .map(|column| column.name.as_str())
         .collect();
     let named = |wanted: &str| stamps.iter().find(|name| name.eq_ignore_ascii_case(wanted));
@@ -520,14 +521,6 @@ fn listing<'a>(
         }
     }
     listing
-}
-
-/// Returns whether `data_type` is a timestamp or a date, which a `since` can compare.
-fn is_temporal(data_type: &str) -> bool {
-    !data_type.ends_with("[]")
-        && (data_type.starts_with("timestamp")
-            || data_type.starts_with("datetime")
-            || data_type == "date")
 }
 
 /// Writes a row estimate as a reader would say it: `~240`, `~12k`, `~2.4M`.
@@ -612,16 +605,23 @@ mod tests {
     use crate::advice::lint::schema_warnings;
     use crate::config::{ColumnRef, Columns, Config};
     use crate::plan::Plan;
-    use crate::schema::{SourceColumn, SourceTable};
+    use crate::schema::{Column, SourceTable};
 
+    /// A table of a MySQL source.
     fn table(columns: &[(&str, &str)], primary_key: &[&str], rows: Option<u64>) -> SourceTable {
+        table_of(Dialect::MySql, columns, primary_key, rows)
+    }
+
+    fn table_of(
+        dialect: Dialect,
+        columns: &[(&str, &str)],
+        primary_key: &[&str],
+        rows: Option<u64>,
+    ) -> SourceTable {
         SourceTable {
             columns: columns
                 .iter()
-                .map(|(name, data_type)| SourceColumn {
-                    name: (*name).to_string(),
-                    data_type: (*data_type).to_string(),
-                })
+                .map(|(name, data_type)| Column::new(dialect, (*name).to_string(), data_type, None))
                 .collect(),
             primary_key: primary_key
                 .iter()
@@ -756,9 +756,15 @@ mod tests {
                 ),
                 (
                     "b_any",
-                    with(
-                        &[("n", "int"), ("logged", "timestamp without time zone")],
-                        50_000,
+                    table_of(
+                        Dialect::Postgres,
+                        &[
+                            ("id", "bigint"),
+                            ("n", "integer"),
+                            ("logged", "timestamp without time zone"),
+                        ],
+                        &["id"],
+                        Some(50_000),
                     ),
                 ),
                 ("c_date", with(&[("day", "date")], 50_000)),

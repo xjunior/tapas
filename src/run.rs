@@ -14,23 +14,25 @@ use crate::advice::explain::{Scan, report};
 use crate::advice::init;
 use crate::advice::lint::schema_warnings;
 use crate::config::Config;
-use crate::endpoint::{Endpoint, Side};
+use crate::db::Dialect;
+use crate::db::Source;
+use crate::db::endpoint::{dialect_of, same_database};
+use crate::db::{Session, Side};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
+use crate::output::tables::make_ready;
 use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
-use crate::report::{self, Kept, NoTables, Note, SanitizeProgress, Step, TwoFailures};
-use crate::rewrite::{Mode, Session, groups, script, slice_ends, slicing_key, table_work};
+use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step, TwoFailures};
+use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::schema::ForeignKey;
 use crate::since::Since;
-use crate::source::Source;
-use crate::sql::{self, Dialect};
-use crate::target_tables;
+use crate::sql;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -108,17 +110,18 @@ pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Resu
     let dialect = dialect_of(source_url, "source")?;
     let source = Source::try_new(dialect, source_url, connections)?;
     let schema = source.schema().await;
-    let optimizer = match (&schema, dialect) {
-        (Ok(_), Dialect::MySql) => since_estimates(plan, &source, connections).await,
-        // Postgres has nothing to say about a `since` query, so its forecast is an upper bound.
-        (Ok(_), Dialect::Postgres) | (Err(_), _) => Ok(BTreeMap::new()),
+    // A database that can't estimate a `since` query's rows gets a forecast that's an upper bound.
+    let optimizer = if schema.is_ok() && dialect.explains() {
+        since_estimates(plan, &source, connections).await
+    } else {
+        Ok(BTreeMap::new())
     };
     source.disconnect().await;
     let estimated = crate::advice::forecast::estimate(plan, &schema?, &optimizer?);
     Ok(crate::advice::forecast::report(&estimated))
 }
 
-/// Asks the MySQL `source` how many rows each `since` query of `plan` that needs no values from
+/// Asks `source`, which explains queries, how many rows each `since` query of `plan` that needs no values from
 /// a parent would return, by the sampler's origin. A query it has no estimate for is left out.
 async fn since_estimates(
     plan: &Plan,
@@ -133,7 +136,7 @@ async fn since_estimates(
                     .is_some_and(|since| since.narrows(sampler.since_columns()))
         })
     };
-    let queries = plan.explain_queries(Dialect::MySql).queries;
+    let queries = plan.explain_queries(source.dialect()).queries;
     let estimates: Vec<(String, Option<u64>)> = stream::iter(queries.iter())
         .filter(|query| std::future::ready(windowed(&query.origin)))
         .map(|query| async {
@@ -306,7 +309,7 @@ async fn run_on(
     let watch = sender.clone();
     // Before the first row, so every table is ready for it.
     let ready = tokio::select! {
-        ready = target_tables::make_ready(
+        ready = make_ready(
             &source, &tables, options.create, options.truncate, output, &sender,
         ) => ready,
         () = interrupt.first() => Err(Interrupted.into()),
@@ -401,16 +404,15 @@ fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
 #[must_use]
 fn kept(output: &Output, dialect: Dialect, options: &Options, committed: Vec<String>) -> Kept {
     let made_tables = options.create != Create::Never || options.truncate;
-    match (output, options.transaction, dialect) {
-        (Output::File(path), _, _) => Kept::File(path.display().to_string()),
-        (Output::Database(_), Transaction::Table, _) => Kept::Committed(committed),
-        // MySQL commits a DROP, CREATE or TRUNCATE at once, whatever the transaction.
-        (Output::Database(_), Transaction::Run, Dialect::MySql) if made_tables => {
+    match (output, options.transaction) {
+        (Output::File(path), _) => Kept::File(path.display().to_string()),
+        (Output::Database(_), Transaction::Table) => Kept::Committed(committed),
+        // A database that commits a DROP, CREATE or TRUNCATE at once keeps them, whatever the
+        // transaction.
+        (Output::Database(_), Transaction::Run) if made_tables && dialect.ddl_commits() => {
             Kept::PreparedTables
         }
-        (Output::Database(_), Transaction::Run, Dialect::MySql | Dialect::Postgres) => {
-            Kept::Nothing
-        }
+        (Output::Database(_), Transaction::Run) => Kept::Nothing,
     }
 }
 
@@ -635,7 +637,7 @@ pub async fn plan_command(
     let plan = &prepared.plan;
     let dialect = match source {
         Some(url) => dialect_of(url, "source")?,
-        None => Dialect::MySql,
+        None => Dialect::default(),
     };
     if prepared.foreign_keys_unread {
         println!("foreign keys: not read, since --source wasn't given");
@@ -763,7 +765,7 @@ pub async fn sanitize_command(
         Seed::random(),
     )?;
 
-    let mut session = Session::connect(dialect, target).await?;
+    let mut session = Session::connect(dialect, target, Purpose::Sanitizing).await?;
     let mut done = BTreeSet::new();
     if matches!(mode, Mode::Apply { .. }) {
         session
@@ -855,23 +857,6 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
         source.dialect(),
         seed.unwrap_or_else(Seed::random),
     )
-}
-
-/// Returns the dialect of the database at `url`, the `what` URL, or says which schemes work.
-fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
-    match Dialect::from_url(url) {
-        Some(dialect) => Ok(dialect),
-        None => bail!("the {what} URL must start with mysql:// or postgres://"),
-    }
-}
-
-/// Returns whether two URLs point at the same database on the same server.
-#[must_use]
-fn same_database(first: &str, second: &str) -> bool {
-    match (Endpoint::parse(first), Endpoint::parse(second)) {
-        (Some(first), Some(second)) => first.is_same_database(&second),
-        (None, _) | (_, None) => false,
-    }
 }
 
 #[cfg(test)]

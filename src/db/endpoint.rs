@@ -3,11 +3,10 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use mysql_async::Opts;
-use tokio_postgres::config::Host;
+use anyhow::{Result, bail};
 
-use crate::postgres;
-use crate::sql::Dialect;
+use super::Dialect;
+use super::{mysql, postgres};
 
 /// Which side of a run a database is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,15 +46,16 @@ pub struct Endpoint {
     address: Option<Address>,
 }
 
+/// Where a server is, as each database's `connect.rs` reads it from a URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Address {
-    host: String,
-    port: u16,
+pub(super) struct Address {
+    pub(super) host: String,
+    pub(super) port: u16,
     /// The database the URL names.
-    database: Option<String>,
+    pub(super) database: Option<String>,
     /// The database Postgres connects to when the URL names none: the user's name. Only compared,
     /// never shown.
-    implied_database: Option<String>,
+    pub(super) implied_database: Option<String>,
 }
 
 impl Endpoint {
@@ -65,30 +65,8 @@ impl Endpoint {
     pub fn parse(url: &str) -> Option<Self> {
         let dialect = Dialect::from_url(url)?;
         let address = match dialect {
-            Dialect::MySql => {
-                let options = Opts::from_url(url).ok()?;
-                Address {
-                    host: options.ip_or_hostname().to_string(),
-                    port: options.tcp_port(),
-                    database: options.db_name().map(str::to_string),
-                    implied_database: None,
-                }
-            }
-            Dialect::Postgres => {
-                let config = postgres::config(url).ok()?;
-                let host = match config.get_hosts().first() {
-                    Some(Host::Tcp(name)) => name.clone(),
-                    #[cfg(unix)]
-                    Some(Host::Unix(path)) => path.display().to_string(),
-                    None => "localhost".to_string(),
-                };
-                Address {
-                    host,
-                    port: config.get_ports().first().copied().unwrap_or(5432),
-                    database: config.get_dbname().map(str::to_string),
-                    implied_database: config.get_user().map(str::to_string),
-                }
-            }
+            Dialect::MySql => mysql::connect::address(url)?,
+            Dialect::Postgres => postgres::connect::address(url)?,
         };
         // MySQL ends the password at a `/`, and Postgres at its first `@`: what follows lands in
         // the database or the host.
@@ -175,6 +153,23 @@ impl Display for Endpoint {
                 "a {scheme}:// URL that needs its user or password percent-encoded"
             ),
         }
+    }
+}
+
+/// Returns the dialect of the database at `url`, the `what` URL, or says which schemes work.
+pub(crate) fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
+    match Dialect::from_url(url) {
+        Some(dialect) => Ok(dialect),
+        None => bail!("the {what} URL must start with mysql:// or postgres://"),
+    }
+}
+
+/// Returns whether two URLs point at the same database on the same server.
+#[must_use]
+pub(crate) fn same_database(first: &str, second: &str) -> bool {
+    match (Endpoint::parse(first), Endpoint::parse(second)) {
+        (Some(first), Some(second)) => first.is_same_database(&second),
+        (None, _) | (_, None) => false,
     }
 }
 

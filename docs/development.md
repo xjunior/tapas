@@ -106,25 +106,22 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. |
 | `since` | Parses `--since` and turns a `limit`'s `since` into a SQL condition. |
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
-| `sql` | Builds the queries, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. What differs between databases lives in one place per dialect (`sql/mysql.rs`, `sql/postgres.rs`), behind the `Syntax` trait. |
+| `sql` | Builds the queries, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. It asks `Dialect` how each database spells a statement, and names no database itself. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
-| `schema` | The source's base tables, with their columns and types, primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
+| `schema` | The source's base tables, with their columns, their types and what each type holds (`TypeFamily`), primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
 | `advice/lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. |
 | `advice/forecast` | Works out the size forecast `plan --source` prints, from the source's catalog statistics alone. |
 | `advice/explain` | Formats what `plan --explain` reports: the queries the source says scan a whole table. |
 | `advice/init` | Turns a `schema` into the commented starter config `tapas init` writes. |
 | `advice/sensitive` | Says what a column's name suggests it holds, if it looks sensitive. The lint and `init` both use it. |
 | `fake` | Makes fake values from a seed, and holds the word lists that `sql` also writes as SQL. |
-| `rewrite` | Sanitizes a database in place: the connection that runs the statements, where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
+| `rewrite` | Sanitizes a database in place through a `db::Session`: where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
 | `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
-| `source` | Opens the source's read-only connections, streams a query's rows as SQL literals, and reads the columns the sanitize rules cover, the foreign keys and the schema. Each driver's way of reading lives here. |
-| `postgres` | Connects to Postgres, over TLS when the server offers it, and pools the source's connections. |
+| `db` | Everything one database does differently, and nothing else; no other module names a database. `db/mysql/` and `db/postgres/` hold the same files: `connect.rs` (URLs and connections, Postgres over TLS when the server offers it), `syntax.rs` (how it spells SQL, and what its type names mean as a `TypeFamily`), `rows.rs` (the row loop that streams a query's rows as SQL literals), `catalog.rs`, `session.rs` (running statements and writing rows) and `errors.rs` (what its errors mean, and the hints that name its settings), plus Postgres's `pool.rs`. What both share is written once beside them: `Dialect` picks a database's `Syntax`; `Source` opens the source's read-only connections, streams rows and reads the catalog; `Session` is the one connection a target and `tapas sanitize` run statements on; `Endpoint` says which side a database is on, and where it is without the URL's user and password. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
 | `lock` | Locks a mutex. No thread panics while it holds one, so a poisoned mutex is a bug. |
-| `endpoint` | Says which side a database is on, and where it is without the URL's user and password. |
 | `report` | Says where an error happened, prints it once with its causes, and adds the hints. See [Errors](#errors). |
-| `target_tables` | Works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row, as statements for a target database or as text for a SQL file. `source` reads the definitions, and `sql` builds the statements. |
-| `output` | Writes the sample: a SQL file on its own thread, or a target database, in one transaction or one per table (the default). |
+| `output` | Writes the sample: a SQL file on its own thread (`file.rs`), or a target database (`target.rs`), in one transaction or one per table (the default). `sink.rs` holds what both writers get and the `Sink` that picks one. `tables.rs` works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row; `db::Source` reads the definitions, and `sql` builds the statements. |
 | `progress/board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `progress/activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `progress/heartbeat` | Tracks what is in flight and prints a line about it every minute. |
@@ -132,15 +129,18 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `load_plan` reads the configs. |
 | `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
 
-The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since` and `advice`, name no module that
-does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
+The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since`, `advice` and `report`, and in
+`db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
 still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
 their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
 however the path is written: `crate::extract`, `use crate::{extract, output}`, `super::` up to the root, or an alias
 such as `use crate as root`. It fails on an I/O module and on what `lib.rs` re-exports from one, such as
 `crate::Options` or `crate::run_command`, while `crate::Plan` passes. It also fails on `tokio`, `mysql_async`,
-`tokio_postgres`, `ratatui` or `.await` anywhere in the code, and when a listed file or folder doesn't exist. When a
-file moves, or a new module does I/O, update its lists.
+`tokio_postgres`, `ratatui` or `.await` anywhere in the code, and when a listed file, folder or module doesn't exist.
+Inside `db`, the pure files may use `Dialect` and `Endpoint` but not reach `Source`, `Session` or a database's
+`connect`, `rows`, `catalog` or `pool`. A second test, `only_db_names_a_database`, fails when code outside `src/db/`
+names `mysql_async`, `tokio_postgres` or a `Dialect` variant: the rest asks `Dialect` instead, so a new database
+touches only `db/`. When a file moves, or a new module does I/O, update their lists.
 
 ### From config to plan
 
@@ -288,12 +288,15 @@ each, and hints.
   holds a URL's scheme, host, port and database, never its user or password, and shows nothing when an unencoded `/`
   or `@` in the password moved part of it into the host or database.
 - **Causes.** `render` drops the drivers' wrappers that repeat what they wrap (`mysql_async::Error`, `IoError`,
-  `tokio_postgres::Error` with a source). A header says `lost the connection to …` when the cause is a closed
+  `tokio_postgres::Error` with a source), as each database's `db/<db>/errors.rs` lists them. A header says `lost the connection to …` when the cause is a closed
   connection.
 - **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
   driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
   chain can't say: what the output kept, how long a source query waited for the target, how long the target sat
   idle, what a sanitize committed. A note reads as the error it wraps, so `{:#}` doesn't change.
+- **A new code.** A MySQL error code goes in `cause_of_code` in `db/mysql/errors.rs`, a Postgres SQLSTATE in
+  `db/postgres/errors.rs`, each with a line in that file's test. A hint whose words name one database's setting is
+  written there too; `report.rs` names no database.
 - **Two failures.** When the source and the target both fail, `run::combine` reports the one that stopped the run, and
   `TwoFailures` prints the other as `also:`.
 

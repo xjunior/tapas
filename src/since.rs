@@ -3,7 +3,8 @@
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
-use crate::sql::{self, Dialect};
+use crate::db::Dialect;
+use crate::sql;
 
 /// How far back samplers with a `limit.since` reach: `--since '3 months'`, or `--since ever`.
 #[derive(Debug, Clone, Copy, PartialEq)]

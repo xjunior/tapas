@@ -4,15 +4,12 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts};
-use tokio_postgres::SimpleQueryMessage;
 
-use crate::endpoint::{Endpoint, Side};
-use crate::postgres::{self, Connected};
-use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
-use crate::schema::SourceColumn;
-use crate::sql::{self, Dialect, KeyRange};
+use crate::db::Dialect;
+use crate::db::Session;
+use crate::report::Step;
+use crate::schema::{Column, TypeFamily};
+use crate::sql::{self, KeyRange};
 
 /// What a sanitize does with the statements it works out.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,125 +25,7 @@ pub enum Mode {
     File(PathBuf),
 }
 
-/// One connection to the database being sanitized, the target.
-pub struct Session {
-    connection: Connection,
-    endpoint: Endpoint,
-}
-
-/// A connection to a server of either dialect.
-enum Connection {
-    /// A MySQL server.
-    MySql(Conn),
-    /// A Postgres server.
-    Postgres(Connected),
-}
-
 impl Session {
-    /// Connects to the `dialect` database at `url`.
-    pub async fn connect(dialect: Dialect, url: &str) -> Result<Self> {
-        let endpoint = Endpoint::parse(url).context(ParsingUrl(Side::Target))?;
-        let at = |step| At {
-            side: Side::Target,
-            endpoint: endpoint.clone(),
-            step,
-        };
-        let connection = match dialect {
-            Dialect::MySql => {
-                let options = Opts::from_url(url).context(ParsingUrl(Side::Target))?;
-                let mut connection = Conn::new(options)
-                    .await
-                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
-                connection
-                    .query_drop("SET NAMES utf8mb4")
-                    .await
-                    .at(|| at(Step::SettingUp))?;
-                Connection::MySql(connection)
-            }
-            Dialect::Postgres => {
-                let config = postgres::config(url).context(ParsingUrl(Side::Target))?;
-                let client = postgres::connect(&config)
-                    .await
-                    .at(|| at(Step::Connecting(Purpose::Sanitizing)))?;
-                Connection::Postgres(client)
-            }
-        };
-        Ok(Self {
-            connection,
-            endpoint,
-        })
-    }
-
-    /// Says where a failure at `step` happened.
-    fn at(&self, step: Step) -> At {
-        At {
-            side: Side::Target,
-            endpoint: self.endpoint.clone(),
-            step,
-        }
-    }
-
-    /// Runs `statement`, the work of `step`.
-    pub async fn execute(&mut self, statement: &str, step: Step) -> Result<()> {
-        self.run(statement).await.at(|| self.at(step))
-    }
-
-    /// Runs `statement`, and returns the driver's error.
-    async fn run(&mut self, statement: &str) -> Result<()> {
-        match &mut self.connection {
-            Connection::MySql(connection) => connection.query_drop(statement).await?,
-            Connection::Postgres(client) => {
-                if let Err(error) = client.batch_execute(statement).await {
-                    return Err(client.why_closed(error).await.into());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the first column of every row `query`, the work of `step`, returns, leaving out
-    /// NULLs.
-    pub async fn column_of(&mut self, query: &str, step: Step) -> Result<Vec<String>> {
-        let values = match &mut self.connection {
-            Connection::MySql(connection) => connection.query(query).await.map_err(Into::into),
-            Connection::Postgres(client) => match client.simple_query(query).await {
-                Ok(messages) => Ok(messages
-                    .iter()
-                    .filter_map(|message| match message {
-                        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
-                        _ => None,
-                    })
-                    .collect()),
-                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
-            },
-        };
-        values.at(|| self.at(step))
-    }
-
-    /// Returns the two columns of the first row `query`, the work of `step`, returns, as text.
-    pub async fn pair(
-        &mut self,
-        query: &str,
-        step: Step,
-    ) -> Result<Option<(Option<String>, Option<String>)>> {
-        let pair = match &mut self.connection {
-            Connection::MySql(connection) => {
-                connection.query_first(query).await.map_err(Into::into)
-            }
-            Connection::Postgres(client) => match client.simple_query(query).await {
-                Ok(messages) => Ok(messages.iter().find_map(|message| match message {
-                    SimpleQueryMessage::Row(row) => {
-                        let text = |index: usize| row.get(index).map(str::to_string);
-                        Some((text(0), text(1)))
-                    }
-                    _ => None,
-                })),
-                Err(error) => Err(anyhow::Error::from(client.why_closed(error).await)),
-            },
-        };
-        pair.at(|| self.at(step))
-    }
-
     /// Runs the statements of `tables` in one transaction, which a failure rolls back.
     pub async fn transaction(&mut self, dialect: Dialect, tables: &[&TableWork]) -> Result<()> {
         self.execute(sql::begin(dialect), Step::StartingTransaction)
@@ -158,7 +37,7 @@ impl Session {
                     continue;
                 };
                 // A dropped connection rolls back too; this just doesn't wait for it.
-                self.run("ROLLBACK").await.ok();
+                self.run(sql::ROLLBACK).await.ok();
                 let error = error.context(format!(
                     "running statement {} of {count}: {}",
                     index + 1,
@@ -172,7 +51,7 @@ impl Session {
             }
         }
         let tables = tables.iter().map(|work| work.table.clone()).collect();
-        self.execute("COMMIT", Step::Committing { tables }).await
+        self.execute(sql::COMMIT, Step::Committing { tables }).await
     }
 }
 
@@ -228,19 +107,12 @@ pub async fn slice_ends(
 /// Returns the key to slice a table by: its primary key, when that is one column holding whole
 /// numbers, which a range can cut. Any other key, or none, leaves the table in one piece.
 #[must_use]
-pub fn slicing_key<'key>(
-    primary_key: &'key [String],
-    columns: &[SourceColumn],
-) -> Option<&'key str> {
+pub fn slicing_key<'key>(primary_key: &'key [String], columns: &[Column]) -> Option<&'key str> {
     let [key] = primary_key else {
         return None;
     };
     let column = columns.iter().find(|column| &column.name == key)?;
-    let whole = matches!(
-        column.data_type.as_str(),
-        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint"
-    );
-    whole.then_some(key.as_str())
+    (column.family == TypeFamily::WholeNumber).then_some(key.as_str())
 }
 
 /// The statements that sanitize one table.
@@ -334,7 +206,7 @@ pub fn script(dialect: Dialect, work: &[TableWork], commit_each_table: bool) -> 
         for statement in group {
             text.push_str(&format!("{statement};\n"));
         }
-        text.push_str("COMMIT;\n");
+        text.push_str(&format!("{};\n", sql::COMMIT));
     }
     text
 }
@@ -352,11 +224,8 @@ mod tests {
         }
     }
 
-    fn column(name: &str, data_type: &str) -> SourceColumn {
-        SourceColumn {
-            name: name.to_string(),
-            data_type: data_type.to_string(),
-        }
+    fn column(dialect: Dialect, name: &str, data_type: &str) -> Column {
+        Column::new(dialect, name.to_string(), data_type, None)
     }
 
     #[test]
@@ -382,23 +251,23 @@ mod tests {
     #[test]
     fn slices_only_by_a_single_whole_number_key() {
         let id = vec!["id".to_string()];
-        let columns = |data_type: &str| [column("id", data_type), column("name", "varchar")];
-        for data_type in [
-            "int",
-            "bigint",
-            "smallint",
-            "tinyint",
-            "mediumint",
-            "integer",
-        ] {
+        let typed = |dialect, data_type: &str| {
+            [
+                column(dialect, "id", data_type),
+                column(dialect, "name", "text"),
+            ]
+        };
+        let columns = |data_type: &str| typed(Dialect::MySql, data_type);
+        // Which types hold whole numbers is each database's `type_family` test.
+        for (dialect, whole) in [(Dialect::MySql, "int"), (Dialect::Postgres, "integer")] {
             assert_eq!(
-                slicing_key(&id, &columns(data_type)),
+                slicing_key(&id, &typed(dialect, whole)),
                 Some("id"),
-                "{data_type}"
+                "{whole}"
             );
         }
-        for data_type in ["varchar", "uuid", "decimal", "numeric", "double", "date"] {
-            assert_eq!(slicing_key(&id, &columns(data_type)), None, "{data_type}");
+        for (dialect, other) in [(Dialect::MySql, "decimal"), (Dialect::Postgres, "uuid")] {
+            assert_eq!(slicing_key(&id, &typed(dialect, other)), None, "{other}");
         }
         let pair = vec!["id".to_string(), "name".to_string()];
         assert_eq!(slicing_key(&pair, &columns("bigint")), None, "composite");

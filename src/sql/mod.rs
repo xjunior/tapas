@@ -1,30 +1,27 @@
 //! Builds the SQL tapas runs and writes: SELECTs for samplers, literals, and INSERTs.
 
 mod ddl;
-mod dialect;
 mod fake;
 mod insert;
 mod kind;
-mod mysql;
-mod postgres;
 mod select;
 #[cfg(test)]
 mod tests;
+mod transaction;
 mod update;
 
-pub use ddl::{
-    ColumnDefinition, POSTGRES_DEFINITIONS_QUERY, create_if_missing, drop_tables,
-    postgres_definition, truncate_tables,
+pub use crate::db::{
+    NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier, literal,
+    primary_keys_query, push_literal, push_raw, schema_query, split_insert,
 };
-pub use dialect::{
-    Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
-    literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
-};
+pub(crate) use ddl::identifiers;
+pub use ddl::{create_if_missing, drop_tables, truncate_tables};
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};
 pub use kind::Kind;
 pub use select::{Allowed, Dep, sampler_queries};
+pub use transaction::{COMMIT, ROLLBACK, ROLLBACK_TO_SAVEPOINT, SAVEPOINT, begin};
 pub use update::{
-    DONE_TABLE, KeyRange, begin, create_done_table, done_tables_query, note_done, set_secret,
+    DONE_TABLE, KeyRange, create_done_table, done_tables_query, note_done, set_secret,
     slice_end_query, update,
 };

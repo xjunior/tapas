@@ -6,8 +6,8 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::source::Source;
-use tapas::sql::Dialect;
+use tapas::db::Dialect;
+use tapas::db::Source;
 
 use super::support::{connect, recreate, tapas_command, url};
 

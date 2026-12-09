@@ -3,20 +3,22 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use super::insert::OnConflict;
-use super::kind::Kind;
-use super::mysql::MySql;
-use super::postgres::Postgres;
+use super::mysql::syntax::MySql;
+use super::postgres::syntax::Postgres;
+use crate::schema::TypeFamily;
+use crate::sql::{Kind, OnConflict};
 
 /// The SQL literal for a missing value.
 pub const NULL: &[u8] = b"NULL";
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
-/// The SQL a database speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The SQL a database speaks. MySQL is the default: what `tapas plan` writes without a source, and
+/// what a sanitizer with no rules is made for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Dialect {
     /// MySQL: `` `name` ``, `'it\'s'`, `X'00ff'`.
+    #[default]
     MySql,
     /// PostgreSQL: `"name"`, `'it''s'`, `'\x00ff'`.
     Postgres,
@@ -24,7 +26,7 @@ pub enum Dialect {
 
 /// What one dialect knows about its own SQL. A new dialect implements this, and the compiler
 /// points to the `match`es on [`Dialect`] that need a new arm.
-pub(super) trait Syntax {
+pub(crate) trait Syntax {
     /// The name users know the database by.
     const NAME: &'static str;
     /// The character that quotes a table or column name, doubled inside the name.
@@ -57,6 +59,21 @@ pub(super) trait Syntax {
     /// Opens, separates and closes the concatenation of a template's pieces. A NULL piece makes
     /// the whole value NULL.
     const CONCAT: (&'static [u8], &'static [u8], &'static [u8]);
+    /// The statement that starts a transaction.
+    const BEGIN: &'static str;
+    /// Whether a statement that drops, creates or empties a table commits the transaction it runs
+    /// in, so a run must start a new one after it.
+    const DDL_COMMITS: bool;
+    /// Whether tapas reads the database's EXPLAIN: how it would run a query, and how many rows it
+    /// expects, without running it.
+    const EXPLAINS: bool;
+    /// Whether one TRUNCATE empties several tables at once, instead of one statement per table.
+    const TRUNCATES_TOGETHER: bool;
+    /// Whether a target database runs the footer of a SQL file before its last commit, for what the
+    /// copied rows need besides the settings, which end with the connection.
+    const RUNS_FOOTER: bool;
+    /// The type of the key of the table where `tapas sanitize` notes the tables it finished.
+    const DONE_TABLE_KEY: &'static str;
 
     /// Appends `bytes` to `out` as a quoted text literal.
     fn push_text(out: &mut Vec<u8>, bytes: &[u8]);
@@ -74,6 +91,39 @@ pub(super) trait Syntax {
 
     /// The date `amount` `unit`s before today, as an expression.
     fn cutoff(amount: u32, unit: &str) -> String;
+
+    /// The statement that gives the session `secret`, a quoted literal, for fakes to start from.
+    fn set_secret(secret: &str) -> String;
+
+    /// The hex SHA-256 of the session's secret, `:name:` and `value` in lowercase, as an
+    /// expression.
+    fn fake_hash(name: &str, value: &str) -> String;
+
+    /// The number that the eight hex digits of `hash` from `start` make, up to 2^32 - 1.
+    fn hash_number(hash: &str, start: usize) -> String;
+
+    /// The hex digit of `hash` at `index`, as a number from 0 to 9.
+    fn hash_digit(hash: &str, index: usize) -> String;
+
+    /// The `choice`th of `list`, a list of literals, counting from 1.
+    fn pick(choice: &str, list: &str) -> String;
+
+    /// The `length` characters of `text` from `start`, counting from 1.
+    fn substring(text: &str, start: usize, length: usize) -> String;
+
+    /// `expression` as text.
+    fn as_text(expression: &str) -> String;
+
+    /// The truth of `condition` as a number: 1 or 0.
+    fn truth_as_number(condition: &str) -> String;
+
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, whose
+    /// type is of `family`.
+    fn assigned(value: String, family: TypeFamily, data_type: &str) -> String;
+
+    /// What a column of the type `name` holds. `name` is as the catalog spells it, in lowercase
+    /// and without a size.
+    fn type_family(name: &str) -> TypeFamily;
 
     fn push_identifier(out: &mut Vec<u8>, name: &str) {
         out.push(Self::QUOTE);
@@ -219,6 +269,157 @@ impl Dialect {
             Dialect::Postgres => Postgres::cutoff(amount, unit),
         }
     }
+
+    /// The statement that starts a transaction.
+    #[must_use]
+    pub fn begin(self) -> &'static str {
+        match self {
+            Dialect::MySql => MySql::BEGIN,
+            Dialect::Postgres => Postgres::BEGIN,
+        }
+    }
+
+    /// Whether a statement that drops, creates or empties a table commits the transaction it runs
+    /// in.
+    #[must_use]
+    pub fn ddl_commits(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::DDL_COMMITS,
+            Dialect::Postgres => Postgres::DDL_COMMITS,
+        }
+    }
+
+    /// Whether tapas reads the database's EXPLAIN: how it would run a query, and how many rows it
+    /// expects, without running it.
+    #[must_use]
+    pub fn explains(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::EXPLAINS,
+            Dialect::Postgres => Postgres::EXPLAINS,
+        }
+    }
+
+    /// Whether a target database runs the footer of a SQL file before its last commit.
+    #[must_use]
+    pub fn runs_footer(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::RUNS_FOOTER,
+            Dialect::Postgres => Postgres::RUNS_FOOTER,
+        }
+    }
+
+    /// Whether one TRUNCATE empties several tables at once.
+    #[must_use]
+    pub fn truncates_together(self) -> bool {
+        match self {
+            Dialect::MySql => MySql::TRUNCATES_TOGETHER,
+            Dialect::Postgres => Postgres::TRUNCATES_TOGETHER,
+        }
+    }
+
+    /// The type of the key of the table where `tapas sanitize` notes the tables it finished.
+    #[must_use]
+    pub fn done_table_key(self) -> &'static str {
+        match self {
+            Dialect::MySql => MySql::DONE_TABLE_KEY,
+            Dialect::Postgres => Postgres::DONE_TABLE_KEY,
+        }
+    }
+
+    /// The statement that gives the session `secret`, a quoted literal, for fakes to start from.
+    #[must_use]
+    pub fn set_secret(self, secret: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::set_secret(secret),
+            Dialect::Postgres => Postgres::set_secret(secret),
+        }
+    }
+
+    /// The hex SHA-256 of the session's secret, `:name:` and `value` in lowercase, as an
+    /// expression.
+    #[must_use]
+    pub fn fake_hash(self, name: &str, value: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::fake_hash(name, value),
+            Dialect::Postgres => Postgres::fake_hash(name, value),
+        }
+    }
+
+    /// The number that the eight hex digits of `hash` from `start` make, up to 2^32 - 1.
+    #[must_use]
+    pub fn hash_number(self, hash: &str, start: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::hash_number(hash, start),
+            Dialect::Postgres => Postgres::hash_number(hash, start),
+        }
+    }
+
+    /// The hex digit of `hash` at `index`, as a number from 0 to 9.
+    #[must_use]
+    pub fn hash_digit(self, hash: &str, index: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::hash_digit(hash, index),
+            Dialect::Postgres => Postgres::hash_digit(hash, index),
+        }
+    }
+
+    /// The `choice`th of `list`, a list of literals, counting from 1.
+    #[must_use]
+    pub fn pick(self, choice: &str, list: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::pick(choice, list),
+            Dialect::Postgres => Postgres::pick(choice, list),
+        }
+    }
+
+    /// The `length` characters of `text` from `start`, counting from 1.
+    #[must_use]
+    pub fn substring(self, text: &str, start: usize, length: usize) -> String {
+        match self {
+            Dialect::MySql => MySql::substring(text, start, length),
+            Dialect::Postgres => Postgres::substring(text, start, length),
+        }
+    }
+
+    /// `expression` as text.
+    #[must_use]
+    pub fn as_text(self, expression: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::as_text(expression),
+            Dialect::Postgres => Postgres::as_text(expression),
+        }
+    }
+
+    /// The truth of `condition` as a number: 1 or 0.
+    #[must_use]
+    pub fn truth_as_number(self, condition: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::truth_as_number(condition),
+            Dialect::Postgres => Postgres::truth_as_number(condition),
+        }
+    }
+
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, whose
+    /// type is of `family`.
+    #[must_use]
+    pub fn assigned(self, value: String, family: TypeFamily, data_type: &str) -> String {
+        match self {
+            Dialect::MySql => MySql::assigned(value, family, data_type),
+            Dialect::Postgres => Postgres::assigned(value, family, data_type),
+        }
+    }
+
+    /// What a column of `data_type` holds, as the catalog names it, in any case and with or
+    /// without a size: `YEAR`, `int(11)`, `double precision`.
+    #[must_use]
+    pub fn type_family(self, data_type: &str) -> TypeFamily {
+        let name = data_type.split('(').next().unwrap_or_default().trim();
+        let name = name.to_ascii_lowercase();
+        match self {
+            Dialect::MySql => MySql::type_family(&name),
+            Dialect::Postgres => Postgres::type_family(&name),
+        }
+    }
 }
 
 impl Display for Dialect {
@@ -324,7 +525,7 @@ pub fn schema_query(dialect: Dialect) -> &'static str {
 }
 
 /// What follows the column list of an INSERT.
-pub(super) fn values_clause(dialect: Dialect) -> &'static [u8] {
+pub(crate) fn values_clause(dialect: Dialect) -> &'static [u8] {
     match dialect {
         Dialect::MySql => MySql::VALUES_CLAUSE,
         Dialect::Postgres => Postgres::VALUES_CLAUSE,
@@ -333,7 +534,7 @@ pub(super) fn values_clause(dialect: Dialect) -> &'static [u8] {
 
 /// Appends to `out` what follows the rows of an INSERT into `columns` so a clashing row is handled
 /// as `on_conflict` says.
-pub(super) fn push_on_conflict(
+pub(crate) fn push_on_conflict(
     out: &mut Vec<u8>,
     dialect: Dialect,
     on_conflict: OnConflict<'_>,

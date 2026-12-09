@@ -1,10 +1,11 @@
 //! What Postgres's SQL looks like.
 
-use super::dialect::Syntax;
-use super::insert::OnConflict;
+use crate::db::dialect::Syntax;
+use crate::schema::TypeFamily;
+use crate::sql::OnConflict;
 
 /// Postgres's [`Syntax`].
-pub(super) struct Postgres;
+pub(crate) struct Postgres;
 
 impl Syntax for Postgres {
     const NAME: &'static str = "Postgres";
@@ -52,6 +53,18 @@ impl Syntax for Postgres {
     );
     // Postgres's CONCAT skips NULLs; `||` turns them into NULL, as MySQL's CONCAT does.
     const CONCAT: (&'static [u8], &'static [u8], &'static [u8]) = (b"CAST(", b" || ", b" AS text)");
+    const BEGIN: &'static str = "BEGIN";
+    // DROP, CREATE and TRUNCATE are part of the transaction, like any other statement.
+    const DDL_COMMITS: bool = false;
+    // tapas reads only MySQL's EXPLAIN.
+    const EXPLAINS: bool = false;
+    // Postgres refuses to truncate a table another one references unless both go in the same
+    // statement.
+    const TRUNCATES_TOGETHER: bool = true;
+    // The footer moves the sequences past the copied rows, so rows the target numbers itself don't
+    // clash with them.
+    const RUNS_FOOTER: bool = true;
+    const DONE_TABLE_KEY: &'static str = "text PRIMARY KEY";
 
     // Only quotes need escaping: tapas sets standard_conforming_strings, so a backslash is a
     // plain character.
@@ -125,6 +138,77 @@ impl Syntax for Postgres {
     fn cutoff(amount: u32, unit: &str) -> String {
         format!("CURRENT_DATE - INTERVAL '{amount} {unit}'")
     }
+
+    // Postgres has no session variables; a custom setting lasts as long as the session.
+    fn set_secret(secret: &str) -> String {
+        format!("SELECT set_config('tapas.secret', {secret}, false)")
+    }
+
+    fn fake_hash(name: &str, value: &str) -> String {
+        format!(
+            "encode(sha256(convert_to(current_setting('tapas.secret') || ':{name}:' || \
+             lower(CAST({value} AS text)), 'UTF8')), 'hex')"
+        )
+    }
+
+    // Postgres reads hex digits as a bit string, which casts to a number.
+    fn hash_number(hash: &str, start: usize) -> String {
+        format!("CAST(CAST('x' || substr({hash}, {start}, 8) AS bit(32)) AS bigint)")
+    }
+
+    fn hash_digit(hash: &str, index: usize) -> String {
+        format!("MOD(CAST(CAST('x' || substr({hash}, {index}, 1) AS bit(4)) AS integer), 10)")
+    }
+
+    fn pick(choice: &str, list: &str) -> String {
+        format!("(ARRAY[{list}])[{choice}]")
+    }
+
+    fn substring(text: &str, start: usize, length: usize) -> String {
+        format!("substr({text}, {start}, {length})")
+    }
+
+    fn as_text(expression: &str) -> String {
+        format!("CAST({expression} AS text)")
+    }
+
+    // A comparison is a boolean, which arithmetic refuses.
+    fn truth_as_number(condition: &str) -> String {
+        format!("CAST({condition} AS integer)")
+    }
+
+    // Postgres doesn't convert text when it assigns, so a number, date or bytes column needs a
+    // cast.
+    fn assigned(value: String, family: TypeFamily, data_type: &str) -> String {
+        match family {
+            TypeFamily::WholeNumber
+            | TypeFamily::Decimal
+            | TypeFamily::Float
+            | TypeFamily::Bit
+            | TypeFamily::Year => format!("CAST({value} AS numeric)"),
+            TypeFamily::DateTime => format!("CAST({value} AS {data_type})"),
+            TypeFamily::Binary => format!("convert_to({value}, 'UTF8')"),
+            TypeFamily::Text | TypeFamily::Other => value,
+        }
+    }
+
+    // The schema query names types with `format_type` and the columns query with
+    // information_schema, which agree on these. An array (`integer[]` or `ARRAY`), an enum and
+    // a time of day are others.
+    fn type_family(name: &str) -> TypeFamily {
+        match name {
+            "smallint" | "integer" | "bigint" => TypeFamily::WholeNumber,
+            "numeric" => TypeFamily::Decimal,
+            "real" | "double precision" => TypeFamily::Float,
+            "bit" => TypeFamily::Bit,
+            "character" | "character varying" | "text" => TypeFamily::Text,
+            "bytea" => TypeFamily::Binary,
+            "date" | "timestamp without time zone" | "timestamp with time zone" => {
+                TypeFamily::DateTime
+            }
+            _ => TypeFamily::Other,
+        }
+    }
 }
 
 /// Appends a Postgres block that moves the sequence behind each `serial` or identity column of
@@ -171,4 +255,50 @@ fn push_sequence_reset(out: &mut Vec<u8>, tables: &[&str]) {
          serial.seq, serial.col, serial.tbl, serial.col);\n    \
          END IF;\n  END LOOP;\nEND\n{tag};\n"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Dialect;
+
+    #[test]
+    fn names_its_types() {
+        let families = [
+            (
+                TypeFamily::WholeNumber,
+                &["smallint", "integer", "bigint"][..],
+            ),
+            (TypeFamily::Decimal, &["numeric"]),
+            (TypeFamily::Float, &["real", "double precision"]),
+            (
+                TypeFamily::Text,
+                &["character", "character varying", "text"],
+            ),
+            (TypeFamily::Binary, &["bytea"]),
+            (
+                TypeFamily::DateTime,
+                &[
+                    "date",
+                    "timestamp without time zone",
+                    "timestamp with time zone",
+                ],
+            ),
+            (
+                TypeFamily::Other,
+                &[
+                    "uuid",
+                    "time without time zone",
+                    "ARRAY",
+                    "integer[]",
+                    "timestamp with time zone[]",
+                ],
+            ),
+        ];
+        for (family, names) in families {
+            for name in names {
+                assert_eq!(Dialect::Postgres.type_family(name), family, "{name}");
+            }
+        }
+    }
 }

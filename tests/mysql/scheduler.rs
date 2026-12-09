@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::db::Dialect;
+use tapas::db::Source;
 use tapas::extract::{self, Options};
 use tapas::output::Message;
 use tapas::progress::activity::{QueryState, Snapshot};
 use tapas::progress::board::{Board, State};
 use tapas::sanitize::Sanitizer;
-use tapas::source::Source;
-use tapas::sql::Dialect;
 use tapas::{Config, Plan};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
