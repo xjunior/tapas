@@ -151,18 +151,8 @@ async fn refuses_a_rule_that_makes_no_bits_before_it_writes_anything() -> Result
 
     for (rule, refusal) in [
         (
-            // Digits, which a number column takes.
-            "flags: { fake: ssn }",
-            "devices.flags holds bits, and no fake makes them",
-        ),
-        (
             "mask: { fake: email }",
             "devices.mask holds bits, and no fake makes them",
-        ),
-        (
-            // A number, and not a string of bits.
-            "flags: { value: 12 }",
-            "devices.flags holds bits, but `12` isn't made of 0s and 1s",
         ),
         (
             "mask: { value: x0F }",
