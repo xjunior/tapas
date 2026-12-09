@@ -44,6 +44,63 @@ pub async fn sanitize_command(
     slice_rows: u64,
 ) -> Result<SanitizeReport> {
     let commit_each_table = transaction == Transaction::Table;
+    let Pending {
+        mut session,
+        dialect,
+        work,
+        already_done,
+    } = work_out(configs, target, mode, slice_rows).await?;
+
+    let mut printed = None;
+    match mode {
+        Mode::Apply { secret } => {
+            // The step, not the statement, names what failed: the statement holds the secret.
+            session
+                .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
+                .await?;
+            let mut committed = Vec::new();
+            for group in groups(&work, commit_each_table) {
+                if let Err(error) = session.transaction(dialect, &group).await {
+                    let progress = SanitizeProgress {
+                        committed,
+                        each_table: commit_each_table,
+                    };
+                    return Err(report::note(error, Note::Sanitize(progress)));
+                }
+                committed.extend(group.iter().map(|table| table.table.clone()));
+            }
+        }
+        Mode::DryRun => printed = Some(script(dialect, &work, commit_each_table)),
+        Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
+    }
+    Ok(SanitizeReport {
+        tables: work.into_iter().map(|table| table.table).collect(),
+        already_done,
+        script: printed,
+    })
+}
+
+/// What a sanitize is about to do, and the connection it does it on.
+struct Pending {
+    /// The connection to the database, with no transaction open.
+    session: Session,
+    /// The database's dialect.
+    dialect: Dialect,
+    /// The statements of each table left to sanitize.
+    work: Vec<TableWork>,
+    /// The tables a past run already sanitized.
+    already_done: Vec<String>,
+}
+
+/// Works out what sanitizing the database at `target` with the rules of `configs` takes, from
+/// its tables, columns and keys, in slices of `slice_rows` rows. In `Mode::Apply` it also makes
+/// the table that notes the finished tables, and leaves out the ones a past run noted there.
+async fn work_out(
+    configs: &[String],
+    target: &str,
+    mode: &Mode,
+    slice_rows: u64,
+) -> Result<Pending> {
     let config = Config::load_rules(configs)?;
     // Read like a source, but it is the target: its errors say so.
     let source = Source::open(Side::Target, target, 1)?;
@@ -120,33 +177,11 @@ pub async fn sanitize_command(
         };
         work.push(table_work(dialect, table, &sets, key, &ends));
     }
-
-    let mut printed = None;
-    match mode {
-        Mode::Apply { secret } => {
-            // The step, not the statement, names what failed: the statement holds the secret.
-            session
-                .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
-                .await?;
-            let mut committed = Vec::new();
-            for group in groups(&work, commit_each_table) {
-                if let Err(error) = session.transaction(dialect, &group).await {
-                    let progress = SanitizeProgress {
-                        committed,
-                        each_table: commit_each_table,
-                    };
-                    return Err(report::note(error, Note::Sanitize(progress)));
-                }
-                committed.extend(group.iter().map(|table| table.table.clone()));
-            }
-        }
-        Mode::DryRun => printed = Some(script(dialect, &work, commit_each_table)),
-        Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
-    }
-    Ok(SanitizeReport {
-        tables: work.into_iter().map(|table| table.table).collect(),
+    Ok(Pending {
+        session,
+        dialect,
+        work,
         already_done,
-        script: printed,
     })
 }
 
