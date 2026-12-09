@@ -56,6 +56,7 @@ jobs:
       - if: contains(matrix.target, 'linux-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }}
+      # site/install.sh, the Homebrew formula and Cargo.toml's [package.metadata.binstall] expect these names.
       - name: Package
         run: |
           name="tapas-${TAG}-${{ matrix.target }}"

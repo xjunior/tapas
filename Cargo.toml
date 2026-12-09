@@ -11,6 +11,13 @@ keywords = ["mysql", "postgres", "sampling", "test-data", "database"]
 categories = ["command-line-utilities", "database"]
 publish = false
 
+# Lets `cargo binstall` download the build that .github/workflows/release.yml attaches to a release.
+# On Linux it falls back from the gnu target to these static musl builds by itself.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/tapas-v{ version }-{ target }.tar.gz"
+bin-dir = "tapas-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
