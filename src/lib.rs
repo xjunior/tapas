@@ -36,7 +36,7 @@ mod tests {
     /// The files and folders of `src/` that hold pure logic, as `design.md` describes it.
     const PURE: &[&str] = &[
         "config",
-        "plan.rs",
+        "plan",
         "schema.rs",
         "sanitize.rs",
         "sql",
