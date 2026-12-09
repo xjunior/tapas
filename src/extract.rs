@@ -508,7 +508,7 @@ fn start_ready(
 
     for (index, sampler) in plan.samplers.iter().enumerate() {
         if started.samplers[index]
-            || !sampler.takes_rows()
+            || !plan.takes_rows(index)
             || plan.tables[&sampler.table].cycle.is_some()
             || !sampler
                 .of
@@ -791,7 +791,7 @@ async fn run_query(
     mut query: Vec<u8>,
     limit: Option<u64>,
 ) -> Result<u64> {
-    push_limit(&mut query, limit);
+    sql::push_limit(&mut query, limit);
     let started = Instant::now();
     let _running = context.progress.start_query();
     let ticket = context
@@ -932,14 +932,8 @@ fn shown_query(context: &Shared, index: usize, query: &[u8], limit: Option<u64>)
         return String::from_utf8_lossy(query).into_owned();
     }
     let mut outline = context.plan.query_outline(index, context.source.dialect());
-    push_limit(&mut outline, limit);
+    sql::push_limit(&mut outline, limit);
     String::from_utf8_lossy(&outline).into_owned()
-}
-
-fn push_limit(query: &mut Vec<u8>, limit: Option<u64>) {
-    if let Some(limit) = limit {
-        query.extend_from_slice(format!(" LIMIT {limit}").as_bytes());
-    }
 }
 
 /// Gathers one query's rows, as literals, into batches, and writes each batch out once it's full.

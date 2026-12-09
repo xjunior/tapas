@@ -3,9 +3,6 @@
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
-use crate::db::Dialect;
-use crate::sql;
-
 /// How far back samplers with a `limit.since` reach: `--since '3 months'`, or `--since ever`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Since {
@@ -33,19 +30,6 @@ pub enum Unit {
     Year,
 }
 
-impl Unit {
-    /// Returns the interval unit keyword, which MySQL and Postgres share.
-    #[must_use]
-    fn sql(self) -> &'static str {
-        match self {
-            Unit::Day => "DAY",
-            Unit::Week => "WEEK",
-            Unit::Month => "MONTH",
-            Unit::Year => "YEAR",
-        }
-    }
-}
-
 impl Display for Unit {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let name = match self {
@@ -67,27 +51,6 @@ impl Since {
             Since::Ever => false,
             Since::Back { .. } => !columns.is_empty(),
         }
-    }
-
-    /// Returns the SQL condition for `columns`, or nothing for `Since::Ever`. Rows match when any
-    /// of the columns falls on or after midnight of the cutoff day.
-    #[must_use]
-    pub fn condition(&self, dialect: Dialect, columns: &[String]) -> Option<String> {
-        let Since::Back { amount, unit } = self else {
-            return None;
-        };
-        if !self.narrows(columns) {
-            return None;
-        }
-        let cutoff = dialect.cutoff(*amount, unit.sql());
-        let mut checks: Vec<String> = columns
-            .iter()
-            .map(|column| format!("{} >= {cutoff}", sql::identifier(dialect, column)))
-            .collect();
-        if checks.len() == 1 {
-            return checks.pop();
-        }
-        Some(format!("({})", checks.join(" OR ")))
     }
 }
 
@@ -186,52 +149,6 @@ mod tests {
         assert!(
             !Since::Ever.narrows(&["created_at".to_string()]),
             "--since ever keeps every row"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn builds_conditions() -> Result<(), String> {
-        let since: Since = "2 weeks".parse()?;
-        assert_eq!(
-            since
-                .condition(Dialect::MySql, &["created_at".to_string()])
-                .as_deref(),
-            Some("`created_at` >= CURDATE() - INTERVAL 2 WEEK")
-        );
-        assert_eq!(
-            since
-                .condition(
-                    Dialect::MySql,
-                    &["created_at".to_string(), "updated_at".to_string()]
-                )
-                .as_deref(),
-            Some(
-                "(`created_at` >= CURDATE() - INTERVAL 2 WEEK OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK)"
-            )
-        );
-        assert_eq!(
-            Since::Ever.condition(Dialect::MySql, &["created_at".to_string()]),
-            None
-        );
-        assert_eq!(since.condition(Dialect::MySql, &[]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn builds_postgres_conditions() -> Result<(), String> {
-        let since: Since = "3 months".parse()?;
-        assert_eq!(
-            since
-                .condition(
-                    Dialect::Postgres,
-                    &["created_at".to_string(), "updatedAt".to_string()]
-                )
-                .as_deref(),
-            Some(
-                "(\"created_at\" >= CURRENT_DATE - INTERVAL '3 MONTH' \
-                 OR \"updatedAt\" >= CURRENT_DATE - INTERVAL '3 MONTH')"
-            )
         );
         Ok(())
     }

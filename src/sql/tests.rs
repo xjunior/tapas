@@ -3,6 +3,7 @@ use std::str::Utf8Error;
 use super::*;
 use crate::config::{Columns, Sampler};
 use crate::db::Dialect;
+use crate::since::Since;
 
 fn sampler(table: &str, filter: Option<&str>, order_by: Option<&str>) -> Sampler {
     Sampler {
@@ -152,6 +153,40 @@ fn adds_the_time_filter_after_the_filter() -> Result<(), Utf8Error> {
         text(&sampler_queries(Dialect::MySql, &orders, time_filter, &deps, 10)[0])?,
         "SELECT * FROM `orders` WHERE (total > 0) AND `created_at` >= CURDATE() - INTERVAL 2 WEEK \
          AND `user_id` IN (1)"
+    );
+    Ok(())
+}
+
+#[test]
+fn builds_since_conditions() -> Result<(), String> {
+    let since: Since = "2 weeks".parse()?;
+    let created = ["created_at".to_string()];
+    let created_or_updated = ["created_at".to_string(), "updated_at".to_string()];
+    assert_eq!(
+        since_condition(Dialect::MySql, since, &created).as_deref(),
+        Some("`created_at` >= CURDATE() - INTERVAL 2 WEEK")
+    );
+    assert_eq!(
+        since_condition(Dialect::MySql, since, &created_or_updated).as_deref(),
+        Some(
+            "(`created_at` >= CURDATE() - INTERVAL 2 WEEK OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK)"
+        )
+    );
+    assert_eq!(since_condition(Dialect::MySql, Since::Ever, &created), None);
+    assert_eq!(since_condition(Dialect::MySql, since, &[]), None);
+    Ok(())
+}
+
+#[test]
+fn builds_postgres_since_conditions() -> Result<(), String> {
+    let since: Since = "3 months".parse()?;
+    let columns = ["created_at".to_string(), "updatedAt".to_string()];
+    assert_eq!(
+        since_condition(Dialect::Postgres, since, &columns).as_deref(),
+        Some(
+            "(\"created_at\" >= CURRENT_DATE - INTERVAL '3 MONTH' \
+             OR \"updatedAt\" >= CURRENT_DATE - INTERVAL '3 MONTH')"
+        )
     );
     Ok(())
 }

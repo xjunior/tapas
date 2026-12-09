@@ -5,6 +5,7 @@ mod fake;
 mod insert;
 mod kind;
 mod select;
+mod since;
 #[cfg(test)]
 mod tests;
 mod transaction;
@@ -19,7 +20,8 @@ pub use ddl::{create_if_missing, drop_tables, truncate_tables};
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};
 pub use kind::Kind;
-pub use select::{Allowed, Dep, sampler_queries};
+pub use select::{Allowed, Dep, push_limit, sampler_outline, sampler_queries};
+pub use since::since_condition;
 pub use transaction::{COMMIT, ROLLBACK, ROLLBACK_TO_SAVEPOINT, SAVEPOINT, begin};
 pub use update::{
     DONE_TABLE, KeyRange, create_done_table, done_tables_query, note_done, set_secret,

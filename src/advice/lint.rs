@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::sensitive;
-use crate::config::{Columns, Rule, Sampler};
+use crate::config::{Columns, Rule};
 use crate::plan::Plan;
 use crate::schema::{ForeignKey, Schema};
 
@@ -25,8 +25,8 @@ pub const LARGE_TABLE_ROWS: u64 = 1_000_000;
 pub fn schema_warnings(plan: &Plan, schema: &Schema, foreign_keys: &[ForeignKey]) -> Vec<String> {
     let mut tips = unsanitized_columns(plan, schema);
     tips.extend(unreached_tables(plan, schema));
-    tips.extend(repeated_foreign_keys(&plan.samplers, foreign_keys));
-    tips.extend(large_full_copies(&plan.samplers, schema));
+    tips.extend(repeated_foreign_keys(plan, foreign_keys));
+    tips.extend(large_full_copies(plan, schema));
     tips
 }
 
@@ -78,12 +78,13 @@ fn unreached_tables(plan: &Plan, schema: &Schema) -> Vec<String> {
         .collect()
 }
 
-/// Warns about each `deps` entry of `samplers` that one of `foreign_keys` says as well.
-fn repeated_foreign_keys(samplers: &[Sampler], foreign_keys: &[ForeignKey]) -> Vec<String> {
+/// Warns about each `deps` entry of `plan`'s samplers that one of `foreign_keys` says as well.
+fn repeated_foreign_keys(plan: &Plan, foreign_keys: &[ForeignKey]) -> Vec<String> {
     let mut tips = Vec::new();
     // `deps` belongs to the table, so the same entry on several samplers is one tip.
     let mut seen: BTreeSet<(&str, &Columns)> = BTreeSet::new();
-    for sampler in samplers.iter().filter(|sampler| !sampler.pulled_in) {
+    let samplers = plan.samplers.iter().zip(&plan.notes);
+    for (sampler, _) in samplers.filter(|(_, notes)| !notes.pulled_in) {
         for (columns, parent) in &sampler.deps {
             let repeated = foreign_keys.iter().find(|key| {
                 key.table == sampler.table && key.columns == *columns && key.parent == *parent
@@ -103,16 +104,20 @@ fn repeated_foreign_keys(samplers: &[Sampler], foreign_keys: &[ForeignKey]) -> V
 }
 
 /// Warns about each sampler that copies a whole table the source estimates as large.
-fn large_full_copies(samplers: &[Sampler], schema: &Schema) -> Vec<String> {
+fn large_full_copies(plan: &Plan, schema: &Schema) -> Vec<String> {
     let mut tips = Vec::new();
     // `--since` can narrow a `limit` with a `since`, and a redundant sampler takes no rows.
-    let copies = samplers.iter().filter(|sampler| {
-        !sampler.pulled_in
-            && !sampler.redundant
-            && sampler.is_unfiltered()
-            && sampler.since_columns().is_empty()
-    });
-    for sampler in copies {
+    let copies = plan
+        .samplers
+        .iter()
+        .zip(&plan.notes)
+        .filter(|(sampler, notes)| {
+            !notes.pulled_in
+                && !notes.redundant
+                && sampler.is_unfiltered()
+                && sampler.since_columns().is_empty()
+        });
+    for (sampler, _) in copies {
         let estimate = schema
             .tables
             .get(&sampler.table)
