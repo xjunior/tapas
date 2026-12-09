@@ -4,15 +4,15 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::db::Dialect;
+use crate::output::{Conflict, Transaction};
+use crate::sanitize::Seed;
+use crate::since::Since;
 use anyhow::{Result, bail};
 use clap::error::ErrorKind;
 use clap::{
     ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
-use tapas::Since;
-use tapas::db::Dialect;
-use tapas::output::{Conflict, Transaction};
-use tapas::sanitize::Seed;
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 #[derive(Debug, Parser)]

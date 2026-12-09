@@ -9,12 +9,10 @@ use tapas::output::{Create, Transaction};
 use tapas::rewrite::Mode;
 use tapas::{Options, Output};
 
-use crate::cli::{
+use tapas::cli::{
     Cli, Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs,
     check_explain, check_terminal,
 };
-
-mod cli;
 
 /// Writes the starter config `tapas init` drafts, and says what to do with it.
 async fn init(args: InitArgs) -> Result<()> {

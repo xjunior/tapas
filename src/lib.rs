@@ -2,6 +2,7 @@
 //! same kind, keeping every reference intact.
 
 pub(crate) mod advice;
+pub mod cli;
 mod command;
 pub(crate) mod config;
 pub mod db;
