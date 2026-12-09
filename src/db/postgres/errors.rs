@@ -98,9 +98,9 @@ pub(crate) fn target_idle(f: &mut Formatter<'_>, idle: Duration) -> fmt::Result 
     write!(
         f,
         "the connection sat idle in its transaction for {} waiting for the source's rows. \
-         An idle_in_transaction_session_timeout on the target, or a proxy or load \
-         balancer idle timeout, shorter than that closes it. Raise it for tapas's user, \
-         for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0",
+         tapas turns off idle_in_transaction_session_timeout unless the --target URL sets it, \
+         so a timeout there, or a proxy or load balancer idle timeout, shorter than that \
+         closed it",
         seconds(idle)
     )
 }
@@ -114,14 +114,23 @@ pub(crate) fn untrusted_certificate(f: &mut Formatter<'_>) -> fmt::Result {
     )
 }
 
-/// Writes the hint for a connection `side` closed after it sat idle in a transaction.
+/// Writes the hint for a connection `side` closed after it sat idle in a transaction. tapas
+/// turns the timeout off on the target, unless its URL sets it.
 pub(crate) fn idle_timeout(f: &mut Formatter<'_>, side: Side) -> fmt::Result {
-    write!(
-        f,
-        "tapas keeps a transaction open on {side} while it waits for the other side, and \
-         its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for \
-         example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
-    )
+    match side {
+        Side::Source => write!(
+            f,
+            "tapas keeps a transaction open on {side} while it waits for the other side, and \
+             its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for \
+             example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
+        ),
+        Side::Target => write!(
+            f,
+            "tapas keeps a transaction open on {side} while it waits for the other side, and \
+             the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it \
+             there, or leave it out and tapas turns it off"
+        ),
+    }
 }
 
 /// Writes the hint for a target user that can't skip foreign key checks.

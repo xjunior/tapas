@@ -146,8 +146,8 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
     assert!(
         message.contains(
             "\nhint: tapas keeps a transaction open on the target while it waits for the other \
-             side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's \
-             user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0"
+             side, and the idle_in_transaction_session_timeout the --target URL sets ended it. \
+             Raise it there, or leave it out and tapas turns it off"
         ),
         "{message}"
     );
