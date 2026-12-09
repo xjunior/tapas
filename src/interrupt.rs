@@ -1,9 +1,13 @@
 //! Ctrl+C handling: counts the interrupts a run gets, and lets tasks wait for them.
 
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 
-use tokio::signal;
+#[cfg(unix)]
+use tokio::signal::unix::{self, SignalKind};
+#[cfg(windows)]
+use tokio::signal::windows;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -19,15 +23,25 @@ pub struct CtrlC {
 }
 
 impl CtrlC {
-    /// Starts listening. Only the first two Ctrl+Cs count.
+    /// Starts listening: a Ctrl+C counts from the moment this returns. Only the first two count.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a Tokio runtime.
     pub fn listen() -> Self {
         let (sender, receiver) = watch::channel(0u8);
         let presses = Arc::new(sender);
+        // Registered here, not in the task, which may first run after the caller went on: a
+        // signal that came before the registration would end the process or be dropped.
+        let signals = signals();
         let listener = tokio::spawn({
             let presses = Presses(Arc::clone(&presses));
             async move {
+                let Ok(mut signals) = signals else {
+                    return;
+                };
                 for _ in 1..=2 {
-                    if signal::ctrl_c().await.is_err() {
+                    if signals.recv().await.is_none() {
                         return;
                     }
                     presses.press();
@@ -57,6 +71,19 @@ impl Drop for CtrlC {
     fn drop(&mut self) {
         self.listener.abort();
     }
+}
+
+/// Registers for the Ctrl+C signal. Unlike `tokio::signal::ctrl_c`, which registers when it's
+/// first polled, the returned listener gets every signal sent after this returns.
+#[cfg(unix)]
+fn signals() -> io::Result<unix::Signal> {
+    unix::signal(SignalKind::interrupt())
+}
+
+/// Registers for the Ctrl+C signal, like the Unix `signals`.
+#[cfg(windows)]
+fn signals() -> io::Result<windows::CtrlC> {
+    windows::ctrl_c()
 }
 
 /// Counts a Ctrl+C that didn't come as a signal.
@@ -122,8 +149,16 @@ impl Interrupt {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::env;
+    #[cfg(unix)]
+    use std::process::{self, Command};
     use std::time::Duration;
 
+    #[cfg(unix)]
+    use tokio::runtime::{Builder, Runtime};
+    #[cfg(unix)]
+    use tokio::signal::unix::{self, SignalKind};
     use tokio::time;
 
     use super::*;
@@ -157,6 +192,81 @@ mod tests {
         assert!(
             time::timeout(soon, interrupt.second()).await.is_ok(),
             "a second press is the second interrupt, and more change nothing"
+        );
+    }
+
+    /// Set in the process that `in_a_process_of_its_own` starts.
+    #[cfg(unix)]
+    const OWN_PROCESS: &str = "TAPAS_TEST_OWN_PROCESS";
+
+    /// Runs the test named `name` of this module again, alone in a new process, and checks that
+    /// it passes there. Returns whether this is that process, which is where the test does its
+    /// work.
+    ///
+    /// A test that sends itself a real Ctrl+C needs it: `cargo test` runs a file's tests as
+    /// threads of one process, where the signal would reach every test that listens for it and,
+    /// if nothing caught it, end them all.
+    #[cfg(unix)]
+    fn in_a_process_of_its_own(name: &str) -> bool {
+        if env::var_os(OWN_PROCESS).is_some() {
+            return true;
+        }
+        let (_crate, module) = module_path!()
+            .split_once("::")
+            .expect("the tests are in a module of the crate");
+        let output = Command::new(env::current_exe().expect("the test binary has a path"))
+            .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+            .env(OWN_PROCESS, "1")
+            .output()
+            .expect("the test binary runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{name} failed in its own process ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    /// A runtime whose tasks only run inside `block_on`, so a test decides when they do.
+    #[cfg(unix)]
+    fn runtime() -> Runtime {
+        Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the Tokio runtime should start")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ctrl_c_counts_as_soon_as_listen_returns() {
+        if !in_a_process_of_its_own("a_ctrl_c_counts_as_soon_as_listen_returns") {
+            return;
+        }
+        let watching = runtime();
+        // Created first: it installs tokio's handler, so the signal can't end this process, and
+        // it tells when tokio has handed the signal to whatever listened by then.
+        let mut handed_over = watching
+            .block_on(async { unix::signal(SignalKind::interrupt()) })
+            .expect("tokio listens for SIGINT");
+        let listening = runtime();
+        // `block_on` returns without running the task `listen` spawned.
+        let ctrl_c = listening.block_on(async { CtrlC::listen() });
+        let mut interrupt = ctrl_c.interrupt();
+
+        let signalled = Command::new("kill")
+            .args(["-INT", &process::id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(signalled.success(), "kill sends the signal");
+        watching.block_on(handed_over.recv());
+
+        let caught = listening
+            .block_on(async { time::timeout(Duration::from_secs(5), interrupt.first()).await });
+        assert!(
+            caught.is_ok(),
+            "a Ctrl+C sent after `listen` returned, and before its task first ran, was lost"
         );
     }
 }

@@ -1263,7 +1263,9 @@ fn a_failed_target_exits_with_4() {
 /// within a second.
 #[cfg(unix)]
 fn interrupt_once_connected(tapas: std::process::Child, silent: &TcpListener) {
-    // tapas connects to either side only once it listens for Ctrl+C.
+    // By now tapas catches the signal: `CtrlC::listen` registers for it before it returns, and
+    // the run calls it before it opens the output or reads a row, which is when these runs, with
+    // no sanitize rules, first connect to either side.
     let (_connection, _) = silent.accept().expect("tapas connects");
     let signalled = Command::new("kill")
         .args(["-INT", &tapas.id().to_string()])
