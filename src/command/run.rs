@@ -336,8 +336,8 @@ async fn open_sink(
 
 /// Ends the output: keeps what it wrote when the extraction `succeeded`, and discards it
 /// otherwise. Returns how writing ended and the tables a target committed. A second Ctrl+C on
-/// `interrupt` stops waiting to find out: writing then ends with that Ctrl+C's error, and no
-/// tables.
+/// `interrupt` stops waiting for a target to find out: writing then ends with that Ctrl+C's
+/// error, and no tables. A file never waits, so nothing stops it.
 async fn finish_output(
     sink: Sink,
     succeeded: bool,
@@ -349,6 +349,9 @@ async fn finish_output(
         Outcome::Discard
     };
     tokio::select! {
+        // An output that can end now does, even if Ctrl+C was already pressed twice: a file
+        // ends without waiting, and giving up on it would leave its `.partial` behind.
+        biased;
         finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
         () = interrupt.second() => (Err(interrupt::stopped_waiting(None)), None),
     }
@@ -537,11 +540,12 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::{env, process};
 
     use anyhow::anyhow;
 
     use super::*;
-    use crate::output::Transaction;
+    use crate::output::{SqlFile, Transaction};
     use crate::report::{Values, render};
 
     fn written(result: Result<()>) -> String {
@@ -625,6 +629,32 @@ mod tests {
             !report::has::<Interrupted>(&failed),
             "a run that failed before Ctrl+C exits with its failure's status"
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_ctrl_c_never_abandons_a_file() {
+        let path = env::temp_dir().join(format!("tapas-twice-{}.sql", process::id()));
+        let partial = PathBuf::from(format!("{}.partial", path.display()));
+        let ctrl_c = CtrlC::listen();
+        let mut interrupt = ctrl_c.interrupt();
+        ctrl_c.presses().press();
+        ctrl_c.presses().press();
+        // Often enough that a `select!` which picked either branch would give up at least once.
+        for _ in 0..64 {
+            let report = WriterReport::new(Arc::new(Counters::default()), None);
+            let (file, sender) = SqlFile::create(&path, Dialect::MySql, &["users"], report)
+                .expect("the file is created");
+            drop(sender);
+
+            let (written, committed) =
+                finish_output(Sink::File(file), /* succeeded */ false, &mut interrupt).await;
+            assert!(
+                written.is_ok() && committed.is_some(),
+                "a file has no rollback to wait for, so a second Ctrl+C has nothing to stop: \
+                 {written:?}"
+            );
+            assert!(!partial.exists(), "the file that wasn't kept is removed");
+        }
     }
 
     #[test]
