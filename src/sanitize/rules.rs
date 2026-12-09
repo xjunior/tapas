@@ -217,7 +217,19 @@ fn choose<'a>(
 fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
     let name = &column.name;
-    if column.family.is_numeric() && text.parse::<f64>().is_err() {
+    let is_number = match column.family {
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::Bit
+        | TypeFamily::Year => text.parse::<f64>().is_ok(),
+        TypeFamily::BitString
+        | TypeFamily::Text
+        | TypeFamily::Binary
+        | TypeFamily::DateTime
+        | TypeFamily::Other => true,
+    };
+    if !is_number {
         bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
     }
     if column.family == TypeFamily::BitString && text.bytes().any(|bit| !matches!(bit, b'0' | b'1'))
@@ -267,17 +279,21 @@ fn value_kind(family: TypeFamily, text: &str) -> Kind {
 /// Returns `fake` for `chosen`, once the column can hold what it makes.
 fn fake_of(table: &str, chosen: &Chosen<'_>, fake: Fake) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
-    if column.family.is_numeric() && !fake.is_digits() {
-        bail!(
-            "{origin}: {table}.{} holds numbers, but fake {fake} makes text",
-            column.name
-        );
-    }
-    if column.family == TypeFamily::BitString {
-        bail!(
-            "{origin}: {table}.{} holds bits, and no fake makes them",
-            column.name
-        );
+    let name = &column.name;
+    match column.family {
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::Bit
+        | TypeFamily::Year => {
+            if !fake.is_digits() {
+                bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
+            }
+        }
+        TypeFamily::BitString => {
+            bail!("{origin}: {table}.{name} holds bits, and no fake makes them");
+        }
+        TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {}
     }
     Ok(Action::Fake(fake))
 }

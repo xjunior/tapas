@@ -361,10 +361,15 @@ impl Proposal {
 
 /// Returns the proposal for a column that looks like `what`.
 fn proposal_for(what: Sensitive, column: &str, family: TypeFamily) -> Proposal {
-    if family == TypeFamily::BitString {
-        return Proposal::NullBits;
-    }
-    let numeric = family.is_numeric();
+    let numeric = match family {
+        TypeFamily::BitString => return Proposal::NullBits,
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::Bit
+        | TypeFamily::Year => true,
+        TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => false,
+    };
     let text = |kind: &'static str| {
         if numeric {
             Proposal::NullNumeric
