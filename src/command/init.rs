@@ -1,7 +1,7 @@
 //! `tapas init`: drafts a starter config from the source's schema.
 
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -11,9 +11,18 @@ use crate::db::Side;
 use crate::db::Source;
 use crate::report::NoTables;
 
+/// What `tapas init` drafted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drafted {
+    /// The config. It's in the file already when there is one.
+    pub config: String,
+    /// How many tables it covers.
+    pub tables: usize,
+}
+
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
-/// config for them with `init::draft`, and writes it to `output`, or to stdout without one.
-/// Returns how many tables the draft covers.
+/// config for them with `init::draft`, and writes it to `output` when there is one. Returns the
+/// draft.
 ///
 /// # Errors
 ///
@@ -23,7 +32,7 @@ pub async fn init_config(
     source_url: &str,
     output: Option<&Path>,
     overwrite: bool,
-) -> Result<usize> {
+) -> Result<Drafted> {
     if let Some(path) = output
         && !overwrite
         && path
@@ -50,24 +59,22 @@ pub async fn init_config(
         .into());
     }
     let text = init::draft(&schema, dialect)?;
-    match output {
-        Some(path) => {
-            let mut options = OpenOptions::new();
-            options.write(true);
-            if overwrite {
-                options.create(true).truncate(true);
-            } else {
-                // Not `create`: a file that appeared since the check above is not overwritten.
-                options.create_new(true);
-            }
-            options
-                .open(path)
-                .and_then(|mut file| file.write_all(text.as_bytes()))
-                .with_context(|| format!("writing {}", path.display()))?;
+    if let Some(path) = output {
+        let mut options = OpenOptions::new();
+        options.write(true);
+        if overwrite {
+            options.create(true).truncate(true);
+        } else {
+            // Not `create`: a file that appeared since the check above is not overwritten.
+            options.create_new(true);
         }
-        None => io::stdout()
-            .write_all(text.as_bytes())
-            .context("writing the config")?,
+        options
+            .open(path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .with_context(|| format!("writing {}", path.display()))?;
     }
-    Ok(schema.tables.len())
+    Ok(Drafted {
+        config: text,
+        tables: schema.tables.len(),
+    })
 }

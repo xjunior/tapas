@@ -1,11 +1,12 @@
 //! `tapas plan`: prints the plan, and with a source what the source says about it.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
 
 use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
-use super::prepared::{Prepared, print_warnings};
+use super::prepared::Prepared;
 use crate::advice::explain::{Scan, report};
 use crate::advice::lint::schema_warnings;
 use crate::db::endpoint::dialect_of;
@@ -122,13 +123,50 @@ async fn since_estimates(
         .collect())
 }
 
-/// Prints the plan, written for the dialect of `source`, or MySQL without one. With a source it
-/// also prints the forecast, with `explain_queries` the ones that scan a whole table, and the schema
-/// warnings to stderr. It opens the source once and reads its schema once.
+/// What `tapas plan` says: the plan, then with a source the queries that scan a whole table and
+/// the forecast, for stdout, and the schema warnings, for stderr.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    /// What goes to stdout, in order.
+    pub text: String,
+    /// The source's schema warnings.
+    pub warnings: Vec<String>,
+}
+
+impl Display for Planned {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// A `tapas plan` that failed once part of its report was ready, such as the plan before the
+/// source could be asked about it. That part goes out before the error, so the plan still shows.
+#[derive(Debug)]
+pub struct Unfinished {
+    /// What goes to stdout before the error: the part of [`Planned::text`] that was ready.
+    pub said: String,
+    /// Why the command stopped.
+    pub error: anyhow::Error,
+}
+
+impl From<anyhow::Error> for Unfinished {
+    /// A failure before anything was ready to say.
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            said: String::new(),
+            error,
+        }
+    }
+}
+
+/// Describes the plan, written for the dialect of `source`, or MySQL without one. With a source
+/// it also asks for the forecast, with `explain_queries` the queries that scan a whole table, and
+/// the schema warnings. It opens the source once and reads its schema once.
 ///
 /// # Errors
 ///
-/// Fails when the source's URL has no known scheme or the source can't be asked.
+/// Fails when the source's URL has no known scheme or the source can't be asked, with what was
+/// ready to say by then.
 ///
 /// # Panics
 ///
@@ -138,46 +176,59 @@ pub async fn plan_command(
     source: Option<&str>,
     explain_queries: bool,
     connections: usize,
-) -> Result<()> {
+) -> Result<Planned, Unfinished> {
     let dialect = match source {
         Some(url) => dialect_of(url, "source")?,
         None => Dialect::default(),
     };
+    let mut said = String::new();
     if prepared.foreign_keys_unread {
-        println!("foreign keys: not read, since --source wasn't given");
+        said.push_str("foreign keys: not read, since --source wasn't given\n");
     }
-    print!("{}", prepared.plan.describe(dialect));
+    said.push_str(&prepared.plan.describe(dialect));
     assert!(
         source.is_some() || !explain_queries,
         "--explain needs --source"
     );
     let Some(url) = source else {
-        return Ok(());
+        return Ok(Planned {
+            text: said,
+            warnings: Vec::new(),
+        });
     };
-    println!();
-    // After the plan is printed, so a URL that doesn't parse fails with the plan shown.
-    let source = prepared.open_source(url, connections)?;
-    let advised = advise(&prepared, &source, explain_queries, connections).await;
+    said.push('\n');
+    // After the plan, so a URL that doesn't parse fails with the plan shown.
+    let source = match prepared.open_source(url, connections) {
+        Ok(source) => source,
+        Err(error) => return Err(Unfinished { said, error }),
+    };
+    let advised = advise(&prepared, &source, explain_queries, connections, &mut said).await;
     source.disconnect().await;
-    advised
+    match advised {
+        Ok(warnings) => Ok(Planned {
+            text: said,
+            warnings,
+        }),
+        Err(error) => Err(Unfinished { said, error }),
+    }
 }
 
-/// Prints what `source` says about the plan of `prepared`: with `explain_queries` the queries
-/// that scan a whole table, then the forecast, and the schema warnings to stderr. The caller
-/// printed the blank line before the first.
+/// Adds to `said` what `source` says about the plan of `prepared`: with `explain_queries` the
+/// queries that scan a whole table, then the forecast. Returns the schema warnings. `said` ends
+/// with the blank line before the first.
 async fn advise(
     prepared: &Prepared,
     source: &Source,
     explain_queries: bool,
     connections: usize,
-) -> Result<()> {
+    said: &mut String,
+) -> Result<Vec<String>> {
     let plan = &prepared.plan;
     if explain_queries {
-        print!("{}", explain_on(plan, source, connections).await?);
-        println!();
+        said.push_str(&explain_on(plan, source, connections).await?);
+        said.push('\n');
     }
     let schema = prepared.schema(source).await?;
-    print!("{}", forecast_on(plan, source, &schema, connections).await?);
-    print_warnings(&schema_warnings(plan, &schema, &prepared.foreign_keys));
-    Ok(())
+    said.push_str(&forecast_on(plan, source, &schema, connections).await?);
+    Ok(schema_warnings(plan, &schema, &prepared.foreign_keys))
 }

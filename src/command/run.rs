@@ -1,8 +1,9 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -358,8 +359,35 @@ async fn close_display(display: Option<Tui>, board: Option<&Board>, completed: b
     }
 }
 
-/// Extracts the sample into `output`, with the progress screen when `tui` is set, then prints how
-/// many rows each table got and how long the whole command took since `started`.
+/// What a finished run says: how many rows each table got, and how long the whole command took.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ran {
+    /// The rows written, by table.
+    pub rows: BTreeMap<String, u64>,
+    /// How long the command took, from its start to the run's end.
+    pub elapsed: Duration,
+    /// Where the rows went, as the summary names it.
+    pub output: String,
+}
+
+impl Display for Ran {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let total: u64 = self.rows.values().sum();
+        writeln!(f)?;
+        for (table, count) in &self.rows {
+            writeln!(f, "{count:>12}  {table}")?;
+        }
+        write!(
+            f,
+            "{total:>12}  rows in {:.2}s -> {}",
+            self.elapsed.as_secs_f64(),
+            self.output
+        )
+    }
+}
+
+/// Extracts the sample into `output`, with the progress screen when `tui` is set. Returns how
+/// many rows each table got, and how long the whole command took since `started`.
 ///
 /// # Errors
 ///
@@ -372,7 +400,7 @@ pub async fn run_command(
     options: Options,
     tui: bool,
     started: Instant,
-) -> Result<()> {
+) -> Result<Ran> {
     let opened = prepared.take_source();
     let screen = if tui { Screen::Tui } else { Screen::Off };
     let rows = run_on(
@@ -386,17 +414,11 @@ pub async fn run_command(
         screen,
     )
     .await?;
-
-    let total: u64 = rows.values().sum();
-    eprintln!();
-    for (table, count) in &rows {
-        eprintln!("{count:>12}  {table}");
-    }
-    eprintln!(
-        "{total:>12}  rows in {:.2}s -> {output}",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(())
+    Ok(Ran {
+        rows,
+        elapsed: started.elapsed(),
+        output: output.to_string(),
+    })
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads

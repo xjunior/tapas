@@ -1,10 +1,10 @@
 //! Runs the subcommand the command line names, and prints what it says.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::{
     init_config, load_plan, plan_command, run_command, sanitize_command, validate_command,
@@ -38,16 +38,20 @@ pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
     }
 }
 
-/// Writes the starter config `tapas init` drafts, and says what to do with it.
+/// Prints the starter config `tapas init` drafts, or says where it went and what to do with it.
 async fn init(args: InitArgs) -> Result<()> {
-    let tables = init_config(&args.source, args.output.as_deref(), args.force).await?;
-    if let Some(path) = &args.output {
-        eprintln!(
-            "wrote {} ({tables} tables). Review it, then check it with:\n  tapas validate {} \
+    let drafted = init_config(&args.source, args.output.as_deref(), args.force).await?;
+    match &args.output {
+        Some(path) => eprintln!(
+            "wrote {} ({} tables). Review it, then check it with:\n  tapas validate {} \
              --strict --source URL",
             path.display(),
+            drafted.tables,
             path.display()
-        );
+        ),
+        None => io::stdout()
+            .write_all(drafted.config.as_bytes())
+            .context("writing the config")?,
     }
     Ok(())
 }
@@ -65,13 +69,24 @@ async fn plan(args: PlanArgs) -> Result<()> {
         args.pool.connections,
     )
     .await?;
-    plan_command(
+    let planned = plan_command(
         prepared,
         shared.source.as_deref(),
         args.explain,
         args.pool.connections,
     )
-    .await
+    .await;
+    match planned {
+        Ok(planned) => {
+            print!("{planned}");
+            print_warnings(&planned.warnings);
+            Ok(())
+        }
+        Err(unfinished) => {
+            print!("{}", unfinished.said);
+            Err(unfinished.error)
+        }
+    }
 }
 
 /// Checks the configs, and the source's schema when there is a source.
@@ -85,7 +100,13 @@ async fn validate(args: ValidateArgs) -> Result<()> {
         1,
     )
     .await?;
-    validate_command(prepared, shared.source.as_deref(), args.strict).await
+    let validated = validate_command(prepared, shared.source.as_deref()).await?;
+    print_warnings(&validated.warnings);
+    if args.strict {
+        validated.check_strict()?;
+    }
+    println!("{validated}");
+    Ok(())
 }
 
 /// Extracts the sample.
@@ -127,7 +148,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         },
         truncate: args.truncate,
     };
-    run_command(
+    let ran = run_command(
         prepared,
         &source,
         args.pool.connections,
@@ -136,7 +157,9 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         args.tui,
         started,
     )
-    .await
+    .await?;
+    eprintln!("{ran}");
+    Ok(())
 }
 
 /// Sanitizes the database in place, or prints or writes the SQL that does.
@@ -159,6 +182,9 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
         args.slice_rows.max(1),
     )
     .await?;
+    if let Some(script) = &sanitized.script {
+        print!("{script}");
+    }
     for table in &sanitized.already_done {
         eprintln!("skipped {table}: a past run already sanitized it");
     }
@@ -172,4 +198,11 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Prints each of `warnings` to stderr.
+fn print_warnings(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
 }

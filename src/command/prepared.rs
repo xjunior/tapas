@@ -126,13 +126,6 @@ fn follows_foreign_keys(disabled: bool, config: Option<bool>) -> bool {
     !disabled && config.unwrap_or(true)
 }
 
-/// Prints each of `tips` to stderr as a warning.
-pub(super) fn print_warnings(tips: &[String]) {
-    for tip in tips {
-        eprintln!("warning: {tip}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

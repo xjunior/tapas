@@ -21,11 +21,13 @@ pub struct SanitizeReport {
     pub tables: Vec<String>,
     /// The tables a past run already sanitized, which this one left alone.
     pub already_done: Vec<String>,
+    /// The SQL that `Mode::DryRun` prints, and nothing in the other modes.
+    pub script: Option<String>,
 }
 
 /// Sanitizes the database at `target` with the rules of `configs`: every table they cover, whole,
-/// with no sampling. `mode` says whether to run the `UPDATE`s, print them, or write them to a
-/// script. With `commit_each_table` each table commits as it finishes, and a re-run skips the
+/// with no sampling. `mode` says whether to run the `UPDATE`s, return them in the report for
+/// printing, or write them to a script. With `commit_each_table` each table commits as it finishes, and a re-run skips the
 /// tables already done; otherwise nothing commits until every table worked. Cuts a table with a
 /// whole-number primary key into slices of `slice_rows` rows.
 ///
@@ -122,6 +124,7 @@ pub async fn sanitize_command(
         work.push(table_work(dialect, table, &sets, key, &ends));
     }
 
+    let mut printed = None;
     match mode {
         Mode::Apply { secret } => {
             // The step, not the statement, names what failed: the statement holds the secret.
@@ -140,12 +143,13 @@ pub async fn sanitize_command(
                 committed.extend(group.iter().map(|table| table.table.clone()));
             }
         }
-        Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
+        Mode::DryRun => printed = Some(script(dialect, &work, commit_each_table)),
         Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
     }
     Ok(SanitizeReport {
         tables: work.into_iter().map(|table| table.table).collect(),
         already_done,
+        script: printed,
     })
 }
 
