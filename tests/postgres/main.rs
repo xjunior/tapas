@@ -11,9 +11,10 @@ use tapas::db::{Side, Source};
 use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
 
+use scenarios::tapas_command;
 use support::{
     assert_copied, assert_references_hold, connect, count, create_databases, drop_databases, rerun,
-    rows, scalar, tapas_command, url, wait_for,
+    rows, scalar, url, wait_for,
 };
 
 mod board;

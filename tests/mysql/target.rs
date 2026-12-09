@@ -10,7 +10,8 @@ use mysql_async::prelude::Queryable;
 use tapas::report::render;
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, recreate, scalar, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, recreate, scalar, url};
 
 const SCHEMA: &str = r#"
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100));

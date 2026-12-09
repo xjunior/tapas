@@ -12,7 +12,8 @@ use tapas::output::Transaction;
 use tapas::report::render;
 use tapas::sanitize::in_place::Mode;
 
-use super::support::{connect, recreate, scalar, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, recreate, scalar, url};
 
 const SCHEMA: &str = r#"
 CREATE TABLE users (

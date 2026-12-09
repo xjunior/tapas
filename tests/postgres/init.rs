@@ -6,7 +6,8 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 
-use super::support::{connect, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, url};
 
 const SCHEMA: &str = "
 CREATE TABLE countries (id integer PRIMARY KEY, code char(2) NOT NULL);

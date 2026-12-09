@@ -6,5 +6,7 @@
 
 pub mod board;
 mod database;
+mod tapas_command;
 
 pub use database::Database;
+pub use tapas_command::tapas_command;

@@ -7,7 +7,8 @@ use std::{env, fs, process};
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
 
-use super::support::{connect, recreate, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, recreate, url};
 
 const SCHEMA: &str = "
 CREATE TABLE countries (id INT PRIMARY KEY, code CHAR(2) NOT NULL);

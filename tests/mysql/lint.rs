@@ -8,7 +8,8 @@ use anyhow::Result;
 use mysql_async::prelude::Queryable;
 use tapas::db::{Side, Source};
 
-use super::support::{connect, recreate, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, recreate, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id BIGINT PRIMARY KEY, email VARCHAR(80), name VARCHAR(40));
