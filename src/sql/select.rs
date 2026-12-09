@@ -1,6 +1,6 @@
 //! The SELECTs that run a sampler.
 
-use crate::config::{Columns, Sampler};
+use crate::config::{ColumnRef, Columns, Sampler};
 use crate::db::dialect::{self, Dialect};
 
 /// The rows a dependency allows.
@@ -10,6 +10,15 @@ pub enum Allowed {
     AnyValue,
     /// Only the literals of the values the parent extracted are allowed.
     Values(Vec<Vec<u8>>),
+}
+
+impl Allowed {
+    /// Returns one value that names `parent`, as in `IN (<users.id>)`, for a query a plan shows
+    /// before the parent's values are known.
+    #[must_use]
+    pub fn placeholder(parent: &ColumnRef) -> Self {
+        Self::Values(vec![format!("<{parent}>").into_bytes()])
+    }
 }
 
 /// The columns of a sampler's table that point at a parent, and the values the parent allows in
@@ -72,6 +81,24 @@ pub fn sampler_queries(
         .into_iter()
         .map(|conditions| select(dialect, sampler, time_filter, conditions))
         .collect()
+}
+
+/// Returns the one SELECT that runs `sampler` when each of its `deps` allows any value or one
+/// [`placeholder`], with ` LIMIT {limit}` when there is a limit: the query as a plan shows it.
+///
+/// [`placeholder`]: Allowed::placeholder
+#[must_use]
+pub fn sampler_outline(
+    dialect: Dialect,
+    sampler: &Sampler,
+    time_filter: Option<&str>,
+    deps: &[Dep],
+    limit: Option<u64>,
+) -> Vec<u8> {
+    // Every dep allows at most one value, so there's exactly one query.
+    let mut query = sampler_queries(dialect, sampler, time_filter, deps, 1).remove(0);
+    push_limit(&mut query, limit);
+    query
 }
 
 /// Adds ` LIMIT {limit}` to `query`, when there is a limit.

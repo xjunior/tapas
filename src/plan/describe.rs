@@ -14,25 +14,7 @@ impl Plan {
     /// as the column they come from, as in `IN (<users.id>)`.
     #[must_use]
     pub fn query_outline(&self, index: usize, dialect: Dialect) -> Vec<u8> {
-        let sampler = &self.samplers[index];
-        let deps: Vec<Dep> = sampler
-            .of
-            .iter()
-            .map(|(columns, parent)| {
-                let allowed = if self.allows_any(index, parent) {
-                    Allowed::AnyValue
-                } else {
-                    Allowed::Values(vec![format!("<{parent}>").into_bytes()])
-                };
-                Dep {
-                    columns: columns.clone(),
-                    allowed,
-                }
-            })
-            .collect();
-        // Every dep allows one placeholder value, so there's exactly one query.
-        let time_filter = self.time_filter(index, dialect);
-        sql::sampler_queries(dialect, sampler, time_filter.as_deref(), &deps, 1).remove(0)
+        self.outline(index, dialect, None)
     }
 
     /// Returns the queries a database can explain before a run: those of the samplers that need
@@ -55,22 +37,10 @@ impl Plan {
                     explainable.needing_values += 1;
                     continue;
                 }
-                let deps: Vec<Dep> = sampler
-                    .of
-                    .keys()
-                    .map(|columns| Dep {
-                        columns: columns.clone(),
-                        allowed: Allowed::AnyValue,
-                    })
-                    .collect();
-                let time_filter = self.time_filter(index, dialect);
-                let mut query =
-                    sql::sampler_queries(dialect, sampler, time_filter.as_deref(), &deps, 1)
-                        .remove(0);
-                sql::push_limit(&mut query, sampler.row_cap());
+                // Every dep allows any value, so the outline is the query a run sends.
                 explainable.queries.push(ExplainQuery {
                     origin: sampler.origin.clone(),
-                    sql: query,
+                    sql: self.outline(index, dialect, sampler.row_cap()),
                 });
             }
         }
@@ -153,8 +123,7 @@ impl Plan {
 
             for &index in &table.samplers {
                 let sampler = &self.samplers[index];
-                let mut query = self.query_outline(index, dialect);
-                sql::push_limit(&mut query, sampler.row_cap());
+                let query = self.outline(index, dialect, sampler.row_cap());
                 let rounds = if self.loops(index) {
                     "  (in rounds)"
                 } else {
@@ -168,6 +137,29 @@ impl Plan {
             }
         }
         out
+    }
+
+    /// The SELECT that sampler `index` runs, with ` LIMIT {limit}` when there is a limit, and
+    /// with each list of values written as the column they come from.
+    fn outline(&self, index: usize, dialect: Dialect, limit: Option<u64>) -> Vec<u8> {
+        let sampler = &self.samplers[index];
+        let deps: Vec<Dep> = sampler
+            .of
+            .iter()
+            .map(|(columns, parent)| {
+                let allowed = if self.allows_any(index, parent) {
+                    Allowed::AnyValue
+                } else {
+                    Allowed::placeholder(parent)
+                };
+                Dep {
+                    columns: columns.clone(),
+                    allowed,
+                }
+            })
+            .collect();
+        let time_filter = self.time_filter(index, dialect);
+        sql::sampler_outline(dialect, sampler, time_filter.as_deref(), &deps, limit)
     }
 }
 
