@@ -264,6 +264,15 @@ impl Database for MySql {
         Ok(format!("mysql://{user}:pw@{host}/{name}"))
     }
 
+    async fn create_user_the_server_wont_name_itself_to(
+        _base: &str,
+        _name: &str,
+        _user: &str,
+    ) -> Result<Option<String>> {
+        // Every user reads the server's variables.
+        Ok(None)
+    }
+
     async fn drop_user(base: &str, user: &str) -> Result<()> {
         let mut connection = connect(base).await?;
         connection

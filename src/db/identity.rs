@@ -46,13 +46,17 @@ pub(crate) fn refuse_same_url(source_url: &str, target_url: &str) -> Result<(), 
 /// Refuses a `target` connected to the database `source` reads, by asking both servers what they
 /// are: a round trip on each. Run it before the target is sent anything that writes.
 ///
-/// # Errors
-///
-/// Fails with [`TargetIsSource`] when they are the same database, and with the server's error when
-/// one of them doesn't answer: a run that can't tell doesn't write.
-pub(crate) async fn refuse_same_server(source: &Source, target: &mut Session) -> Result<()> {
-    if source.identity().await? == target.identity().await? {
-        return Err(TargetIsSource.into());
+/// A server that doesn't answer, such as one that lacks what the query reads, is taken for another
+/// server: [`refuse_same_url`] is then all that tells the two apart.
+pub(crate) async fn refuse_same_server(
+    source: &Source,
+    target: &mut Session,
+) -> Result<(), TargetIsSource> {
+    let (Ok(source), Ok(target)) = (source.identity().await, target.identity().await) else {
+        return Ok(());
+    };
+    if source == target {
+        return Err(TargetIsSource);
     }
     Ok(())
 }

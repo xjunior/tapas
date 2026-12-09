@@ -21,6 +21,11 @@ async fn refuses_to_write_into_the_source_however_its_url_is_spelled() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_wont_say_what_it_is_is_told_from_the_target_by_its_url() -> Result<()> {
+    target::a_source_that_wont_say_what_it_is_is_told_from_the_target_by_its_url::<Postgres>().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds() -> Result<()> {
     target::an_explicit_output_writes_the_file_whatever_target_the_environment_holds::<Postgres>()
         .await

@@ -136,6 +136,15 @@ pub trait Database: Sized {
     /// read no row of them, and returns the URL of the database as that user.
     async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;
 
+    /// Creates `user`, with the password `pw`, who reads the tables of the database `name` but
+    /// whom its server won't tell what it is, and returns the URL of the database as that user;
+    /// nothing where a server tells every user.
+    async fn create_user_the_server_wont_name_itself_to(
+        base: &str,
+        name: &str,
+        user: &str,
+    ) -> Result<Option<String>>;
+
     /// Drops `user`.
     async fn drop_user(base: &str, user: &str) -> Result<()>;
 

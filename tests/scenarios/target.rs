@@ -267,6 +267,45 @@ pub async fn refuses_to_write_into_the_source_however_its_url_is_spelled<D: Data
     D::drop_database(&base, database).await
 }
 
+pub async fn a_source_that_wont_say_what_it_is_is_told_from_the_target_by_its_url<D: Database>()
+-> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let (source, mut target) = databases::<D>(
+        &base,
+        "unnamed",
+        (USERS, "INSERT INTO users VALUES (1, 'ana');"),
+        USERS,
+    )
+    .await?;
+    let user = "tapas_unnamed";
+    let reader =
+        D::create_user_the_server_wont_name_itself_to(&base, "tapas_unnamed_source", user).await?;
+    if let Some(reader) = &reader {
+        let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
+        let output = Output::Database(format!("{base}/tapas_unnamed_target"));
+        let rows_written = tapas::command::run(
+            Plan::try_new(config, None)?,
+            reader,
+            1,
+            &output,
+            Options::default(),
+        )
+        .await?;
+        assert_eq!(rows_written["users"], 1);
+        assert_eq!(target.count("users").await?, 1);
+    }
+
+    drop((source, target));
+    D::drop_database(&base, "tapas_unnamed_source").await?;
+    D::drop_database(&base, "tapas_unnamed_target").await?;
+    if reader.is_some() {
+        D::drop_user(&base, user).await?;
+    }
+    Ok(())
+}
+
 pub async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds<
     D: Database,
 >() -> Result<()> {

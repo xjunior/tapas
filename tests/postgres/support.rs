@@ -311,6 +311,23 @@ impl Database for Postgres {
         Ok(format!("postgres://{user}:pw@{host}/{name}"))
     }
 
+    async fn create_user_the_server_wont_name_itself_to(
+        base: &str,
+        name: &str,
+        user: &str,
+    ) -> Result<Option<String>> {
+        let url = Self::create_user_who_cannot_read(base, name, user).await?;
+        // A function belongs to its database, so this ends with it.
+        connect(&format!("{base}/{name}"))
+            .await?
+            .batch_execute(&format!(
+                "GRANT SELECT ON ALL TABLES IN SCHEMA public TO {user}; \
+                 REVOKE EXECUTE ON FUNCTION pg_postmaster_start_time() FROM PUBLIC"
+            ))
+            .await?;
+        Ok(Some(url))
+    }
+
     async fn drop_user(base: &str, user: &str) -> Result<()> {
         connect(&format!("{base}/postgres"))
             .await?
