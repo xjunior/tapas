@@ -16,21 +16,20 @@ INSERT INTO users VALUES (1, 'ana@x.com'), (2, 'bo@x.com');
 INSERT INTO invites VALUES (10, 'ana@x.com'), (11, 'bo@x.com');
 ";
 
-const RULE: &str = "
-sanitize:
-  tables:
-    invites:
-      account_email: { fake: email }
-";
-
-/// Runs the tapas binary with `config` and [`RULE`] on a database `name` of [`SCHEMA`], and
-/// checks that it refuses the rule and writes nothing.
-async fn refuses_the_rule<D: Database>(name: &str, config: &str) -> Result<()> {
+/// Runs the tapas binary with `config` and a rule that fakes `table`'s `column`, on a database
+/// `name` of [`SCHEMA`], and checks that it refuses the rule and writes nothing.
+async fn refuses_a_rule_on<D: Database>(
+    name: &str,
+    config: &str,
+    table: &str,
+    column: &str,
+) -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
     D::create(&base, name, SCHEMA).await?;
     let path = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
     let sample = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
-    fs::write(&path, format!("{config}{RULE}"))?;
+    let rule = format!("sanitize:\n  tables:\n    {table}:\n      {column}: {{ fake: email }}\n");
+    fs::write(&path, format!("{config}{rule}"))?;
 
     let output = tapas_command()
         .arg(&path)
@@ -51,9 +50,8 @@ async fn refuses_the_rule<D: Database>(name: &str, config: &str) -> Result<()> {
     );
     assert!(
         stderr.contains(&format!(
-            "Error: {} sanitize.tables.invites.account_email: invites.account_email can't be \
-             sanitized, because a reference follows it. Add `account_email: keep` under \
-             sanitize.tables.invites",
+            "Error: {} sanitize.tables.{table}.{column}: {table}.{column} can't be sanitized, \
+             because a reference follows it. Add `{column}: keep` under sanitize.tables.{table}",
             path.display()
         )),
         "{stderr}"
@@ -72,7 +70,20 @@ samplers:
   - table: invites
     limit: all
 ";
-    refuses_the_rule::<D>("tapas_sanitize_key_full_parent", config).await
+    let name = "tapas_sanitize_key_full_parent";
+    refuses_a_rule_on::<D>(name, config, "invites", "account_email").await
+}
+
+pub async fn refuses_a_rule_on_the_column_a_foreign_key_points_at<D: Database>() -> Result<()> {
+    // The parent keeps every row, so the key pulls nothing in, and the rule is on the parent.
+    let config = "
+samplers:
+  - table: users
+    limit: all
+  - table: invites
+    limit: all
+";
+    refuses_a_rule_on::<D>("tapas_sanitize_key_parent_end", config, "users", "email").await
 }
 
 pub async fn refuses_a_rule_on_a_foreign_key_whose_parent_is_sampled<D: Database>() -> Result<()> {
@@ -83,7 +94,8 @@ samplers:
   - table: invites
     limit: all
 ";
-    refuses_the_rule::<D>("tapas_sanitize_key_sampled_parent", config).await
+    let name = "tapas_sanitize_key_sampled_parent";
+    refuses_a_rule_on::<D>(name, config, "invites", "account_email").await
 }
 
 pub async fn refuses_a_rule_on_a_dep_whose_parent_keeps_every_row<D: Database>() -> Result<()> {
@@ -98,5 +110,6 @@ samplers:
     deps:
       account_email: users.email
 ";
-    refuses_the_rule::<D>("tapas_sanitize_dep_full_parent", config).await
+    let name = "tapas_sanitize_dep_full_parent";
+    refuses_a_rule_on::<D>(name, config, "invites", "account_email").await
 }
