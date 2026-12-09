@@ -242,7 +242,7 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     {
         bail!("{origin}: `{text}` has {length} characters, but {table}.{name} holds {max}");
     }
-    let kind = value_kind(column.family, text);
+    let kind = value_kind(column.family);
     Ok(Action::Literal(sql::literal(
         dialect,
         kind,
@@ -250,20 +250,13 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     )))
 }
 
-/// Returns how a `value` rule's `text` is written for a column of `family`: quoted, for the
-/// database to convert to the column's type, or as it is.
-fn value_kind(family: TypeFamily, text: &str) -> Kind {
+/// Returns how the text of a `value` rule that [`value`] accepted is written for a column of
+/// `family`: quoted, for the database to convert to the column's type, or as it is.
+fn value_kind(family: TypeFamily) -> Kind {
     match family {
         // A quoted value would fill the column with the text's bytes, so `7` would store 55. The
-        // numbers that are spelled in letters, `inf` and `nan`, stay quoted, because bare they
-        // would read as column names. Quoting doesn't make them right: the database still
-        // stores their bytes, or refuses them.
-        TypeFamily::Bit => {
-            let bare = text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E'));
-            if bare { Kind::Number } else { Kind::Text }
-        }
+        // text is a finite number, so bare it can't read as a column's name, as `nan` would.
+        TypeFamily::Bit => Kind::Number,
         TypeFamily::WholeNumber
         | TypeFamily::Decimal
         | TypeFamily::Float
