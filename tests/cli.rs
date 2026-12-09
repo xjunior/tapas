@@ -791,3 +791,274 @@ fn a_sql_file_in_a_missing_folder_says_so() {
         "{stderr}"
     );
 }
+
+/// Whether an option takes a value, as `--help` and `docs/cli.md` write it: `--tui`,
+/// `--since <SINCE>` or `--debug[=<DEBUG>]`.
+#[derive(Debug, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    Value,
+    OptionalValue,
+}
+
+impl Takes {
+    fn of(option: &str) -> Self {
+        if option.contains("[=<") {
+            Takes::OptionalValue
+        } else if option.contains(" <") {
+            Takes::Value
+        } else {
+            Takes::Nothing
+        }
+    }
+}
+
+/// One option of a subcommand, as its `--help` describes it.
+#[derive(Debug)]
+struct HelpOption {
+    long: String,
+    short: Option<String>,
+    takes: Takes,
+    default: Option<String>,
+    env: Option<String>,
+    values: Vec<String>,
+}
+
+/// The options `tapas <subcommand> --help` lists, but `--help` and `--version`.
+fn help_options(subcommand: &str) -> Vec<HelpOption> {
+    let help = String::from_utf8_lossy(&tapas(&[subcommand, "--help"]).stdout).into_owned();
+    let mut options: Vec<HelpOption> = Vec::new();
+    let mut in_values = false;
+    for line in help.lines() {
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        // clap indents an option's name by 2 or 6 columns, and what it says about it by 10.
+        if text.starts_with('-') && indent <= 6 {
+            let (short, long) = match text.split_once(", ") {
+                Some((short, long)) => (Some(short.to_string()), long),
+                None => (None, text),
+            };
+            let name_end = long.find([' ', '[']).unwrap_or(long.len());
+            options.push(HelpOption {
+                long: long[..name_end].to_string(),
+                short,
+                takes: Takes::of(long),
+                default: None,
+                env: None,
+                values: Vec::new(),
+            });
+            in_values = false;
+            continue;
+        }
+        let Some(option) = options.last_mut() else {
+            continue;
+        };
+        if let Some(default) = text.strip_prefix("[default: ") {
+            option.default = Some(default.trim_end_matches(']').to_string());
+        } else if let Some(env) = text.strip_prefix("[env: ") {
+            option.env = Some(env.trim_end_matches(']').to_string());
+        } else if text == "Possible values:" {
+            in_values = true;
+        } else if in_values && let Some(value) = text.strip_prefix("- ") {
+            let name = value.split(':').next().expect("split yields a piece");
+            option.values.push(name.to_string());
+        } else if text.is_empty() {
+            in_values = false;
+        }
+    }
+    options.retain(|option| option.long != "--help" && option.long != "--version");
+    options
+}
+
+/// The subcommands `tapas --help` lists, but `help`.
+fn help_subcommands() -> Vec<String> {
+    let help = String::from_utf8_lossy(&tapas(&["--help"]).stdout).into_owned();
+    let commands = help
+        .split_once("Commands:\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .map(|(commands, _)| commands)
+        .expect("tapas --help lists its commands");
+    let names = commands
+        .lines()
+        .filter_map(|line| line.split_whitespace().next());
+    names
+        .filter(|name| *name != "help")
+        .map(String::from)
+        .collect()
+}
+
+fn cli_md() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/cli.md");
+    fs::read_to_string(&path).expect("docs/cli.md is readable")
+}
+
+/// The section of `docs/cli.md` about `tapas <subcommand>`, up to the next `## ` heading.
+fn section<'doc>(doc: &'doc str, subcommand: &str) -> Option<&'doc str> {
+    let (_, rest) = doc.split_once(&format!("\n## `tapas {subcommand}`\n"))?;
+    Some(
+        rest.split_once("\n## ")
+            .map_or(rest, |(section, _)| section),
+    )
+}
+
+/// The pieces of `text` in backticks.
+fn code_spans(text: &str) -> Vec<&str> {
+    text.split('`').skip(1).step_by(2).collect()
+}
+
+/// One row of an option table in `docs/cli.md`.
+#[derive(Debug)]
+struct DocOption<'doc> {
+    long: &'doc str,
+    short: Option<&'doc str>,
+    takes: Takes,
+    /// The cell of the `Default` column, for a table that has one.
+    default: Option<&'doc str>,
+    row: &'doc str,
+}
+
+/// The rows of the option tables in `section`: those whose first cell names a flag.
+fn doc_options(section: &str) -> Vec<DocOption<'_>> {
+    let mut options = Vec::new();
+    let mut default_column = false;
+    for row in section.lines().filter(|line| line.starts_with("| ")) {
+        let cells: Vec<&str> = row.split(" | ").collect();
+        if cells[0] == "| Option" {
+            default_column = cells.get(1) == Some(&"Default");
+            continue;
+        }
+        let spans = code_spans(cells[0]);
+        let Some(long) = spans.iter().find(|span| span.starts_with("--")) else {
+            continue;
+        };
+        let name_end = long.find([' ', '[']).unwrap_or(long.len());
+        options.push(DocOption {
+            long: &long[..name_end],
+            short: spans.iter().find(|span| !span.starts_with("--")).copied(),
+            takes: Takes::of(long),
+            default: default_column.then(|| cells[1]),
+            row,
+        });
+    }
+    options
+}
+
+#[test]
+fn cli_md_has_a_section_for_each_subcommand_and_no_other() {
+    let doc = cli_md();
+    let subcommands = help_subcommands();
+    for subcommand in &subcommands {
+        assert!(
+            section(&doc, subcommand).is_some(),
+            "docs/cli.md has no `## \\`tapas {subcommand}\\`` section"
+        );
+    }
+    for heading in doc
+        .lines()
+        .filter_map(|line| line.strip_prefix("## `tapas "))
+    {
+        let name = heading.trim_end_matches('`');
+        assert!(
+            subcommands.iter().any(|subcommand| subcommand == name),
+            "docs/cli.md documents `tapas {name}`, which tapas --help doesn't list"
+        );
+    }
+}
+
+#[test]
+fn cli_md_documents_every_flag_as_help_describes_it() {
+    let doc = cli_md();
+    for subcommand in help_subcommands() {
+        let section = section(&doc, &subcommand).expect("the section exists");
+        let documented = doc_options(section);
+        let options = help_options(&subcommand);
+        for option in &options {
+            let long = &option.long;
+            let Some(row) = documented.iter().find(|row| row.long == long) else {
+                panic!("docs/cli.md lists no {long} under `tapas {subcommand}`");
+            };
+            assert_eq!(
+                row.short,
+                option.short.as_deref(),
+                "{subcommand} {long}: the short flag in docs/cli.md"
+            );
+            assert_eq!(
+                row.takes, option.takes,
+                "{subcommand} {long}: whether it takes a value, in docs/cli.md"
+            );
+            if let Some(default) = &option.default {
+                match row.default {
+                    Some(cell) => assert_eq!(
+                        cell,
+                        format!("`{default}`"),
+                        "{subcommand} {long}: the default in docs/cli.md"
+                    ),
+                    None => assert!(
+                        row.row.contains(default.as_str())
+                            && row.row.to_lowercase().contains("default"),
+                        "{subcommand} {long}: docs/cli.md says the default is {default}: {}",
+                        row.row
+                    ),
+                }
+            }
+            let named: Vec<&str> = code_spans(row.row)
+                .into_iter()
+                .filter(|span| span.starts_with("TAPAS_"))
+                .collect();
+            assert_eq!(
+                named,
+                option.env.as_deref().into_iter().collect::<Vec<_>>(),
+                "{subcommand} {long}: the environment variable in docs/cli.md"
+            );
+            for value in &option.values {
+                assert!(
+                    doc.contains(&format!("`{value}`"))
+                        || doc.contains(&format!("`{long}={value}`")),
+                    "{subcommand} {long}: docs/cli.md never names the value {value}"
+                );
+            }
+        }
+        for row in &documented {
+            assert!(
+                options.iter().any(|option| option.long == row.long),
+                "docs/cli.md lists {} under `tapas {subcommand}`, which its --help doesn't",
+                row.long
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_md_lists_each_environment_variable_with_its_flag_and_subcommands() {
+    let doc = cli_md();
+    let table = doc
+        .split_once("\n## Environment variables\n")
+        .map(|(_, rest)| rest.split_once("\n## ").map_or(rest, |(table, _)| table))
+        .expect("docs/cli.md has an Environment variables section");
+    let mut documented: Vec<(String, String, Vec<String>)> = Vec::new();
+    for row in table.lines().filter(|line| line.starts_with("| `TAPAS_")) {
+        let cells: Vec<&str> = row.split(" | ").collect();
+        let subcommands = code_spans(cells[2]).into_iter().map(String::from).collect();
+        documented.push((
+            code_spans(cells[0])[0].to_string(),
+            code_spans(cells[1])[0].to_string(),
+            subcommands,
+        ));
+    }
+
+    let mut from_help: Vec<(String, String, Vec<String>)> = Vec::new();
+    for subcommand in help_subcommands() {
+        for option in help_options(&subcommand) {
+            let Some(env) = option.env else {
+                continue;
+            };
+            match from_help.iter_mut().find(|(name, _, _)| *name == env) {
+                Some((_, _, used_by)) => used_by.push(subcommand.clone()),
+                None => from_help.push((env, option.long, vec![subcommand.clone()])),
+            }
+        }
+    }
+    documented.sort();
+    from_help.sort();
+    assert_eq!(documented, from_help, "docs/cli.md's Environment variables");
+}
