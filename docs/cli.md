@@ -117,7 +117,7 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
   [`--on-conflict`](#--on-conflict) says.
 - Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with status `130` and an error that
   says what was kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
-  A second Ctrl+C stops waiting and exits, and the target rolls back once it notices the closed connection.
+  A second Ctrl+C stops waiting and exits with `130` too, and the target rolls back once it notices the closed connection.
 - If the target closes the connection during a run (a `KILL`, a restart, a network drop), tapas notices at the next
   statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with
   status `4`. It doesn't wait for the source to finish the queries the failure cut off. See

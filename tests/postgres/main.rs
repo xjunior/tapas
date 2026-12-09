@@ -20,6 +20,8 @@ mod lint;
 mod make_ready;
 mod rerun;
 mod run_flags;
+#[cfg(unix)]
+mod run_interrupt;
 mod sanitize_bit_refusals;
 mod sanitize_bit_values;
 mod sanitize_bits;

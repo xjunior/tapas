@@ -116,9 +116,24 @@ impl fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-/// What the error says when a second Ctrl+C stopped tapas from waiting for the rollback.
-pub const STOPPED_WAITING: &str =
-    "interrupted again, so the target rolls back once it notices the closed connection";
+/// What leads the error when a second Ctrl+C stopped tapas from waiting for the rollback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedWaiting;
+
+impl fmt::Display for StoppedWaiting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "interrupted again, so the target rolls back once it notices the closed connection",
+        )
+    }
+}
+
+/// The error of a run or a sanitize that a second Ctrl+C stopped from waiting for the rollback,
+/// with what it `kept` when it can tell. It says [`StoppedWaiting`] first, and is `Interrupted`
+/// underneath, as after one Ctrl+C.
+pub fn stopped_waiting(kept: Option<Kept>) -> anyhow::Error {
+    anyhow::Error::new(Interrupted { kept }).context(StoppedWaiting)
+}
 
 /// Waits for Ctrl+C. The first one asks a run or a sanitize to roll back and stop; a second one
 /// gives up waiting for that.
