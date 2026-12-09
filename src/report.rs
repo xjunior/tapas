@@ -688,8 +688,7 @@ impl Display for Hint {
             Hint::TimedOut { address } => write!(
                 f,
                 "the connection to {address} timed out: a firewall, security group or VPN that \
-                 isn't up. tapas has no connect timeout of its own, so this waited for the \
-                 system's"
+                 isn't up"
             ),
             Hint::UnknownHost(side) => write!(
                 f,
@@ -1453,7 +1452,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(
-            shown(Cause::IdleTimeout, &postgres(Side::Target))[0]
+            shown(Cause::IdleTimeout, &postgres(Side::Target))[0].ends_with(
+                "the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it \
+                 there, or leave it out and tapas turns it off"
+            ),
+            "tapas turns it off on the target unless the URL sets it"
+        );
+        assert!(
+            shown(Cause::IdleTimeout, &postgres(Side::Source))[0]
                 .contains("ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0")
         );
         assert!(
@@ -1678,18 +1684,20 @@ mod tests {
         assert!(waited(9).starts_with("the source server, or something between"));
         assert_eq!(
             waited(10),
-            "before this, the query waited 10s at once for the target to take its rows. If the \
-             source's net_write_timeout is below 10s, MySQL closed the connection for it, and the \
-             slow side is the target. Ask the source's DBA to raise the global \
-             net_write_timeout, or lower --connections so the target keeps up"
+            "before this, the query waited 10s at once for the target to take its rows. tapas \
+             raises the source's net_write_timeout to an hour, so a proxy or load balancer \
+             between with a shorter idle timeout likely closed the connection, and the slow side \
+             is the target. Raise that idle timeout, or lower --connections so the target keeps \
+             up"
         );
-        assert!(waited(59).contains("If the source's net_write_timeout is below 59s"));
+        assert!(waited(3599).contains("a proxy or load balancer"));
         assert_eq!(
-            waited(75),
-            "before this, the query waited 1m15s at once for the target to take its rows. MySQL \
-             closes a connection whose client doesn't read for longer than net_write_timeout \
-             (60s by default), so the slow side is likely the target. Ask the source's DBA to \
-             raise the global net_write_timeout, or lower --connections so the target keeps up"
+            waited(3675),
+            "before this, the query waited 61m15s at once for the target to take its rows. MySQL \
+             closes a connection whose client doesn't read for longer than net_write_timeout, \
+             which tapas raises to an hour, so the slow side is likely the target. Lower \
+             --connections so the target keeps up, or ask the source's DBA to raise the global \
+             net_write_timeout"
         );
     }
 
@@ -1705,6 +1713,24 @@ mod tests {
             "the connection sat idle for 9m40s waiting for the source's rows. A wait_timeout on \
              the target, or a proxy or load balancer idle timeout, shorter than that closes it; \
              ask the target's DBA to raise them"
+        );
+    }
+
+    #[test]
+    fn a_long_idle_spell_on_a_postgres_target_blames_the_url_or_a_proxy() {
+        let at = At {
+            side: Side::Target,
+            endpoint: Endpoint::parse("postgres://db2/shop").expect("the URL parses"),
+            step: writing(),
+        };
+        let note = Note::Idle(Duration::from_secs(580));
+        let shown = hints(Some(Cause::ConnectionLost), Some(&at), &[&note], false);
+        assert_eq!(
+            shown[0].to_string(),
+            "the connection sat idle in its transaction for 9m40s waiting for the source's rows. \
+             tapas turns off idle_in_transaction_session_timeout unless the --target URL sets it, \
+             so a timeout there, or a proxy or load balancer idle timeout, shorter than that \
+             closed it"
         );
     }
 

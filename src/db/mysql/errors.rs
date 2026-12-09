@@ -7,9 +7,9 @@ use std::time::Duration;
 use crate::db::{Dialect, Side};
 use crate::report::{Cause, Hint, NOTABLE_WAIT, seconds};
 
-/// MySQL's default net_write_timeout: a source query whose client doesn't read for this long is
-/// closed by the server.
-const NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The least net_write_timeout tapas gives its source sessions, so a target slower than the
+/// server's default doesn't make it close a source query's connection.
+pub(crate) const SOURCE_NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
@@ -85,23 +85,24 @@ pub(crate) const STATEMENT_TIMEOUT: &str = "max_execution_time";
 /// Writes the hint for a source query that `waited` for the target before the source closed its
 /// connection.
 pub(crate) fn source_waited(f: &mut Formatter<'_>, waited: Duration) -> fmt::Result {
-    if waited >= NET_WRITE_TIMEOUT {
+    if waited >= SOURCE_NET_WRITE_TIMEOUT {
         return write!(
             f,
             "before this, the query waited {} at once for the target to take its rows. MySQL \
-             closes a connection whose client doesn't read for longer than net_write_timeout \
-             (60s by default), so the slow side is likely the target. Ask the source's DBA to \
-             raise the global net_write_timeout, or lower --connections so the target keeps up",
+             closes a connection whose client doesn't read for longer than net_write_timeout, \
+             which tapas raises to an hour, so the slow side is likely the target. Lower \
+             --connections so the target keeps up, or ask the source's DBA to raise the global \
+             net_write_timeout",
             seconds(waited)
         );
     }
     write!(
         f,
-        "before this, the query waited {waited} at once for the target to take its rows. If \
-         the source's net_write_timeout is below {waited}, MySQL closed the connection for \
-         it, and the slow side is the target. Ask the source's DBA to raise the global \
-         net_write_timeout, or lower --connections so the target keeps up",
-        waited = seconds(waited)
+        "before this, the query waited {} at once for the target to take its rows. tapas raises \
+         the source's net_write_timeout to an hour, so a proxy or load balancer between with a \
+         shorter idle timeout likely closed the connection, and the slow side is the target. \
+         Raise that idle timeout, or lower --connections so the target keeps up",
+        seconds(waited)
     )
 }
 

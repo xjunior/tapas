@@ -41,7 +41,7 @@ pub struct Source {
 /// The connections of a `Source`, by the kind of server.
 #[derive(Clone)]
 enum Pools {
-    MySql(mysql_async::Pool),
+    MySql(mysql::Pool),
     Postgres(postgres::Pool),
 }
 
@@ -257,7 +257,7 @@ impl Source {
         let reading = || self.at(Step::Catalog(catalog));
         match &self.pools {
             Pools::MySql(pool) => {
-                let mut connection = pool.get_conn().await.at(|| self.connecting_for(catalog))?;
+                let mut connection = pool.get().await.at(|| self.connecting_for(catalog))?;
                 mysql::session::text_rows(&mut connection, query)
                     .await
                     .at(reading)

@@ -15,6 +15,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::Pool;
 use crate::db::endpoint::Address;
+use crate::db::timeouts::{CONNECT_TIMEOUT, KEEPALIVE_IDLE};
 use crate::db::{Endpoint, Side};
 use crate::lock::lock;
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
@@ -27,9 +28,19 @@ const SOURCE_SETTINGS: &str = "-c default_transaction_read_only=on \
                                -c DateStyle=ISO -c IntervalStyle=postgres \
                                -c extra_float_digits=1";
 
-/// Parses a `postgres://` URL.
+/// Parses a `postgres://` URL. Unless it sets its own `connect_timeout` and `keepalives_idle`,
+/// gives up connecting after [`CONNECT_TIMEOUT`] and probes idle connections after
+/// [`KEEPALIVE_IDLE`].
 fn config(url: &str) -> Result<Config> {
-    Ok(Config::from_str(url)?)
+    let mut config = Config::from_str(url)?;
+    if config.get_connect_timeout().is_none() {
+        config.connect_timeout(CONNECT_TIMEOUT);
+    }
+    // The driver doesn't say whether the URL set it, only whether it differs from its default.
+    if config.get_keepalives_idle() == Config::new().get_keepalives_idle() {
+        config.keepalives_idle(KEEPALIVE_IDLE);
+    }
+    Ok(config)
 }
 
 /// Reads where the server at `url` is, or nothing when the URL doesn't parse.
@@ -65,20 +76,35 @@ pub(crate) fn read_only_pool(url: &str, connections: usize) -> Result<Pool> {
 /// connection closes its channels before it hands the reason over, so the two race.
 const REASON_WAIT: Duration = Duration::from_millis(200);
 
+/// The setting that ends a session left idle in a transaction, which a session tapas writes
+/// with is while it waits for the source's rows.
+const IDLE_IN_TRANSACTION: &str = "idle_in_transaction_session_timeout";
+
 /// Opens one connection to the database at `url`, on `side` at `endpoint`, for `purpose`, like
-/// [`open`].
+/// [`open`]. Unless the URL's `options` set it, turns off the idle in transaction timeout.
 pub(crate) async fn connect(
     url: &str,
     side: Side,
     endpoint: &Endpoint,
     purpose: Purpose,
 ) -> Result<Connected> {
-    let config = config(url).context(ParsingUrl(side))?;
-    open(&config).await.at(|| At {
+    let at = |step| At {
         side,
         endpoint: endpoint.clone(),
-        step: Step::Connecting(purpose),
-    })
+        step,
+    };
+    let config = config(url).context(ParsingUrl(side))?;
+    let connected = open(&config).await.at(|| at(Step::Connecting(purpose)))?;
+    let url_sets_it = config
+        .get_options()
+        .is_some_and(|options| options.contains(IDLE_IN_TRANSACTION));
+    if !url_sets_it {
+        connected
+            .batch_execute(&format!("SET {IDLE_IN_TRANSACTION} = 0"))
+            .await
+            .at(|| at(Step::SettingUp))?;
+    }
+    Ok(connected)
 }
 
 /// Connects with `config`, over TLS if the server offers it, unless its `sslmode` says
@@ -130,5 +156,39 @@ impl Deref for Connected {
 
     fn deref(&self) -> &Client {
         &self.client
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_an_idle_connection_every_minute_unless_the_url_says_otherwise() {
+        let keepalive = |url| config(url).expect("the URL parses").get_keepalives_idle();
+
+        assert_eq!(keepalive("postgres://reader@db1/shop"), KEEPALIVE_IDLE);
+        assert_eq!(
+            keepalive("postgres://reader@db1/shop?keepalives_idle=10"),
+            Duration::from_secs(10),
+            "the URL's own keepalive stays"
+        );
+    }
+
+    #[test]
+    fn gives_up_connecting_after_the_timeout_unless_the_url_sets_one() {
+        let timeout = |url| {
+            config(url)
+                .expect("the URL parses")
+                .get_connect_timeout()
+                .copied()
+        };
+
+        assert_eq!(timeout("postgres://reader@db1/shop"), Some(CONNECT_TIMEOUT));
+        assert_eq!(
+            timeout("postgres://reader@db1/shop?connect_timeout=5"),
+            Some(Duration::from_secs(5)),
+            "the URL's own timeout stays"
+        );
     }
 }

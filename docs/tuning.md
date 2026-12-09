@@ -654,6 +654,26 @@ tapas tapas.yml --since '2 weeks' -o sample.sql --connections 2 --chunk-size 100
   into, makes the load all or nothing, but holds its locks until the whole load commits.
 - Tell your DBAs before a large run: when, how many connections, and the largest tables `tapas plan` shows.
 
+## Timeouts tapas sets
+
+tapas sets these on the connections it opens, so a run fails instead of hanging on a server that never answers, and a
+long run isn't cut off while one side waits for the other. Where the driver reads the setting from a URL, a URL that
+sets its own keeps it.
+
+| Setting | tapas's value | Why | To set your own in the URL |
+| --- | --- | --- | --- |
+| Connect timeout | 30s, both sides | A host behind a firewall that drops packets would hang the run. | Postgres: `connect_timeout=10`, in seconds. MySQL: none, the driver reads no such option. |
+| TCP keepalives | a probe after 60s idle, both sides | NAT gateways, load balancers and firewalls drop connections idle longer than their timeout, Azure's after 4 minutes. A probe a minute keeps the connection alive and costs nothing. | MySQL: `tcp_keepalive=30000`, in milliseconds. Postgres: `keepalives_idle=30`, in seconds, or `keepalives=0` to turn them off. |
+| `net_write_timeout` | at least an hour, MySQL source | MySQL closes a query whose client stops reading for longer, 60s by default, and tapas stops reading while the target catches up. A higher value the server has stays. | None: the driver reads no session variable from a URL. |
+| `idle_in_transaction_session_timeout` | 0 (off), Postgres target | The target's transaction sits idle while tapas waits for the source's rows. | `options=-c%20idle_in_transaction_session_timeout%3D10min` |
+
+The limits:
+
+- A Postgres URL that sets `keepalives_idle=7200`, the driver's own default, gets 60s: the driver can't tell it from
+  no setting.
+- The keepalive interval and the number of probes stay the system's.
+- On Postgres the connect timeout covers opening the TCP connection; on MySQL it covers the whole handshake.
+
 ## On Postgres
 
 The loop is the same. What differs:
@@ -695,8 +715,8 @@ hint: nothing accepted the connection at db.internal:3306. Check the host and po
 The hint depends on the cause:
 
 - Nothing listens at the host and port: check them, and that the server is up.
-- The connection timed out: a firewall, security group or VPN that isn't up. tapas has no connect timeout of its own,
-  so this takes as long as the system waits.
+- The connection timed out: a firewall, security group or VPN that isn't up. tapas gives up after 30 seconds; see
+  [Timeouts tapas sets](#timeouts-tapas-sets).
 - The host didn't resolve: check its spelling, and your VPN or DNS.
 - `Access denied` (MySQL 1045) or `password authentication failed` (Postgres): check the user and password, and
   percent-encode special characters in the password: `@` as `%40`, `/` as `%2F`, `#` as `%23`. An unencoded `/` or `@`
@@ -737,12 +757,13 @@ hint: the source server, or something between, closed the connection: a KILL, a 
 The source closed a query's connection. Check its error log, then run again.
 
 A slow target can cause it. A source query streams its rows to tapas, and while the target is slow to take them, tapas
-stops reading. MySQL closes a connection that isn't read for longer than `net_write_timeout` (60s by default), and a
-Postgres `statement_timeout` cancels a query that runs too long either way. When the query had waited 10s or more for
+stops reading. MySQL closes a connection that isn't read for longer than `net_write_timeout`, which tapas raises to an
+hour (see [Timeouts tapas sets](#timeouts-tapas-sets)); a proxy or load balancer between may have a shorter idle
+timeout. A Postgres `statement_timeout` cancels a query that runs too long either way. When the query had waited 10s or more for
 the target, the hint says how long:
 
 ```text
-hint: before this, the query waited 1m12s at once for the target to take its rows. MySQL closes a connection whose client doesn't read for longer than net_write_timeout (60s by default), so the slow side is likely the target. Ask the source's DBA to raise the global net_write_timeout, or lower --connections so the target keeps up
+hint: before this, the query waited 1m12s at once for the target to take its rows. tapas raises the source's net_write_timeout to an hour, so a proxy or load balancer between with a shorter idle timeout likely closed the connection, and the slow side is the target. Raise that idle timeout, or lower --connections so the target keeps up
 ```
 
 Find out why the target is slow (a lock, a busy server), lower `--connections`, or have the timeout raised.
@@ -763,7 +784,8 @@ hint: the target kept countries and users, committed before the run stopped, and
 The second hint says what the target kept. With the default `--transaction table`, the tables that committed before
 the failure stay, and running again completes the sample.
 
-A target can also close a connection that waited too long for the source's rows. On Postgres the reason shows:
+A target can also close a connection that waited too long for the source's rows. On Postgres, where the `--target`
+URL sets a short `idle_in_transaction_session_timeout`, the reason shows:
 
 ```text
 Error: lost the connection to the target (postgres://localhost:5432/shop_dev) while writing users
@@ -772,7 +794,7 @@ Caused by:
     0: running INSERT INTO "users" ("id", "email", "admin") OVERRIDING SYSTEM VALUE VALUES …
     1: FATAL: terminating connection due to idle-in-transaction timeout
 
-hint: tapas keeps a transaction open on the target while it waits for the other side, and its idle_in_transaction_session_timeout ended it. Raise it for tapas's user, for example ALTER ROLE <user> SET idle_in_transaction_session_timeout = 0
+hint: tapas keeps a transaction open on the target while it waits for the other side, and the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it there, or leave it out and tapas turns it off
 hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 

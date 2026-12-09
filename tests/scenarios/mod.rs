@@ -5,6 +5,7 @@
 //! It has no `main.rs`, so cargo doesn't build it as a test binary of its own.
 
 pub mod board;
+pub mod connections;
 mod database;
 pub mod errors;
 mod finish;
@@ -19,7 +20,7 @@ mod tapas_command;
 pub mod target;
 mod wait_for;
 
-pub use database::{Database, Rows};
+pub use database::{Database, Rows, SessionSetting};
 pub use finish::finish;
 pub use tapas_command::tapas_command;
 pub use wait_for::wait_for;

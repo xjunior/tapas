@@ -5,6 +5,7 @@
 mod batch_rows;
 mod board;
 mod composite;
+mod connections;
 mod cycles;
 mod dedupe;
 mod end_to_end;

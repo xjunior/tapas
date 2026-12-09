@@ -15,13 +15,13 @@ use crate::sql;
 /// plan has none. The number is an estimate.
 pub(crate) async fn explain(
     source: &Source,
-    pool: &mysql_async::Pool,
+    pool: &super::Pool,
     query: &[u8],
 ) -> Result<Option<u64>> {
     let mut explained = b"EXPLAIN ".to_vec();
     explained.extend_from_slice(query);
     let plan: Vec<Row> = pool
-        .get_conn()
+        .get()
         .await
         .at(|| source.at(Step::Connecting(Purpose::Explaining)))?
         .query(explained)
@@ -44,13 +44,13 @@ pub(crate) async fn explain(
 /// number is an estimate, and nothing when the plan has no table.
 pub(crate) async fn estimated_rows(
     source: &Source,
-    pool: &mysql_async::Pool,
+    pool: &super::Pool,
     query: &[u8],
 ) -> Result<Option<u64>> {
     let mut explained = b"EXPLAIN ".to_vec();
     explained.extend_from_slice(query);
     let plan: Vec<Row> = pool
-        .get_conn()
+        .get()
         .await
         .at(|| source.at(Step::Connecting(Purpose::Explaining)))?
         .query(explained)
@@ -69,11 +69,11 @@ pub(crate) async fn estimated_rows(
 /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as MySQL has it.
 pub(crate) async fn definitions(
     source: &Source,
-    pool: &mysql_async::Pool,
+    pool: &super::Pool,
     tables: &[&str],
 ) -> Result<Vec<String>> {
     let mut connection = pool
-        .get_conn()
+        .get()
         .await
         .at(|| source.connecting_for(Catalog::Definitions))?;
     let mut definitions = Vec::with_capacity(tables.len());

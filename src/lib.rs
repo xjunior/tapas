@@ -44,6 +44,7 @@ mod tests {
         "db/dialect.rs",
         "db/mysql/syntax.rs",
         "db/postgres/syntax.rs",
+        "db/timeouts.rs",
     ];
 
     /// The modules at the crate's root that talk to a database, a file, the terminal or the

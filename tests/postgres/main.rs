@@ -11,6 +11,7 @@ use tapas::{Config, Options, Output, Plan};
 use support::{connect, drop_databases, rows, scalar, url};
 
 mod board;
+mod connections;
 mod end_to_end;
 mod errors;
 mod forecast;
