@@ -16,6 +16,7 @@ pub mod rerun;
 pub mod sanitize_command;
 pub mod sanitize_fakes;
 mod tapas_command;
+pub mod target;
 mod wait_for;
 
 pub use database::{Database, Rows};

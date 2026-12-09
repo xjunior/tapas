@@ -199,11 +199,6 @@ pub async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) 
     bail!("`{query}` never gave the number the test waits for")
 }
 
-/// The number of rows of `table`.
-pub async fn count(client: &Client, table: &str) -> Result<String> {
-    scalar(client, &format!("SELECT count(*) FROM {table}")).await
-}
-
 /// A connection to a database of the Postgres test server, for the scenarios both databases share.
 pub struct Postgres(Client);
 
@@ -227,6 +222,8 @@ impl Database for Postgres {
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
+    // tapas writes every id as the source has it, identity columns included.
+    const VALUES: &'static str = "OVERRIDING SYSTEM VALUE VALUES";
     const ON_CONFLICT: &'static str = "ON CONFLICT";
     const ADMIN_DATABASE: &'static str = "postgres";
     const WRONG_PASSWORD: &'static str = "password authentication failed";
@@ -345,6 +342,21 @@ impl Database for Postgres {
 
     fn too_long(_column: &str, length: u32) -> String {
         format!("value too long for type character varying({length})")
+    }
+
+    fn check_violated(name: &str) -> String {
+        format!("violates check constraint \"{name}\"")
+    }
+
+    fn unknown_target_column(table: &str, column: &str) -> String {
+        format!("column \"{column}\" of relation \"{table}\" does not exist")
+    }
+
+    fn lock_waits(name: &str) -> String {
+        format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = '{name}' \
+             AND wait_event_type = 'Lock'"
+        )
     }
 
     fn unknown_column(column: &str) -> String {

@@ -152,6 +152,7 @@ impl Database for MySql {
     const BEGIN: &'static str = "START TRANSACTION";
     const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
     const NO_TABLES_HINT: &'static str = "";
+    const VALUES: &'static str = "VALUES";
     const ON_CONFLICT: &'static str = "ON DUPLICATE KEY";
     const ADMIN_DATABASE: &'static str = "mysql";
     const WRONG_PASSWORD: &'static str = "ERROR 1045 (28000)";
@@ -284,6 +285,22 @@ impl Database for MySql {
 
     fn too_long(column: &str, _length: u32) -> String {
         format!("Data too long for column '{column}'")
+    }
+
+    fn check_violated(name: &str) -> String {
+        format!("Check constraint '{name}' is violated")
+    }
+
+    fn unknown_target_column(_table: &str, column: &str) -> String {
+        Self::unknown_column(column)
+    }
+
+    fn lock_waits(name: &str) -> String {
+        format!(
+            "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
+             JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
+             WHERE l.OBJECT_SCHEMA = '{name}'"
+        )
     }
 
     fn unknown_column(column: &str) -> String {

@@ -51,6 +51,8 @@ pub trait Database: Sized {
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
+    /// The words between an INSERT's columns and its rows.
+    const VALUES: &'static str;
     /// The words that start the clause of an INSERT that says what to do with a row whose key
     /// the table holds already.
     const ON_CONFLICT: &'static str;
@@ -134,6 +136,15 @@ pub trait Database: Sized {
     /// What the database's error says when a value is too long for `column`, a
     /// `VARCHAR(length)`.
     fn too_long(column: &str, length: u32) -> String;
+
+    /// What the database's error says when a row breaks the check constraint `name`.
+    fn check_violated(name: &str) -> String;
+
+    /// What the database's error says when an INSERT names a column `table` lacks.
+    fn unknown_target_column(table: &str, column: &str) -> String;
+
+    /// A query that counts the sessions waiting for a lock in the database `name`.
+    fn lock_waits(name: &str) -> String;
 
     /// What the database's error says when a query names a column its table lacks.
     fn unknown_column(column: &str) -> String;
