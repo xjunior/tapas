@@ -151,16 +151,10 @@ impl WriterReport {
         }
     }
 
-    /// Says how many statements wait for the writer.
-    pub(super) fn waiting(&self, statements: usize) {
+    /// Says the writer started `statement`, with `queued` more statements waiting behind it.
+    pub(super) fn began(&self, statement: &Statement, queued: usize) {
         if let Some(activity) = &self.activity {
-            activity.set_writer_queue(statements, QUEUE);
-        }
-    }
-
-    /// Says the writer started `statement`.
-    pub(super) fn began(&self, statement: &Statement) {
-        if let Some(activity) = &self.activity {
+            activity.set_writer_queue(queued, QUEUE);
             activity.writer_began(statement.sampler);
         }
     }

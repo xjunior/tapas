@@ -163,8 +163,7 @@ impl Target {
                                 continue;
                             }
                         };
-                        report.waiting(receiver.len());
-                        report.began(&statement);
+                        report.began(&statement, receiver.len());
                         let refusal = match session.write(&statement.sql, debug).await {
                             Ok(()) => None,
                             Err(Unwritten::Refused(refusal)) => Some(refusal),

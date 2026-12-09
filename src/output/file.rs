@@ -178,8 +178,7 @@ fn write_statements<W: io::Write>(
         let Message::Statement(statement) = message else {
             continue;
         };
-        report.waiting(receiver.len());
-        report.began(&statement);
+        report.began(&statement, receiver.len());
         out.write_all(&statement.sql)?;
         report.ended(&statement);
     }
