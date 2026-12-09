@@ -21,11 +21,16 @@ fn main() -> ExitCode {
     return_freed_memory_at_once();
     #[cfg(target_os = "linux")]
     keep_transparent_huge_pages_off();
+    block_on(tapas::command::dispatch(Cli::from_args().command, started))
+}
+
+/// Runs `future` to its end on a new Tokio runtime, then shuts the runtime down.
+fn block_on<F: Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("the Tokio runtime should start")
-        .block_on(tapas::command::dispatch(Cli::from_args().command, started))
+        .block_on(future)
 }
 
 /// Makes mimalloc return freed pages to the OS at once, instead of after its default second, so
