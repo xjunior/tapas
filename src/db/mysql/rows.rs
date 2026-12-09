@@ -2,10 +2,11 @@
 
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use mysql_async::consts::ColumnType;
 use mysql_async::{Row, Value};
 
+use super::errors::UnexpectedValue;
 use crate::db::Dialect;
 use crate::db::source::{Queried, RowSink, Source};
 use crate::report::{AtExt, Purpose, Step};
@@ -65,7 +66,7 @@ pub(crate) async fn mysql_rows<S: RowSink>(
                     | Value::Double(_)
                     | Value::Date(..)
                     | Value::Time(..)),
-                ) => bail!("unexpected value {other:?} in {table}.{}", names[index]),
+                ) => return Err(UnexpectedValue::new(other, table, &names[index]).into()),
             };
             literals.push(sql::literal(Dialect::MySql, *kind, value));
         }

@@ -1,8 +1,10 @@
 //! What the MySQL driver's errors mean, and the words of the hints that name MySQL's settings.
 
 use std::error::Error as StdError;
-use std::fmt::{self, Formatter};
+use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
+
+use mysql_async::Value;
 
 use crate::db::{Dialect, Side};
 use crate::duration;
@@ -11,6 +13,40 @@ use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT};
 /// The least net_write_timeout tapas gives its source sessions, so a target slower than the
 /// server's default doesn't make it close a source query's connection.
 pub(crate) const SOURCE_NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// The error of a value the driver gave in a form the text protocol never sends, which the row
+/// loop can't write as a literal: a bug in tapas or the driver.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnexpectedValue {
+    /// The value, as the driver's `Debug` writes it.
+    value: String,
+    table: String,
+    column: String,
+}
+
+impl UnexpectedValue {
+    /// The error of `value`, read from `column` of `table`.
+    pub(crate) fn new(value: &Value, table: &str, column: &str) -> Self {
+        Self {
+            value: format!("{value:?}"),
+            table: table.to_string(),
+            column: column.to_string(),
+        }
+    }
+}
+
+impl Display for UnexpectedValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unexpected value {} in {}.{}",
+            self.value, self.table, self.column
+        )
+    }
+}
+
+impl StdError for UnexpectedValue {}
 
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
