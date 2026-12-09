@@ -11,6 +11,27 @@ use crate::db::Side;
 use crate::db::Source;
 use crate::report::NoTables;
 
+/// Checks what `tapas init` is asked to do before it connects: an `output` that exists is only
+/// written with `overwrite`.
+///
+/// # Errors
+///
+/// Fails when `output` exists and `overwrite` is false, or when it can't be told whether it does.
+fn check(output: Option<&Path>, overwrite: bool) -> Result<()> {
+    if let Some(path) = output
+        && !overwrite
+        && path
+            .try_exists()
+            .with_context(|| format!("looking for {}", path.display()))?
+    {
+        bail!(
+            "{} already exists; pass --force to overwrite it",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 /// What `tapas init` drafted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drafted {
@@ -33,17 +54,7 @@ pub async fn init_config(
     output: Option<&Path>,
     overwrite: bool,
 ) -> Result<Drafted> {
-    if let Some(path) = output
-        && !overwrite
-        && path
-            .try_exists()
-            .with_context(|| format!("looking for {}", path.display()))?
-    {
-        bail!(
-            "{} already exists; pass --force to overwrite it",
-            path.display()
-        );
-    }
+    check(output, overwrite)?;
     let source = Source::open(Side::Source, source_url, 1)?;
     let dialect = source.dialect();
     let endpoint = source.endpoint().clone();

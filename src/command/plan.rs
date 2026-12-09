@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 
 use super::prepared::Prepared;
@@ -13,6 +13,25 @@ use crate::db::endpoint::dialect_of;
 use crate::db::{Dialect, Side, Source};
 use crate::plan::Plan;
 use crate::schema::Schema;
+
+/// Checks what `tapas plan` is asked to do before it reads anything: `explain` needs a MySQL
+/// `source`, whose optimizer does the explaining. A source of no known kind is left for the
+/// command to refuse.
+///
+/// # Errors
+///
+/// Fails with "--explain works with a MySQL source only, not Postgres" for a Postgres source.
+pub fn check(explain: bool, source: Option<&str>) -> Result<()> {
+    if !explain {
+        return Ok(());
+    }
+    if let Some(dialect) = source.and_then(Dialect::from_url)
+        && !dialect.explains()
+    {
+        bail!("--explain works with a MySQL source only, not {dialect}");
+    }
+    Ok(())
+}
 
 /// Asks the source how it would run each query of `plan` that needs no values from a parent, and
 /// returns a report of the ones that scan a whole table, largest estimate first. It plans the

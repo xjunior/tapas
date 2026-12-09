@@ -4,7 +4,6 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::db::Dialect;
 use crate::output::{Conflict, Transaction};
 use crate::sanitize::Seed;
 use crate::since::Since;
@@ -392,20 +391,13 @@ pub fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     Ok(())
 }
 
-/// Fails if `--explain` was given without what it needs: a MySQL `--source`.
+/// Fails if `--explain` was given without `--source`. It also checks what `tapas plan`'s own
+/// check does, that the source is MySQL, until the tests move there.
 pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
-    if !explain {
-        return Ok(());
-    }
-    let Some(source) = source else {
+    if explain && source.is_none() {
         bail!("--explain needs --source, since the source's optimizer does the explaining");
-    };
-    if let Some(dialect) = Dialect::from_url(source)
-        && !dialect.explains()
-    {
-        bail!("--explain works with a MySQL source only, not {dialect}");
     }
-    Ok(())
+    crate::command::check_plan(explain, source)
 }
 
 #[cfg(test)]

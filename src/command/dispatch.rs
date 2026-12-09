@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
+use super::plan;
 use super::{
     init_config, load_plan, plan_command, run_command, sanitize_command, validate_command,
 };
@@ -60,6 +61,7 @@ async fn init(args: InitArgs) -> Result<()> {
 async fn plan(args: PlanArgs) -> Result<()> {
     // Before anything is read or connected to, so a refused plan costs nothing.
     check_explain(args.explain, args.shared.source.as_deref())?;
+    plan::check(args.explain, args.shared.source.as_deref())?;
     let shared = &args.shared;
     let prepared = load_plan(
         &shared.configs,

@@ -21,6 +21,40 @@ use crate::report::{self, Kept, Note, TwoFailures};
 use crate::sanitize::{Sanitizer, Seed};
 use crate::tui::Tui;
 
+/// Checks what a run is asked to do before it reads a row or opens its output: the plan's
+/// `since`, the URLs, and what `options` need. Returns the source's dialect.
+///
+/// It guards the target, which is why [`run`] and its siblings check, and not only the command
+/// line: whatever calls them can't write into the source, into a database of another kind, or
+/// with fakes a re-run would change.
+fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
+    plan.check_since()?;
+    let dialect = dialect_of(source_url, "source")?;
+    if let Output::Database(target_url) = output {
+        let target = dialect_of(target_url, "target")?;
+        if target != dialect {
+            bail!(
+                "the source is {dialect} and the target is {target}; tapas only writes into a \
+                 target of the same kind"
+            );
+        }
+        if same_database(source_url, target_url) {
+            bail!("the target is the source database; tapas won't write into what it reads");
+        }
+        if options.transaction == Transaction::Table
+            && options.sanitize_seed.is_none()
+            && plan.sanitize.uses_fakes()
+        {
+            bail!(
+                "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
+                 `fake` values, and a re-run with another seed would fake the same person \
+                 differently. Pass --sanitize-seed, or --transaction run to commit once"
+            );
+        }
+    }
+    Ok(dialect)
+}
+
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
 /// database. Returns the number of rows written per table.
 ///
@@ -267,36 +301,6 @@ async fn run_on(
             (None, Output::File(_)) => error,
         }
     })
-}
-
-/// Checks what a run is asked to do before it reads a row or opens its output: the plan's
-/// `since`, the URLs, and what `options` need. Returns the source's dialect.
-fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
-    plan.check_since()?;
-    let dialect = dialect_of(source_url, "source")?;
-    if let Output::Database(target_url) = output {
-        let target = dialect_of(target_url, "target")?;
-        if target != dialect {
-            bail!(
-                "the source is {dialect} and the target is {target}; tapas only writes into a \
-                 target of the same kind"
-            );
-        }
-        if same_database(source_url, target_url) {
-            bail!("the target is the source database; tapas won't write into what it reads");
-        }
-        if options.transaction == Transaction::Table
-            && options.sanitize_seed.is_none()
-            && plan.sanitize.uses_fakes()
-        {
-            bail!(
-                "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
-                 `fake` values, and a re-run with another seed would fake the same person \
-                 differently. Pass --sanitize-seed, or --transaction run to commit once"
-            );
-        }
-    }
-    Ok(dialect)
 }
 
 /// The outcome of a run whose output ended with `written` and whose extraction ended with
