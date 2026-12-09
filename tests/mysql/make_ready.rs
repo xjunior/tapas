@@ -54,7 +54,7 @@ async fn databases(base: &str, name: &str, target_schema: &str) -> Result<Conn> 
 
 async fn run(base: &str, name: &str, options: Options) -> Result<BTreeMap<String, u64>> {
     let config: Config = SAMPLERS.parse()?;
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/tapas_{name}_source"),
         2,
@@ -313,7 +313,7 @@ async fn rows_if_created(connection: &mut Conn, name: &str, table: &str) -> Resu
 async fn file(base: &str, name: &str, options: Options) -> Result<String> {
     let config: Config = SAMPLERS.parse()?;
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/tapas_{name}_source"),
         2,

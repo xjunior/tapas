@@ -42,7 +42,7 @@ async fn a_table_batches_by_its_own_size_and_the_rest_by_the_option() -> Result<
         .await?;
     let file = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
 
-    let rows = tapas::run(
+    let rows = tapas::command::run(
         Plan::try_new(SAMPLERS.parse::<Config>()?, None)?,
         &format!("{base}/tapas_{name}_source"),
         2,

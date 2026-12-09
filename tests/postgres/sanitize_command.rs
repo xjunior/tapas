@@ -3,6 +3,7 @@
 use std::{env, fs, process};
 
 use anyhow::Result;
+use tapas::output::Transaction;
 use tapas::report::render;
 use tapas::rewrite::Mode;
 use tokio_postgres::Client;
@@ -86,7 +87,9 @@ async fn sanitizes_in_place_and_keeps_joins_working() -> Result<()> {
     let (client, url) = database(&base, "pg_place").await?;
     let rules = config("place", RULES)?;
 
-    let done = tapas::sanitize_command(&[rules], &url, &apply("s3cret"), false, 7).await?;
+    let done =
+        tapas::command::sanitize_command(&[rules], &url, &apply("s3cret"), Transaction::Run, 7)
+            .await?;
     assert_eq!(done.tables, ["audit_log", "orders", "users"]);
 
     // 14 users have an email; each has two orders, which still match it.
@@ -112,9 +115,14 @@ async fn sanitizes_in_place_and_keeps_joins_working() -> Result<()> {
     .await?;
     assert_eq!(notes[0][0].as_deref(), Some("1"));
 
-    let again =
-        tapas::sanitize_command(&[config("again", RULES)?], &url, &apply("s3cret"), false, 7)
-            .await?;
+    let again = tapas::command::sanitize_command(
+        &[config("again", RULES)?],
+        &url,
+        &apply("s3cret"),
+        Transaction::Run,
+        7,
+    )
+    .await?;
     assert!(again.tables.is_empty(), "{again:?}");
     assert_eq!(again.already_done, ["audit_log", "orders", "users"]);
     Ok(())
@@ -126,17 +134,24 @@ async fn a_script_makes_what_running_it_in_place_makes() -> Result<()> {
     let (applied, applied_url) = database(&base, "pg_applied").await?;
     let (scripted, scripted_url) = database(&base, "pg_scripted").await?;
     let rules = config("script", RULES)?;
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &applied_url,
         &apply("shared"),
-        true,
+        Transaction::Table,
         7,
     )
     .await?;
 
     let path = env::temp_dir().join(format!("tapas-pg-sanitize-{}.sql", process::id()));
-    tapas::sanitize_command(&[rules], &scripted_url, &Mode::File(path.clone()), true, 7).await?;
+    tapas::command::sanitize_command(
+        &[rules],
+        &scripted_url,
+        &Mode::File(path.clone()),
+        Transaction::Table,
+        7,
+    )
+    .await?;
     let script = fs::read_to_string(&path)?;
     fs::remove_file(&path)?;
     assert!(!script.contains("shared"), "the secret isn't in the script");
@@ -165,7 +180,7 @@ async fn refuses_a_column_that_a_foreign_key_follows() -> Result<()> {
         "reference",
         "sanitize:\n  tables:\n    orders:\n      user_id: { value: 1 }\n",
     )?;
-    let error = tapas::sanitize_command(&[rules], &url, &apply("k"), false, 7)
+    let error = tapas::command::sanitize_command(&[rules], &url, &apply("k"), Transaction::Run, 7)
         .await
         .expect_err("a reference follows user_id");
     assert!(
@@ -188,11 +203,11 @@ async fn an_empty_schema_has_nothing_to_sanitize_and_says_which_schema_tapas_rea
     admin
         .batch_execute(&format!("CREATE DATABASE {database}"))
         .await?;
-    let error = tapas::sanitize_command(
+    let error = tapas::command::sanitize_command(
         &[config("pg_empty", RULES)?],
         &format!("{base}/{database}"),
         &apply("k"),
-        false,
+        Transaction::Run,
         7,
     )
     .await

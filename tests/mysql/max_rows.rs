@@ -65,7 +65,7 @@ async fn stops_a_file_run_over_the_cap_and_keeps_no_file() -> Result<()> {
     let partial = format!("{}.partial", file.display());
     let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
 
-    let error = tapas::run(
+    let error = tapas::command::run(
         plan.clone(),
         &source,
         2,
@@ -82,7 +82,7 @@ async fn stops_a_file_run_over_the_cap_and_keeps_no_file() -> Result<()> {
     assert!(!file.exists(), "a failed run leaves no sample");
     assert!(!Path::new(&partial).exists(), "and no partial file");
 
-    let rows = tapas::run(
+    let rows = tapas::command::run(
         plan,
         &source,
         2,
@@ -110,7 +110,7 @@ async fn rolls_back_a_one_transaction_target_run_over_the_cap() -> Result<()> {
     let mut connection = databases(&base, name).await?;
     let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
 
-    let error = tapas::run(
+    let error = tapas::command::run(
         plan,
         &format!("{base}/tapas_{name}_source"),
         2,

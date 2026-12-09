@@ -4,15 +4,14 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::output::{Conflict, Create, Transaction};
+use crate::sanitize::Seed;
+use crate::since::Since;
 use anyhow::{Result, bail};
 use clap::error::ErrorKind;
 use clap::{
     ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
-use tapas::Since;
-use tapas::db::Dialect;
-use tapas::output::{Conflict, Transaction};
-use tapas::sanitize::Seed;
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 #[derive(Debug, Parser)]
@@ -264,6 +263,16 @@ impl RunArgs {
             (None, None) => Conflict::Fail,
         }
     }
+
+    /// What happens to the target's tables before the rows go in: `--force-create` replaces
+    /// them, `--create` makes the missing ones, and without either nothing is made.
+    pub fn create(&self) -> Create {
+        match (self.force_create, self.create) {
+            (true, _) => Create::Replace,
+            (false, true) => Create::Missing,
+            (false, false) => Create::Never,
+        }
+    }
 }
 
 /// The options of `tapas plan`.
@@ -392,18 +401,11 @@ pub fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     Ok(())
 }
 
-/// Fails if `--explain` was given without what it needs: a MySQL `--source`.
+/// Fails if `--explain` was given without `--source`. What it needs of the source's kind is
+/// `tapas plan`'s own check.
 pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
-    if !explain {
-        return Ok(());
-    }
-    let Some(source) = source else {
+    if explain && source.is_none() {
         bail!("--explain needs --source, since the source's optimizer does the explaining");
-    };
-    if let Some(dialect) = Dialect::from_url(source)
-        && !dialect.explains()
-    {
-        bail!("--explain works with a MySQL source only, not {dialect}");
     }
     Ok(())
 }
@@ -704,31 +706,18 @@ mod tests {
     }
 
     #[test]
-    fn explain_needs_a_mysql_source() {
-        let refused = |source| {
-            check_explain(true, source)
-                .expect_err("--explain is refused")
-                .to_string()
-        };
-
+    fn explain_needs_a_source() {
         assert_eq!(
-            refused(None),
+            check_explain(true, None)
+                .expect_err("--explain is refused")
+                .to_string(),
             "--explain needs --source, since the source's optimizer does the explaining"
         );
-        assert_eq!(
-            refused(Some("postgres://db/shop")),
-            "--explain works with a MySQL source only, not Postgres"
-        );
-    }
-
-    #[test]
-    fn explain_is_accepted_with_a_mysql_source_and_otherwise_unasked() {
         assert!(check_explain(true, Some("mysql://db/shop")).is_ok());
         assert!(
             check_explain(false, None).is_ok(),
             "not asked for, not checked"
         );
-        assert!(check_explain(false, Some("postgres://db/shop")).is_ok());
     }
 
     #[test]

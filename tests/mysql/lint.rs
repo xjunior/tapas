@@ -6,8 +6,7 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::db::Dialect;
-use tapas::db::Source;
+use tapas::db::{Side, Source};
 
 use super::support::{connect, recreate, tapas_command, url};
 
@@ -48,7 +47,7 @@ async fn reads_tables_columns_and_estimates_from_the_catalogs_alone() -> Result<
         .query_drop(format!("GRANT INSERT ON {database}.* TO 'tapas_lint'@'%'"))
         .await?;
 
-    let source = Source::try_new(Dialect::MySql, &as_user(&base, "tapas_lint", database), 1)?;
+    let source = Source::open(Side::Source, &as_user(&base, "tapas_lint", database), 1)?;
     let schema = source.schema().await;
     let rows_denied = {
         let mut reader = connect(&as_user(&base, "tapas_lint", database)).await?;

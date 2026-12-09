@@ -62,7 +62,7 @@ async fn databases(
 
 async fn run(base: &str, names: [&str; 2], options: Options) -> Result<()> {
     let config: Config = SAMPLERS.parse()?;
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", names[0]),
         2,
@@ -234,7 +234,7 @@ async fn a_failed_run_in_one_transaction_puts_the_old_tables_back() -> Result<()
 async fn file(base: &str, names: [&str; 2], options: Options) -> Result<String> {
     let config: Config = SAMPLERS.parse()?;
     let output = env::temp_dir().join(format!("tapas-{}-{}.sql", names[0], process::id()));
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", names[0]),
         2,

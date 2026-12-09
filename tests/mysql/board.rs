@@ -51,7 +51,7 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
     board.capture_log();
 
-    let rows = tapas::run_with_board(
+    let rows = tapas::command::run_with_board(
         plan.clone(),
         &format!("{base}/tapas_progress_source"),
         2,
@@ -144,7 +144,7 @@ samplers:
     let plan = Plan::try_new(samplers.parse::<Config>()?, None)?;
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
 
-    let rows = tapas::run_with_board(
+    let rows = tapas::command::run_with_board(
         plan.clone(),
         &format!("{base}/tapas_progress_cycle_source"),
         2,
@@ -200,7 +200,7 @@ async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_the_
     let source = format!("{base}/tapas_activity_source");
 
     let output = Output::File(sample.clone());
-    let run = tapas::run_with_board(
+    let run = tapas::command::run_with_board(
         plan,
         &source,
         2,
@@ -278,7 +278,7 @@ async fn activity_of_a_run(
         transaction,
         ..Options::default()
     };
-    tapas::run_with_board(
+    tapas::command::run_with_board(
         plan,
         &format!("{base}/{source}"),
         2,

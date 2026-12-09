@@ -65,7 +65,7 @@ async fn run(
     options: Options,
 ) -> Result<std::collections::BTreeMap<String, u64>> {
     let config: Config = samplers.parse()?;
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/tapas_{name}_source"),
         2,
@@ -391,7 +391,7 @@ async fn a_failed_run_keeps_its_finished_tables_without_being_told_to() -> Resul
 async fn sql_file(base: &str, name: &str, on_conflict: Conflict) -> Result<String> {
     let path = std::env::temp_dir().join(format!("tapas-{name}-{}.sql", std::process::id()));
     let config: Config = SAMPLERS.parse()?;
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/tapas_{name}_source"),
         2,

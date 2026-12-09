@@ -255,4 +255,50 @@ mod tests {
         assert_eq!(Endpoint::parse("sqlite://secret.db"), None);
         assert_eq!(Endpoint::parse("not a url"), None);
     }
+
+    #[test]
+    fn same_database_compares_host_port_and_database() {
+        assert!(
+            same_database(
+                "mysql://reader@db:3306/shop",
+                "mysql://root:secret@db:3306/shop"
+            ),
+            "users and passwords don't make it another database"
+        );
+        assert!(
+            !same_database("mysql://db:3306/shop", "mysql://db:3306/shop_dev"),
+            "another database on the same server is fine"
+        );
+        assert!(
+            !same_database("mysql://db:3306/shop", "mysql://db:3307/shop"),
+            "the same name on another port is another server"
+        );
+        assert!(
+            !same_database("not a url", "not a url"),
+            "URLs that don't parse fail later, with their own error"
+        );
+    }
+
+    #[test]
+    fn same_database_compares_postgres_urls_too() {
+        assert!(
+            same_database(
+                "postgres://reader@db/shop",
+                "postgresql://root:secret@db:5432/shop"
+            ),
+            "5432 is Postgres's default port, and both schemes mean Postgres"
+        );
+        assert!(
+            same_database("postgres://shop@db", "postgres://db/shop"),
+            "without a database in the URL, Postgres uses the user's name"
+        );
+        assert!(!same_database(
+            "postgres://db/shop",
+            "postgres://db/shop_dev"
+        ));
+        assert!(
+            !same_database("postgres://db:3306/shop", "mysql://db:3306/shop"),
+            "a MySQL database and a Postgres one are never the same"
+        );
+    }
 }

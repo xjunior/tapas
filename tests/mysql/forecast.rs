@@ -4,6 +4,7 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::db::{Side, Source};
 use tapas::{Config, Plan};
 
 use super::support::{connect, recreate, tapas_command, url};
@@ -42,6 +43,18 @@ async fn seeded(base: &str, name: &str) -> Result<(mysql_async::Conn, String)> {
     Ok((connection, format!("{base}/{database}")))
 }
 
+/// Forecasts `plan` from the source at `url` as `tapas plan --source` does: it opens the source
+/// once and reads its schema once.
+async fn forecast(plan: &Plan, url: &str, connections: usize) -> Result<String> {
+    let source = Source::open(Side::Source, url, connections)?;
+    let forecast = match source.schema().await {
+        Ok(schema) => tapas::command::forecast(plan, &source, &schema, connections).await,
+        Err(error) => Err(error),
+    };
+    source.disconnect().await;
+    forecast
+}
+
 #[tokio::test]
 async fn the_forecast_lists_tables_largest_first_and_totals_them() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
@@ -56,7 +69,7 @@ samplers:
     .parse()?;
     let plan = Plan::try_new(config, None)?;
 
-    let report = tapas::forecast(&plan, &source, 2).await?;
+    let report = forecast(&plan, &source, 2).await?;
 
     assert_eq!(
         report,
@@ -84,7 +97,7 @@ samplers:
     .parse()?;
     let plan = Plan::try_new(config, Some("1 week".parse().map_err(anyhow::Error::msg)?))?;
 
-    let report = tapas::forecast(&plan, &source, 1).await?;
+    let report = forecast(&plan, &source, 1).await?;
 
     let line = report.lines().nth(1).expect("the table is listed");
     let rows = line
@@ -110,7 +123,7 @@ async fn a_table_the_source_has_no_statistics_for_is_unknown_and_left_out_of_the
         None,
     )?;
 
-    let report = tapas::forecast(&plan, &source, 1).await?;
+    let report = forecast(&plan, &source, 1).await?;
 
     assert!(
         report.contains("  unknown  ghost  config sampler #1 (ghost)  (no statistics yet)\n"),

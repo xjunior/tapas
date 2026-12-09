@@ -1,6 +1,7 @@
 //! `plan --source` forecasts the sample's size from a Postgres source's statistics.
 
 use anyhow::Result;
+use tapas::db::{Side, Source};
 use tapas::{Config, Plan};
 
 use super::{connect, url};
@@ -37,6 +38,18 @@ async fn drop_database(base: &str, database: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forecasts `plan` from the source at `url` as `tapas plan --source` does: it opens the source
+/// once and reads its schema once.
+async fn forecast(plan: &Plan, url: &str, connections: usize) -> Result<String> {
+    let source = Source::open(Side::Source, url, connections)?;
+    let forecast = match source.schema().await {
+        Ok(schema) => tapas::command::forecast(plan, &source, &schema, connections).await,
+        Err(error) => Err(error),
+    };
+    source.disconnect().await;
+    forecast
+}
+
 #[tokio::test]
 async fn the_forecast_follows_limits_of_and_deps_and_leaves_out_tables_without_statistics()
 -> Result<()> {
@@ -56,7 +69,7 @@ samplers:
     .parse()?;
     let plan = Plan::try_new(config, None)?;
 
-    let report = tapas::forecast(&plan, &source, 2).await?;
+    let report = forecast(&plan, &source, 2).await?;
     drop_database(&base, "tapas_forecast_pg").await?;
 
     // 5 of 20 users, and 500 events per user on average.
@@ -80,7 +93,7 @@ async fn a_since_limit_is_an_upper_bound_since_postgres_gives_no_estimate_for_it
         "samplers:\n  - table: events\n    limit: { since: created_at }\n".parse()?;
     let plan = Plan::try_new(config, Some("1 week".parse().map_err(anyhow::Error::msg)?))?;
 
-    let report = tapas::forecast(&plan, &source, 1).await?;
+    let report = forecast(&plan, &source, 1).await?;
     drop_database(&base, "tapas_forecast_pg_since").await?;
 
     assert_eq!(

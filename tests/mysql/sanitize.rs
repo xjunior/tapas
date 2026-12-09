@@ -72,7 +72,7 @@ async fn sample(base: &str, yaml: &str, seed: &str, output: &Path) -> Result<()>
         sanitize_seed: Some(seed.parse::<Seed>().map_err(anyhow::Error::msg)?),
         ..Options::default()
     };
-    tapas::run(
+    tapas::command::run(
         plan,
         &format!("{base}/tapas_sanitize_source"),
         2,
