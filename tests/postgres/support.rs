@@ -206,6 +206,9 @@ pub async fn count(client: &Client, table: &str) -> Result<String> {
 pub struct Postgres(Client);
 
 impl Database for Postgres {
+    const DATETIME: &'static str = "timestamp";
+    const ANALYZE: &'static str = "ANALYZE";
+
     fn url() -> Option<String> {
         url()
     }
@@ -236,6 +239,10 @@ impl Database for Postgres {
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.batch_execute(sql).await?;
         Ok(())
+    }
+
+    fn series(count: u32) -> String {
+        format!("generate_series(1, {count}) AS n (i)")
     }
 
     fn sleep(seconds: u32) -> String {

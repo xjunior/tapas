@@ -12,6 +12,11 @@ use anyhow::Result;
     reason = "the scenarios use it through generics, never `Send` bounds"
 )]
 pub trait Database: Sized {
+    /// The type of a date and time without a time zone.
+    const DATETIME: &'static str;
+    /// The statement that updates the statistics of the tables named after it.
+    const ANALYZE: &'static str;
+
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.
     fn url() -> Option<String>;
@@ -26,6 +31,10 @@ pub trait Database: Sized {
 
     /// Runs `sql`, one statement or several, in this connection's database.
     async fn execute(&mut self, sql: &str) -> Result<()>;
+
+    /// A table of the numbers from 1 to `count`, in a column `i`, to seed rows from, as in
+    /// `INSERT INTO users SELECT i FROM {series}`.
+    fn series(count: u32) -> String;
 
     /// A `where` condition that holds once the database has waited `seconds`.
     fn sleep(seconds: u32) -> String;

@@ -132,6 +132,9 @@ impl Sample {
 pub struct MySql(Conn);
 
 impl Database for MySql {
+    const DATETIME: &'static str = "DATETIME";
+    const ANALYZE: &'static str = "ANALYZE TABLE";
+
     fn url() -> Option<String> {
         url()
     }
@@ -139,7 +142,12 @@ impl Database for MySql {
     async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
         let mut connection = connect(base).await?;
         recreate(&mut connection, name).await?;
-        connection.query_drop(format!("USE {name}; {sql}")).await?;
+        // Deep enough for every `series` a seed counts through.
+        connection
+            .query_drop(format!(
+                "USE {name}; SET SESSION cte_max_recursion_depth = 10000000; {sql}"
+            ))
+            .await?;
         Ok(Self(connection))
     }
 
@@ -155,6 +163,13 @@ impl Database for MySql {
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.query_drop(sql).await?;
         Ok(())
+    }
+
+    fn series(count: u32) -> String {
+        format!(
+            "(WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count}) \
+             SELECT i FROM n) AS n"
+        )
     }
 
     fn sleep(seconds: u32) -> String {

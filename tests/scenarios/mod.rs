@@ -6,6 +6,7 @@
 
 pub mod board;
 mod database;
+pub mod forecast;
 mod tapas_command;
 
 pub use database::Database;
