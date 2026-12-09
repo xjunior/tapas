@@ -15,12 +15,46 @@ pub const INTERVAL: Duration = Duration::from_secs(60);
 /// The most samplers and cycles a heartbeat names; the rest are counted.
 const MOST_NAMED: usize = 5;
 
-/// What runs right now. Updated once per sampler, cycle, query and batch, never per row.
-#[derive(Debug, Default)]
+/// What runs right now. Updated once per sampler, cycle, query, batch and statement, never per
+/// row.
+#[derive(Debug)]
 pub struct Progress {
     units: Mutex<Vec<Unit>>,
     queries: AtomicUsize,
     rows: AtomicU64,
+    /// What the writer does, in one word so each statement costs it one store: 0 when idle,
+    /// otherwise the task in the low [`TASK_BITS`], the queue in the next [`QUEUE_BITS`], and in
+    /// the rest the millisecond after `started` that the task began.
+    writer: AtomicU64,
+    started: Instant,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            units: Mutex::default(),
+            queries: AtomicUsize::new(0),
+            rows: AtomicU64::new(0),
+            writer: AtomicU64::new(0),
+            started: Instant::now(),
+        }
+    }
+}
+
+const TASK_BITS: u32 = 2;
+const QUEUE_BITS: u32 = 16;
+const WRITING: u64 = 1;
+const COMMITTING: u64 = 2;
+
+/// What the writer does at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    /// Waiting for something to do.
+    Idle,
+    /// Running one statement, for `running` so far, with `queued` more waiting behind it.
+    Writing { running: Duration, queued: usize },
+    /// Committing, for `running` so far, with `queued` statements waiting behind it.
+    Committing { running: Duration, queued: usize },
 }
 
 #[derive(Debug)]
@@ -49,6 +83,7 @@ pub struct Snapshot {
     /// The samplers and cycles in flight, longest running first, with how long each has run.
     pub units: Vec<(String, Duration)>,
     pub queries: usize,
+    pub writer: Writer,
     pub rows: u64,
 }
 
@@ -78,6 +113,42 @@ impl Progress {
         self.rows.fetch_add(rows, Ordering::Relaxed);
     }
 
+    /// Notes that the writer started a statement, with `queued` more waiting behind it.
+    pub fn writer_writes(&self, queued: usize) {
+        self.writer_began(WRITING, queued);
+    }
+
+    /// Notes that the writer started a commit, with `queued` statements waiting behind it.
+    pub fn writer_commits(&self, queued: usize) {
+        self.writer_began(COMMITTING, queued);
+    }
+
+    /// Notes that the writer finished what it was doing.
+    pub fn writer_idle(&self) {
+        self.writer.store(0, Ordering::Relaxed);
+    }
+
+    fn writer_began(&self, task: u64, queued: usize) {
+        let began = self.started.elapsed().as_millis() as u64;
+        // The queue holds a few hundred statements, far below what its bits can count.
+        let queued = queued.min((1 << QUEUE_BITS) - 1) as u64;
+        let word = began << (TASK_BITS + QUEUE_BITS) | queued << TASK_BITS | task;
+        self.writer.store(word, Ordering::Relaxed);
+    }
+
+    /// Returns what the writer does at `now`.
+    fn writer(&self, now: Instant) -> Writer {
+        let word = self.writer.load(Ordering::Relaxed);
+        let queued = (word >> TASK_BITS & ((1 << QUEUE_BITS) - 1)) as usize;
+        let began = self.started + Duration::from_millis(word >> (TASK_BITS + QUEUE_BITS));
+        let running = now.saturating_duration_since(began);
+        match word & ((1 << TASK_BITS) - 1) {
+            WRITING => Writer::Writing { running, queued },
+            COMMITTING => Writer::Committing { running, queued },
+            _ => Writer::Idle,
+        }
+    }
+
     /// Returns what runs at `now`.
     #[must_use]
     pub fn snapshot(&self, now: Instant) -> Snapshot {
@@ -94,6 +165,7 @@ impl Progress {
         Snapshot {
             units,
             queries: self.queries.load(Ordering::Relaxed),
+            writer: self.writer(now),
             rows: self.rows.load(Ordering::Relaxed),
         }
     }
@@ -119,7 +191,7 @@ impl Drop for QueryGuard<'_> {
 /// Returns the heartbeat line for `snapshot`, or `None` when nothing runs.
 #[must_use]
 pub fn describe(snapshot: &Snapshot) -> Option<String> {
-    if snapshot.units.is_empty() && snapshot.queries == 0 {
+    if snapshot.units.is_empty() && snapshot.queries == 0 && snapshot.writer == Writer::Idle {
         return None;
     }
     let mut line = String::from("still running: ");
@@ -133,16 +205,30 @@ pub fn describe(snapshot: &Snapshot) -> Option<String> {
     if unnamed > 0 {
         let _ = write!(line, ", and {unnamed} more");
     }
+    if !snapshot.units.is_empty() {
+        line.push_str("; ");
+    }
     let plural = if snapshot.queries == 1 {
         "query"
     } else {
         "queries"
     };
-    let _ = write!(
-        line,
-        "; {} {plural} in flight; {} rows written",
-        snapshot.queries, snapshot.rows
-    );
+    let _ = write!(line, "{} {plural} in flight", snapshot.queries);
+    match snapshot.writer {
+        Writer::Idle => {}
+        Writer::Writing { running, queued } => {
+            let running = format_duration(running);
+            let _ = write!(
+                line,
+                "; writer: one statement for {running}, {queued} queued"
+            );
+        }
+        Writer::Committing { running, queued } => {
+            let running = format_duration(running);
+            let _ = write!(line, "; writer: committing for {running}, {queued} queued");
+        }
+    }
+    let _ = write!(line, "; {} rows written", snapshot.rows);
     Some(line)
 }
 
@@ -205,8 +291,91 @@ mod tests {
                 .map(|(label, seconds)| (label.to_string(), secs(*seconds)))
                 .collect(),
             queries,
+            writer: Writer::Idle,
             rows,
         }
+    }
+
+    fn with_writer(writer: Writer) -> Snapshot {
+        Snapshot {
+            writer,
+            ..snapshot(&[("a", 61)], 2, 10)
+        }
+    }
+
+    #[test]
+    fn says_what_the_writer_does() {
+        let writing = describe(&with_writer(Writer::Writing {
+            running: secs(12),
+            queued: 200,
+        }));
+        assert_eq!(
+            writing.as_deref(),
+            Some(
+                "still running: a for 1m01s; 2 queries in flight; \
+                 writer: one statement for 12s, 200 queued; 10 rows written"
+            )
+        );
+        let committing = describe(&with_writer(Writer::Committing {
+            running: secs(75),
+            queued: 0,
+        }));
+        assert_eq!(
+            committing.as_deref(),
+            Some(
+                "still running: a for 1m01s; 2 queries in flight; \
+                 writer: committing for 1m15s, 0 queued; 10 rows written"
+            )
+        );
+    }
+
+    #[test]
+    fn says_nothing_of_an_idle_writer() {
+        let line = describe(&with_writer(Writer::Idle)).expect("a sampler runs");
+        assert!(!line.contains("writer"), "{line}");
+    }
+
+    #[test]
+    fn speaks_while_only_the_writer_works() {
+        let snapshot = Snapshot {
+            writer: Writer::Writing {
+                running: secs(5),
+                queued: 3,
+            },
+            ..snapshot(&[], 0, 7)
+        };
+        assert_eq!(
+            describe(&snapshot).as_deref(),
+            Some(
+                "still running: 0 queries in flight; writer: one statement for 5s, 3 queued; \
+                 7 rows written"
+            ),
+            "a slow target mustn't look idle once the queries are done"
+        );
+    }
+
+    #[test]
+    fn tracks_what_the_writer_does() {
+        let progress = Progress::default();
+        assert_eq!(progress.snapshot(Instant::now()).writer, Writer::Idle);
+
+        progress.writer_writes(3);
+        let Writer::Writing { running, queued } =
+            progress.snapshot(Instant::now() + secs(12)).writer
+        else {
+            panic!("the writer runs a statement");
+        };
+        assert!(running >= secs(12), "{running:?}");
+        assert_eq!(queued, 3);
+
+        progress.writer_commits(256);
+        let Writer::Committing { queued, .. } = progress.snapshot(Instant::now()).writer else {
+            panic!("the writer commits");
+        };
+        assert_eq!(queued, 256);
+
+        progress.writer_idle();
+        assert_eq!(progress.snapshot(Instant::now()).writer, Writer::Idle);
     }
 
     #[test]

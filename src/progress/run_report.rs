@@ -25,9 +25,16 @@ impl RunReport {
     /// Starts reporting to `board`, when there is one, with the run's clock starting now.
     #[must_use]
     pub(crate) fn new(board: Option<Arc<Board>>) -> Self {
+        Self::new_with_progress(board, Arc::default())
+    }
+
+    /// Like [`RunReport::new`], with the heartbeat's counters in `progress`, which the writer
+    /// also reports to.
+    #[must_use]
+    pub(crate) fn new_with_progress(board: Option<Arc<Board>>, progress: Arc<Progress>) -> Self {
         Self {
             board,
-            progress: Arc::new(Progress::default()),
+            progress,
             started: Instant::now(),
         }
     }

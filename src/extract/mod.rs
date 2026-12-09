@@ -105,9 +105,8 @@ impl Extraction {
         options: Options,
         sanitizer: Sanitizer,
         output: mpsc::Sender<Message>,
-        board: Option<Arc<Board>>,
+        report: RunReport,
     ) -> Result<Self> {
-        let report = RunReport::new(board);
         report.phase(Phase::ReadingKeys);
         let primary_keys = primary_keys(&plan, &source, options.on_conflict).await?;
         report.phase(Phase::Extracting);
@@ -163,7 +162,20 @@ pub async fn extract(
     output: mpsc::Sender<Message>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
-    let context = Extraction::start(plan, source, options, sanitizer, output, board).await?;
+    let report = RunReport::new(board);
+    extract_reporting(plan, source, options, sanitizer, output, report).await
+}
+
+/// Like [`extract`], and tells `report` how it goes.
+pub(crate) async fn extract_reporting(
+    plan: Plan,
+    source: Source,
+    options: Options,
+    sanitizer: Sanitizer,
+    output: mpsc::Sender<Message>,
+    report: RunReport,
+) -> Result<BTreeMap<String, u64>> {
+    let context = Extraction::start(plan, source, options, sanitizer, output, report).await?;
     let context = Arc::new(context);
     let progress = Arc::clone(context.report.progress());
     let report = context.report.clone();

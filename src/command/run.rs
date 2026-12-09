@@ -14,10 +14,14 @@ use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupt, Interrupted};
 use crate::output::tables::make_ready;
-use crate::output::{Create, Message, Outcome, Output, OutputStopped, Sink, Transaction};
+use crate::output::{
+    Create, Message, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
+};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
+use crate::progress::heartbeat::Progress as Counters;
+use crate::progress::run_report::RunReport;
 use crate::report::{self, Kept, Note, TwoFailures};
 use crate::sanitize::{Sanitizer, Seed};
 use crate::tui::Tui;
@@ -165,6 +169,8 @@ async fn run_on(
         }
     };
     let tables: Vec<&str> = plan.tables.keys().map(String::as_str).collect();
+    // The heartbeat's counters, which the writer and the extraction both report to.
+    let counters = Arc::new(Counters::default());
     let opening = open_sink(
         &plan,
         &tables,
@@ -172,7 +178,10 @@ async fn run_on(
         dialect,
         &options,
         &ctrl_c,
-        board.as_ref(),
+        WriterReport::new(
+            Arc::clone(&counters),
+            board.as_ref().map(|board| Arc::clone(board.activity())),
+        ),
     );
     // A target that hangs while connecting mustn't hold Ctrl+C for the whole connect timeout.
     let opened = tokio::select! {
@@ -199,7 +208,14 @@ async fn run_on(
     };
     let extracted = match ready {
         Ok(()) => tokio::select! {
-            extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
+            extracted = extract::extract_reporting(
+                plan,
+                source.clone(),
+                options,
+                sanitizer,
+                sender,
+                RunReport::new_with_progress(board.clone(), counters),
+            ) => extracted,
             () = interrupt.first() => Err(Interrupted::default().into()),
             () = watch.closed() => Err(OutputStopped.into()),
         },
@@ -277,7 +293,7 @@ fn start_screen(
     }
 }
 
-/// Opens `output` for the plan's `tables`, which `board`'s activity follows when there is one.
+/// Opens `output` for the plan's `tables`, with its writer telling `report` what it does.
 /// Returns the sink and the sender its statements go to.
 async fn open_sink(
     plan: &Plan,
@@ -286,14 +302,13 @@ async fn open_sink(
     dialect: Dialect,
     options: &Options,
     ctrl_c: &CtrlC,
-    board: Option<&Arc<Board>>,
+    report: WriterReport,
 ) -> Result<(Sink, mpsc::Sender<Message>)> {
     let sampler_tables: Vec<&str> = plan
         .samplers
         .iter()
         .map(|sampler| sampler.table.as_str())
         .collect();
-    let activity = board.map(|board| Arc::clone(board.activity()));
     Sink::open(
         output,
         dialect,
@@ -302,7 +317,7 @@ async fn open_sink(
         options.debug,
         options.transaction,
         ctrl_c.interrupt(),
-        activity,
+        report,
     )
     .await
 }

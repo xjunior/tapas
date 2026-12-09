@@ -1,6 +1,5 @@
 //! Writes the sample into a target database.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -13,7 +12,6 @@ use super::sink::{
 use crate::db::session::{Refusal, Unwritten};
 use crate::db::{Dialect, Endpoint, Session, Side};
 use crate::interrupt::{Interrupt, Interrupted};
-use crate::progress::activity::Activity;
 use crate::report::{self, At, Note, ParsingUrl, Purpose, Step};
 use crate::sql;
 
@@ -96,8 +94,8 @@ impl Target {
     /// Connects to the `dialect` database at `url`, which `place` names in errors, starts a
     /// transaction, and starts the task that runs the INSERTs into `tables`. With `debug`, a
     /// refused statement shows in full in the error. When `interrupt` fires, it finishes the
-    /// statement it runs, rolls back and stops. The task tells `activity`, when there is one, what
-    /// it does. Returns the target and the sender to send statements through.
+    /// statement it runs, rolls back and stops. The task tells `report` what it does. Returns the
+    /// target and the sender to send statements through.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn connect(
         url: &str,
@@ -107,7 +105,7 @@ impl Target {
         debug: bool,
         transaction: Transaction,
         mut interrupt: Interrupt,
-        activity: Option<Arc<Activity>>,
+        report: WriterReport,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
         let mut session = Session::connect(dialect, url, Purpose::Writing).await?;
         session.start_writing().await?;
@@ -119,7 +117,6 @@ impl Target {
         };
 
         let (sender, mut receiver) = mpsc::channel::<Message>(QUEUE);
-        let report = WriterReport { activity };
         report.commits(transaction.into());
         let stop = Stop::default();
         let task = tokio::spawn({
@@ -147,7 +144,7 @@ impl Target {
                             Message::Statement(statement) => statement,
                             Message::Checkpoint(checkpoint) => {
                                 if transaction == Transaction::Table {
-                                    report.committing();
+                                    report.committing(receiver.len());
                                     let commit = session
                                         .commit_and_begin(|| place.committing(&checkpoint))
                                         .await;
@@ -223,7 +220,7 @@ impl Target {
         let (mut session, active) = written?;
         match outcome {
             Outcome::Keep => {
-                self.report.committing();
+                self.report.committing(0);
                 let idle = Note::Idle(active.elapsed());
                 if let Err(error) = session.commit(&self.footer).await {
                     return Err(report::note(error, idle));
