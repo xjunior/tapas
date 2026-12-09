@@ -129,7 +129,7 @@ impl<'query> Batcher<'query> {
     /// says so while it does.
     async fn queue(&self, statement: Statement) -> Result<()> {
         let context = self.context;
-        let message = match context.output.try_send(Message::Statement(statement)) {
+        let message = match context.outbox.queue.try_send(Message::Statement(statement)) {
             Ok(()) => {
                 context.report_queue();
                 return Ok(());
@@ -142,7 +142,7 @@ impl<'query> Batcher<'query> {
         }
         context.report_queue();
         let blocked = Instant::now();
-        let sent = context.output.send(message).await;
+        let sent = context.outbox.queue.send(message).await;
         self.writer_wait.record(blocked.elapsed());
         if let Some(ticket) = self.ticket {
             ticket.waits_for_writer(false);
@@ -241,7 +241,7 @@ fn build_statement(
     // A named sampler's keys come from every row it returned, even rows another sampler of the
     // table already wrote.
     if let Some(named) = &keep.named {
-        let mut state = lock(&context.named[named.name]);
+        let mut state = lock(&context.memory.named[named.name]);
         for row in &batch {
             for column in &named.columns {
                 let keys = state
@@ -256,7 +256,7 @@ fn build_statement(
     let returned = batch.len() as u64;
     let mut rows = {
         let dedupe = context.plan.tables[table].dedupe;
-        let mut state = lock(&context.tables[table]);
+        let mut state = lock(&context.memory.tables[table]);
         let mut rows = Vec::with_capacity(batch.len());
         for row in batch {
             if dedupe && !state.seen.insert(identity_hash(&row, &keep.identity)) {
@@ -278,13 +278,14 @@ fn build_statement(
     if let Some(board) = &context.board {
         board.wrote(index, returned, rows.len() as u64);
     }
-    if let Err(written) = context.row_cap.add(rows.len() as u64) {
+    if let Err(written) = context.outbox.cap.add(rows.len() as u64) {
         let max = context
             .options
             .max_rows
             .expect("only a run with a cap goes over it");
         // Only on the way out, so locking each table here costs nothing on the hot path.
         let counts: BTreeMap<&str, u64> = context
+            .memory
             .tables
             .iter()
             .map(|(name, state)| (name.as_str(), lock(state).rows))

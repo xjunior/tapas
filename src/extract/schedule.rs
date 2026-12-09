@@ -27,7 +27,8 @@ pub(super) fn send_checkpoint(
     finished: Vec<String>,
 ) -> Result<()> {
     match context
-        .output
+        .outbox
+        .queue
         .try_send(Message::Checkpoint(Checkpoint::Tables(finished)))
     {
         Ok(()) => {
@@ -35,7 +36,7 @@ pub(super) fn send_checkpoint(
             Ok(())
         }
         Err(TrySendError::Full(checkpoint)) => {
-            let output = context.output.clone();
+            let output = context.outbox.queue.clone();
             let activity = context
                 .board
                 .as_ref()
@@ -210,7 +211,7 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
 fn cycle_rows(context: &Extraction, members: &[String]) -> u64 {
     members
         .iter()
-        .map(|table| lock(&context.tables[table]).rows)
+        .map(|table| lock(&context.memory.tables[table]).rows)
         .sum()
 }
 
@@ -239,9 +240,9 @@ fn current_deps(
                     allowed: Allowed::AnyValue,
                 };
             }
-            let state = match context.named.get(&parent.table) {
+            let state = match context.memory.named.get(&parent.table) {
                 Some(named) => lock(named),
-                None => lock(&context.tables[&parent.table]),
+                None => lock(&context.memory.tables[&parent.table]),
             };
             let keys = &state.keys[&parent.columns];
             let from = match cursors.as_deref_mut() {
@@ -280,7 +281,7 @@ fn skip_requested(context: &Extraction, sampler: &Sampler, deps: &mut [Dep]) {
     ] = deps
     {
         let asked = mem::take(values);
-        let mut requested = lock(&context.requested);
+        let mut requested = lock(&context.memory.requested);
         *values = requested.unasked(&sampler.table, columns, asked);
     }
 }

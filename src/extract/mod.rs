@@ -7,7 +7,7 @@ mod query;
 mod schedule;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use self::cap::RowCap;
-use self::memory::{Requested, TableState};
+use self::memory::KeyMemory;
 use self::schedule::{Job, Started, send_checkpoint, start_ready};
 use crate::db::source::Source;
 use crate::lock::lock;
@@ -32,7 +32,7 @@ use self::batch::{Batcher, remember, row_hash};
 #[cfg(test)]
 use self::cap::too_many_rows;
 #[cfg(test)]
-use self::memory::KeySet;
+use self::memory::{KeySet, Requested};
 #[cfg(test)]
 use self::query::{Timing, WriterWait, query_line};
 #[cfg(test)]
@@ -41,9 +41,35 @@ use crate::config::Columns;
 use crate::plan::SamplerId;
 #[cfg(test)]
 use crate::sql::Kind;
-// The tests below still call it by its old name.
+// The tests below still build it by its old name, before the keys are read.
 #[cfg(test)]
-type Shared = Extraction;
+struct Shared;
+
+#[cfg(test)]
+impl Shared {
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "a bridge until the tests build an Extraction"
+    )]
+    fn new(
+        plan: Plan,
+        source: Source,
+        options: Options,
+        sanitizer: Sanitizer,
+        output: mpsc::Sender<Message>,
+        board: Option<Arc<Board>>,
+    ) -> Extraction {
+        Extraction::new(
+            plan,
+            source,
+            options,
+            sanitizer,
+            output,
+            board,
+            HashMap::new(),
+        )
+    }
+}
 
 /// How a run goes: how it splits its queries and statements, where fake values start from, and
 /// what a target database does with the statements.
@@ -92,25 +118,31 @@ impl Default for Options {
     }
 }
 
-// A run's state, shared through an `Arc` because every sampler and query runs in its own spawned
-// task, which can't borrow from `extract`.
+/// A run's state, built once the primary keys are read. Shared through an `Arc`, because every
+/// sampler and query runs in its own spawned task, which can't borrow from `extract`.
 struct Extraction {
     plan: Plan,
     source: Source,
     options: Options,
-    output: mpsc::Sender<Message>,
     sanitizer: Sanitizer,
-    tables: HashMap<String, Mutex<TableState>>,
-    /// Keys of named samplers' own rows; only `keys` is used.
-    named: HashMap<String, Mutex<TableState>>,
-    requested: Mutex<Requested>,
-    /// The primary key columns of each table that drops duplicate rows.
+    /// The primary key columns of each table that drops duplicate rows, or of every table when
+    /// an INSERT updates the rows it clashes with.
     primary_keys: HashMap<String, Vec<String>>,
-    row_cap: RowCap,
+    /// What the run remembers between queries.
+    memory: KeyMemory,
+    /// Where statements go, and the cap on the rows they hold.
+    outbox: Outbox,
     /// Where to count each sampler's progress, when something shows it.
     board: Option<Arc<Board>>,
     started: Instant,
     progress: Arc<Progress>,
+}
+
+/// Where a run's statements go, and the cap on the rows they hold.
+struct Outbox {
+    /// The writer's queue.
+    queue: mpsc::Sender<Message>,
+    cap: RowCap,
 }
 
 impl Extraction {
@@ -119,14 +151,47 @@ impl Extraction {
     /// does too.
     fn report_queue(&self) {
         if let Some(board) = &self.board {
-            let capacity = self.output.max_capacity();
+            let queue = &self.outbox.queue;
+            let capacity = queue.max_capacity();
             board
                 .activity()
-                .set_writer_queue(capacity - self.output.capacity(), capacity);
+                .set_writer_queue(capacity - queue.capacity(), capacity);
         }
     }
 
-    /// Starts a run with no rows written.
+    /// Reads the primary keys the run needs, then starts it with no rows written. Its clock
+    /// starts before the keys are read.
+    async fn start(
+        plan: Plan,
+        source: Source,
+        options: Options,
+        sanitizer: Sanitizer,
+        output: mpsc::Sender<Message>,
+        board: Option<Arc<Board>>,
+    ) -> Result<Self> {
+        let started = Instant::now();
+        if let Some(board) = &board {
+            board.activity().set_phase(Phase::ReadingKeys);
+        }
+        let primary_keys = primary_keys(&plan, &source, options.on_conflict).await?;
+        if let Some(board) = &board {
+            board.activity().set_phase(Phase::Extracting);
+        }
+        Ok(Self {
+            started,
+            ..Self::new(
+                plan,
+                source,
+                options,
+                sanitizer,
+                output,
+                board,
+                primary_keys,
+            )
+        })
+    }
+
+    /// Starts a run with no rows written, which reads `primary_keys`.
     fn new(
         plan: Plan,
         source: Source,
@@ -134,37 +199,22 @@ impl Extraction {
         sanitizer: Sanitizer,
         output: mpsc::Sender<Message>,
         board: Option<Arc<Board>>,
+        primary_keys: HashMap<String, Vec<String>>,
     ) -> Self {
-        let tables = plan
-            .tables
-            .iter()
-            .map(|(name, table)| {
-                let state = TableState::new_with_keys(&table.keep);
-                (name.clone(), Mutex::new(state))
-            })
-            .collect();
-        let named = plan
-            .named_keep
-            .iter()
-            .map(|(name, columns)| {
-                let state = TableState::new_with_keys(columns);
-                (name.clone(), Mutex::new(state))
-            })
-            .collect();
         Self {
+            memory: KeyMemory::new(&plan),
+            outbox: Outbox {
+                queue: output,
+                cap: RowCap::new(options.max_rows),
+            },
             plan,
-            named,
-            requested: Mutex::default(),
-            primary_keys: HashMap::new(),
             source,
             options,
-            output,
             sanitizer,
-            tables,
-            row_cap: RowCap::new(options.max_rows),
+            primary_keys,
+            board,
             started: Instant::now(),
             progress: Arc::new(Progress::default()),
-            board,
         }
     }
 }
@@ -183,15 +233,7 @@ pub async fn extract(
     output: mpsc::Sender<Message>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
-    let mut context = Extraction::new(plan, source, options, sanitizer, output, board);
-    if let Some(board) = &context.board {
-        board.activity().set_phase(Phase::ReadingKeys);
-    }
-    context.primary_keys =
-        primary_keys(&context.plan, &context.source, context.options.on_conflict).await?;
-    if let Some(board) = &context.board {
-        board.activity().set_phase(Phase::Extracting);
-    }
+    let context = Extraction::start(plan, source, options, sanitizer, output, board).await?;
     let context = Arc::new(context);
     let started = context.started;
     let progress = Arc::clone(&context.progress);
@@ -245,7 +287,7 @@ pub async fn extract(
             Job::Checkpoint => continue,
         };
         for &table in &finished_tables {
-            let rows = lock(&context.tables[table]).rows;
+            let rows = lock(&context.memory.tables[table]).rows;
             log(&context, &format!("{table}: done, {rows} rows"));
             done.insert(table);
         }
@@ -256,7 +298,7 @@ pub async fn extract(
     }
 
     let mut rows = BTreeMap::new();
-    for (name, state) in &context.tables {
+    for (name, state) in &context.memory.tables {
         rows.insert(name.clone(), lock(state).rows);
     }
     Ok(rows)

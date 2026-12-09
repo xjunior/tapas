@@ -1,12 +1,52 @@
 //! What a run remembers between queries: the values each table's children need, the rows a
 //! table already has, and the values each query already asked for.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
 
 use hashbrown::{HashTable, hash_table};
 use xxhash_rust::xxh3;
 
 use crate::config::Columns;
+use crate::plan::Plan;
+
+/// What a run remembers between queries: per table, the values its children need and the rows it
+/// already has; per named sampler, the values of its own rows; and the values each query already
+/// asked for.
+pub(super) struct KeyMemory {
+    pub(super) tables: HashMap<String, Mutex<TableState>>,
+    /// Keys of named samplers' own rows; only `keys` is used.
+    pub(super) named: HashMap<String, Mutex<TableState>>,
+    pub(super) requested: Mutex<Requested>,
+}
+
+impl KeyMemory {
+    /// Starts with nothing remembered, ready to keep the columns that `plan` says children read.
+    #[must_use]
+    pub(super) fn new(plan: &Plan) -> Self {
+        let tables = plan
+            .tables
+            .iter()
+            .map(|(name, table)| {
+                let state = TableState::new_with_keys(&table.keep);
+                (name.clone(), Mutex::new(state))
+            })
+            .collect();
+        let named = plan
+            .named_keep
+            .iter()
+            .map(|(name, columns)| {
+                let state = TableState::new_with_keys(columns);
+                (name.clone(), Mutex::new(state))
+            })
+            .collect();
+        Self {
+            tables,
+            named,
+            requested: Mutex::default(),
+        }
+    }
+}
 
 /// The distinct values of one kept column, in the order they were found, so a cycle can ask for
 /// just the values found since its last round.
