@@ -126,8 +126,9 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `progress/activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `progress/heartbeat` | Tracks what is in flight and prints a line about it every minute. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. `view.rs` draws the header and the tab row, then the current tab's body: `activity_view.rs` or `tables_view.rs`. |
-| `run` | Picks MySQL or Postgres from the URLs, refuses a target of another kind, and wires the source, the plan, the extraction and the output together. It has one small function per subcommand: `init_config`, `sanitize_command`, and `validate_command`, `plan_command` and `run_command`, after `load_plan` reads the configs. |
-| `main`, `cli` | The binary only. `cli` defines the subcommands and the options each takes, and fills in `run` when none is given. `main` hands the parsed arguments to `run`'s functions. |
+| `command` | One file per subcommand: `run.rs`, `plan.rs`, `validate.rs`, `sanitize.rs` and `init.rs`. Each command opens its source once with `Source::open`, reads the schema at most once, and returns what it has to say. A `check` at the top of each file refuses what the config and the URLs can tell before anything is read; `run.rs`'s check also refuses a target of another kind, or the source itself, and every caller of `command::run` goes through it. `prepared.rs` reads the configs and the foreign keys the plan follows, and keeps that source open for the command's next steps. `dispatch.rs` runs the subcommand the command line names and prints its report. |
+| `cli` | Defines the subcommands and the options each takes, fills in `run` when none is given, and checks how the flags combine, such as `--explain` without `--source`. |
+| `main` | The binary: parses the arguments and hands them to `command::dispatch`. |
 
 The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `fake`, `since`, `advice` and `report`, and in
 `db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
@@ -135,7 +136,7 @@ still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io
 their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
 however the path is written: `crate::extract`, `use crate::{extract, output}`, `super::` up to the root, or an alias
 such as `use crate as root`. It fails on an I/O module and on what `lib.rs` re-exports from one, such as
-`crate::Options` or `crate::run_command`, while `crate::Plan` passes. It also fails on `tokio`, `mysql_async`,
+`crate::Options` or `crate::Output`, while `crate::Plan` passes. It also fails on `tokio`, `mysql_async`,
 `tokio_postgres`, `ratatui` or `.await` anywhere in the code, and when a listed file, folder or module doesn't exist.
 Inside `db`, the pure files may use `Dialect` and `Endpoint` but not reach `Source`, `Session` or a database's
 `connect`, `rows`, `catalog` or `pool`. A second test, `only_db_names_a_database`, fails when code outside `src/db/`
@@ -280,7 +281,7 @@ tapas needs no list of types: arrays, enums and `jsonb` work too. Source connect
 
 ### Errors
 
-`main` prints an error with `report::render`, never with `{:?}`. An error says where it happened, its causes once
+`command::dispatch` prints an error with `report::render`, never with `{:?}`. An error says where it happened, its causes once
 each, and hints.
 
 - **Where.** Wrap a database call with `.at(|| At { side, endpoint, step })` (`report::AtExt`), or `Source::at` and the
