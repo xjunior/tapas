@@ -588,11 +588,7 @@ pub struct ParsingUrl(pub Side);
 
 impl Display for ParsingUrl {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let flag = match self.0 {
-            Side::Source => "--source",
-            Side::Target => "--target",
-        };
-        write!(f, "parsing the {flag} URL")
+        write!(f, "parsing {} URL", self.0)
     }
 }
 
@@ -1561,7 +1557,7 @@ mod tests {
             anyhow!("URL parse error: invalid port number").context(ParsingUrl(Side::Source));
         assert_eq!(
             render(&error, Values::Hidden),
-            "Error: parsing the --source URL\n\nCaused by:\n    URL parse error: invalid port \
+            "Error: parsing the source URL\n\nCaused by:\n    URL parse error: invalid port \
              number\n\nhint: percent-encode special characters in the user and password (@ as \
              %40, / as %2F, # as %23, ? as %3F)"
         );

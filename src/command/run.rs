@@ -34,9 +34,9 @@ use crate::tui::Tui;
 /// with fakes a re-run would change.
 fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
     plan.check_since()?;
-    let dialect = dialect_of(source_url, "source")?;
+    let dialect = dialect_of(source_url, Side::Source)?;
     if let Output::Database(target_url) = output {
-        let target = dialect_of(target_url, "target")?;
+        let target = dialect_of(target_url, Side::Target)?;
         if target != dialect {
             bail!(
                 "the source is {dialect} and the target is {target}; tapas only writes into a \

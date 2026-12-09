@@ -9,6 +9,11 @@ use super::Dialect;
 use super::{mysql, postgres};
 
 /// Which side of a run a database is on.
+///
+/// This is the one place that names a side. It shows as `the source` or `the target`, which is
+/// also how a message names its URL: `the target URL`, true whether the URL came from the option
+/// or from its environment variable. [`Side::flag`] names both, for a hint that says where to
+/// change it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     /// The database tapas reads.
@@ -156,11 +161,11 @@ impl Display for Endpoint {
     }
 }
 
-/// Returns the dialect of the database at `url`, the `what` URL, or says which schemes work.
-pub(crate) fn dialect_of(url: &str, what: &str) -> Result<Dialect> {
+/// Returns the dialect of the database at `url`, the URL of `side`, or says which schemes work.
+pub(crate) fn dialect_of(url: &str, side: Side) -> Result<Dialect> {
     match Dialect::from_url(url) {
         Some(dialect) => Ok(dialect),
-        None => bail!("the {what} URL must start with mysql:// or postgres://"),
+        None => bail!("{side} URL must start with mysql:// or postgres://"),
     }
 }
 

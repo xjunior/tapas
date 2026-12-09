@@ -10,7 +10,7 @@ use super::prepared::Prepared;
 use crate::advice::explain::{Scan, report};
 use crate::advice::lint::schema_warnings;
 use crate::db::endpoint::dialect_of;
-use crate::db::{Dialect, Source};
+use crate::db::{Dialect, Side, Source};
 use crate::plan::Plan;
 use crate::schema::Schema;
 
@@ -176,7 +176,7 @@ pub async fn plan_command(
     connections: usize,
 ) -> Result<Planned, Unfinished> {
     let dialect = match source {
-        Some(url) => dialect_of(url, "source")?,
+        Some(url) => dialect_of(url, Side::Source)?,
         None => Dialect::default(),
     };
     let mut said = String::new();

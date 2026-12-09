@@ -856,6 +856,46 @@ fn a_refused_sanitize_target_is_named_with_its_endpoint_and_step() {
 }
 
 #[test]
+fn a_target_url_is_named_the_same_from_the_flag_and_from_the_environment() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("sanitize-url.yml");
+    fs::write(&config, "sanitize:\n  columns:\n    email: { value: x }\n")
+        .expect("writes a config");
+    let sanitize = [
+        "sanitize",
+        config.to_str().expect("the path is UTF-8"),
+        "--dry-run",
+    ];
+    for (url, expected) in [
+        (
+            "http://127.0.0.1:1/shop",
+            "Error: the target URL must start with mysql:// or postgres://\n",
+        ),
+        (
+            "mysql://u:s3ntinel@127.0.0.1:port/shop",
+            "Error: parsing the target URL\n",
+        ),
+    ] {
+        let from_flag = tapas_command()
+            .args(sanitize)
+            .args(["--target", url])
+            .output();
+        let from_environment = tapas_command()
+            .args(sanitize)
+            .env("TAPAS_TARGET_URL", url)
+            .output();
+        for output in [from_flag, from_environment] {
+            let output = output.expect("the tapas binary runs");
+            assert!(!output.status.success(), "{url} is refused");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.starts_with(expected), "{url}: {stderr}");
+            assert!(!stderr.contains("s3ntinel"), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn a_sql_file_in_a_missing_folder_says_so() {
     let dir = env::temp_dir().join("tapas-cli-tests");
     fs::create_dir_all(&dir).expect("the scratch directory is made");
