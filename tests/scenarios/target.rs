@@ -142,16 +142,23 @@ const TARGET_IS_SOURCE: &str =
 
 /// The pairs of URLs that reach the database `name` on the test server at `base` through two
 /// spellings of its host, when it is on this machine: its address and its name, in either letter
-/// case, with a trailing dot, and over IPv6 where the server listens on it.
+/// case, with a trailing dot, and over IPv6 where the server listens on it. A server elsewhere has
+/// none, which fails under CI.
 fn loopback_spellings<D: Database>(base: &str, name: &str) -> Result<Vec<(String, String)>> {
     let server = base.rsplit('@').next().expect("the URL has a host");
     let credentials = base.strip_suffix(server).expect("the URL ends in its host");
-    let Some((host, port)) = server.rsplit_once(':') else {
+    let local = server
+        .rsplit_once(':')
+        .filter(|(host, _)| ["127.0.0.1", "localhost"].contains(host));
+    let Some((_, port)) = local else {
+        // Skipping these under CI would leave the check of two connected servers untested.
+        assert!(
+            env::var_os("CI").is_none(),
+            "the test server must be at 127.0.0.1 or localhost, with its port, in CI: {server}"
+        );
+        eprintln!("the test server isn't on this machine, skipping its other spellings");
         return Ok(Vec::new());
     };
-    if !["127.0.0.1", "localhost"].contains(&host) {
-        return Ok(Vec::new());
-    }
     let at = |host: &str| format!("{credentials}{host}:{port}/{name}");
     let mut pairs = vec![
         (at("127.0.0.1"), at("localhost")),
