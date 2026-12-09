@@ -21,4 +21,5 @@ Keep documentation concise, direct and clear: say what a reader needs, once, and
 ## Commits and PRs
 - Commit subject: Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, …), in the imperative, 72 characters or fewer. The body says why, not a list of every file.
 - A PR lands as one squashed commit, and the changelog leaves out `refactor:`, `test:`, `docs:` and `chore:`. So don't hide a fix in a `refactor:` PR: give it a PR of its own. When a PR holds several fixes or features, its description lists each subject for the squash commit's body.
+- A change that makes a config or command line that ran before refuse to start is breaking: mark it `!` or give it a `BREAKING CHANGE:` footer, even when what it ran before was wrong.
 - PR description: what changed and why, how it was tested, and anything a reviewer should decide. Leave out what the diff already shows.
