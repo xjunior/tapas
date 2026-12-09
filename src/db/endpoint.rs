@@ -1,6 +1,7 @@
 //! Where a database is, read from its URL without the user or password, and which side of a run
 //! it is on.
 
+use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
 
 use anyhow::{Result, bail};
@@ -51,16 +52,47 @@ pub struct Endpoint {
     address: Option<Address>,
 }
 
-/// Where a server is, as each database's `connect.rs` reads it from a URL.
+/// Where a database is, as each database's `connect.rs` reads it from a URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Address {
+    /// The first host the URL names, which is the one shown.
     pub(super) host: String,
     pub(super) port: u16,
+    /// The hosts a URL lists after the first, for a database that tries them in turn.
+    pub(super) fallbacks: Vec<Server>,
     /// The database the URL names.
     pub(super) database: Option<String>,
     /// The database Postgres connects to when the URL names none: the user's name. Only compared,
     /// never shown.
     pub(super) implied_database: Option<String>,
+}
+
+/// A host and the port a server listens on there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Server {
+    pub(super) host: String,
+    pub(super) port: u16,
+}
+
+/// Returns `host` as a name lookup reads it: without letter case, or the dot that ends a full
+/// name. A socket's path stays as it is.
+fn canonical_host(host: &str) -> String {
+    if host.starts_with('/') {
+        return host.to_string();
+    }
+    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
+}
+
+impl Address {
+    /// The servers the URL names, each host as a name lookup reads it, in an order that doesn't
+    /// depend on the URL's.
+    fn servers(&self) -> BTreeSet<(String, u16)> {
+        let mut servers = BTreeSet::from([(canonical_host(&self.host), self.port)]);
+        for server in &self.fallbacks {
+            servers.insert((canonical_host(&server.host), server.port));
+        }
+        servers
+    }
 }
 
 impl Endpoint {
@@ -126,7 +158,9 @@ impl Endpoint {
         self.address.is_none()
     }
 
-    /// Returns whether `other` is the same database on the same server.
+    /// Returns whether `other` names the same database on the same servers, as far as the two
+    /// URLs tell: a host reads the same in any letter case and with a trailing dot, and a list of
+    /// hosts in any order. Two names or addresses of one server read as two servers.
     #[must_use]
     pub fn is_same_database(&self, other: &Endpoint) -> bool {
         let (Some(first), Some(second)) = (&self.address, &other.address) else {
@@ -139,8 +173,7 @@ impl Endpoint {
                 .or_else(|| address.implied_database.clone())
         };
         self.dialect == other.dialect
-            && first.host == second.host
-            && first.port == second.port
+            && first.servers() == second.servers()
             && database(first) == database(second)
     }
 }
@@ -169,7 +202,8 @@ pub(crate) fn dialect_of(url: &str, side: Side) -> Result<Dialect> {
     }
 }
 
-/// Returns whether two URLs point at the same database on the same server.
+/// Returns whether two URLs name the same database on the same servers, like
+/// [`Endpoint::is_same_database`].
 #[must_use]
 pub(crate) fn same_database(first: &str, second: &str) -> bool {
     match (Endpoint::parse(first), Endpoint::parse(second)) {
@@ -281,6 +315,49 @@ mod tests {
         assert!(
             !same_database("not a url", "not a url"),
             "URLs that don't parse fail later, with their own error"
+        );
+    }
+
+    #[test]
+    fn same_database_reads_a_host_without_letter_case_or_a_trailing_dot() {
+        assert!(same_database(
+            "mysql://DB.Internal/shop",
+            "mysql://db.internal/shop"
+        ));
+        assert!(same_database(
+            "mysql://db.internal./shop",
+            "mysql://db.internal/shop"
+        ));
+        assert!(same_database(
+            "postgres://LOCALHOST./shop",
+            "postgres://localhost/shop"
+        ));
+        assert!(
+            !same_database("mysql://db1/shop", "mysql://db2/shop"),
+            "the same name on another server is another database"
+        );
+        assert!(
+            !same_database("mysql://db/shop", "mysql://db/SHOP"),
+            "only the host is read without letter case"
+        );
+    }
+
+    #[test]
+    fn same_database_takes_the_hosts_of_a_postgres_url_in_any_order() {
+        assert!(same_database(
+            "postgres://a:5433,b:5434/shop",
+            "postgres://B:5434,a.:5433/shop"
+        ));
+        assert!(
+            !same_database(
+                "postgres://a:5433,b:5434/shop",
+                "postgres://a:5434,b:5433/shop"
+            ),
+            "each host keeps its own port"
+        );
+        assert!(
+            !same_database("postgres://a,b/shop", "postgres://a/shop"),
+            "a URL that lists another server may reach it"
         );
     }
 

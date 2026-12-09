@@ -30,6 +30,9 @@ impl Syntax for MySql {
          ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME \
          WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' \
          ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION";
+    // The server's own id, which a copy of its data directory would share, so also the machine
+    // and the port it listens on.
+    const IDENTITY_QUERY: &'static str = "SELECT @@server_uuid, @@hostname, @@port, DATABASE()";
     const COLUMNS_QUERY: (&'static [u8], &'static [u8]) = (
         b"SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH \
           FROM information_schema.COLUMNS \

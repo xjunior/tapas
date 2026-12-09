@@ -33,6 +33,7 @@ pub(in crate::db) fn address(url: &str) -> Option<Address> {
     Some(Address {
         host: options.ip_or_hostname().to_string(),
         port: options.tcp_port(),
+        fallbacks: Vec::new(),
         database: options.db_name().map(str::to_string),
         implied_database: None,
     })

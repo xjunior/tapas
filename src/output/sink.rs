@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use super::file::SqlFile;
 use super::target::{Target, TargetPlace};
-use crate::db::{Dialect, Endpoint};
+use crate::db::{Endpoint, Source};
 use crate::interrupt::Interrupt;
 use crate::plan::SamplerId;
 use crate::progress::activity::{Activity, Commits};
@@ -224,7 +224,9 @@ pub enum Sink {
 }
 
 impl Sink {
-    /// Opens `output` for the INSERTs into `tables`, written in `dialect`. `sampler_tables` holds
+    /// Opens `output` for the INSERTs into `tables` that `source` reads, written in its dialect.
+    /// A target database that turns out to be the source's own is refused before anything is
+    /// written to it. `sampler_tables` holds
     /// the table of each sampler, by index into `Plan::samplers`, which a target's errors name.
     /// With `debug`, a statement the target refuses shows in full in the error. A target database
     /// commits as `transaction` says, and stops and rolls back what it hasn't committed when
@@ -233,7 +235,7 @@ impl Sink {
     #[allow(clippy::too_many_arguments)]
     pub async fn open(
         output: &Output,
-        dialect: Dialect,
+        source: &Source,
         tables: &[&str],
         sampler_tables: &[&str],
         debug: bool,
@@ -243,14 +245,14 @@ impl Sink {
     ) -> Result<(Self, mpsc::Sender<Message>)> {
         Ok(match output {
             Output::File(path) => {
-                let (file, sender) = SqlFile::create(path, dialect, tables, report)?;
+                let (file, sender) = SqlFile::create(path, source.dialect(), tables, report)?;
                 (Sink::File(file), sender)
             }
             Output::Database(url) => {
                 let place = TargetPlace::try_new(url, sampler_tables)?;
                 let (target, sender) = Target::connect(
                     url,
-                    dialect,
+                    source,
                     place,
                     tables,
                     debug,

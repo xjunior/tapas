@@ -40,6 +40,11 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   holds its locks for the whole run.
 - Source and target must be the same kind of database. A MySQL source writes MySQL SQL and a Postgres source writes
   Postgres SQL. tapas refuses a target of the other kind.
+- tapas [refuses a target that is the source](cli.md#--target), but it can only tell one server from another. A
+  target that replicates to the source, or shares its storage, such as the primary of a replica you read, passes
+  the check, and what tapas writes there reaches the source. A server that won't say what it is fails the run, since
+  tapas can't tell it from the source: MySQL must answer `SELECT @@server_uuid, @@hostname, @@port`, and Postgres
+  `SELECT pg_postmaster_start_time()`, which any user may run.
 - tapas handles one Postgres schema, the connection's current one. See [`--source`](cli.md#--source) to pick it.
 - A Postgres target needs to set `session_replication_role`, which takes a superuser or a grant. See
   [`--target`](cli.md#--target).

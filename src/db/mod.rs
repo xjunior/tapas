@@ -3,6 +3,7 @@
 pub(crate) mod dialect;
 pub(crate) mod endpoint;
 pub(crate) mod errors;
+pub(crate) mod identity;
 pub(crate) mod mysql;
 pub(crate) mod postgres;
 pub(crate) mod session;

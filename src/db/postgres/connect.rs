@@ -14,7 +14,7 @@ use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::Pool;
-use crate::db::endpoint::Address;
+use crate::db::endpoint::{Address, Server};
 use crate::db::timeouts::{CONNECT_TIMEOUT, KEEPALIVE_IDLE};
 use crate::db::{Endpoint, Side};
 use crate::lock::lock;
@@ -46,15 +46,29 @@ fn config(url: &str) -> Result<Config> {
 /// Reads where the server at `url` is, or nothing when the URL doesn't parse.
 pub(in crate::db) fn address(url: &str) -> Option<Address> {
     let config = config(url).ok()?;
-    let host = match config.get_hosts().first() {
-        Some(Host::Tcp(name)) => name.clone(),
-        #[cfg(unix)]
-        Some(Host::Unix(path)) => path.display().to_string(),
-        None => "localhost".to_string(),
+    // One port for every host, or one for each.
+    let ports = config.get_ports();
+    let port = |index: usize| {
+        let port = ports.get(index).or(ports.first());
+        port.copied().unwrap_or(5432)
     };
+    let hosts = config.get_hosts().iter().enumerate();
+    let mut servers = hosts.map(|(index, host)| Server {
+        host: match host {
+            Host::Tcp(name) => name.clone(),
+            #[cfg(unix)]
+            Host::Unix(path) => path.display().to_string(),
+        },
+        port: port(index),
+    });
+    let first = servers.next().unwrap_or_else(|| Server {
+        host: "localhost".to_string(),
+        port: port(0),
+    });
     Some(Address {
-        host,
-        port: config.get_ports().first().copied().unwrap_or(5432),
+        host: first.host,
+        port: first.port,
+        fallbacks: servers.collect(),
         database: config.get_dbname().map(str::to_string),
         implied_database: config.get_user().map(str::to_string),
     })

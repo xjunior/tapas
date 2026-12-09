@@ -76,6 +76,8 @@ pub trait Database: Sized {
     const ADMIN_DATABASE: &'static str;
     /// What the database's error says when it refuses a user's password.
     const WRONG_PASSWORD: &'static str;
+    /// Whether a URL can name its server by an IPv6 address, like `[::1]`.
+    const IPV6_HOSTS: bool;
     /// The session timeout tapas sets on this database for a long run, as `docs/tuning.md` lists
     /// it.
     const LONG_RUN_SETTING: SessionSetting;
@@ -90,6 +92,10 @@ pub trait Database: Sized {
     /// The other ways a URL names the database `name` on the server at `base`, besides
     /// `{base}/{name}`: each is that same database, as this kind of server reads its URLs.
     fn other_spellings(base: &str, name: &str) -> Vec<String>;
+
+    /// Two URLs of the database `name` that list the servers `first`, which starts with the scheme
+    /// and the user, and `second` in opposite orders; nothing where a URL names one server only.
+    fn reordered_hosts(first: &str, second: &str, name: &str) -> Option<(String, String)>;
 
     /// Connects to the database at `url`.
     async fn connect(url: &str) -> Result<Self>;

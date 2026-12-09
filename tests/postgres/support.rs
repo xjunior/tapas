@@ -232,6 +232,7 @@ impl Database for Postgres {
         ("12", "holds bits, but `12` isn't made of 0s and 1s"),
         ("inf", "holds bits, but `inf` isn't made of 0s and 1s"),
     ];
+    const IPV6_HOSTS: bool = true;
 
     fn url() -> Option<String> {
         url()
@@ -252,6 +253,14 @@ impl Database for Postgres {
             // Without a database, Postgres connects to the one named after the user.
             format!("{scheme}://{name}@{server}"),
         ]
+    }
+
+    fn reordered_hosts(first: &str, second: &str, name: &str) -> Option<(String, String)> {
+        let (credentials, first) = first.rsplit_once('@').expect("the URL names a user");
+        Some((
+            format!("{credentials}@{first},{second}/{name}"),
+            format!("{credentials}@{second},{first}/{name}"),
+        ))
     }
 
     async fn connect(url: &str) -> Result<Self> {
