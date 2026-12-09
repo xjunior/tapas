@@ -1,0 +1,106 @@
+// Keeps tapas's dependencies current. docs/development.md#dependencies says what it does here.
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: ['config:recommended'],
+  automerge: false,
+  semanticCommits: 'enabled',
+  schedule: ['* 0-5 * * 1'],
+  prConcurrentLimit: 3,
+  prHourlyLimit: 2,
+  // Cargo.toml's rust-version. Renovate skips crate versions that need a newer Rust, and runs
+  // `cargo update` on this toolchain. Raise it with rust-version; CI's msrv job catches the rest.
+  constraints: {
+    rust: '1.89',
+  },
+  constraintsFiltering: 'strict',
+  // What would have caught the yanked pins: a weekly `cargo update` of the whole lock.
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ['* 0-5 * * 1'],
+  },
+  // Security updates come at once, from GitHub's alerts and from OSV (which carries RustSec).
+  vulnerabilityAlerts: {
+    enabled: true,
+    schedule: [],
+    minimumReleaseAge: null,
+    semanticCommitType: 'fix',
+    semanticCommitScope: 'deps',
+  },
+  osvVulnerabilityAlerts: true,
+  // release-please reads the squash titles: `fix` ships a release with the new binaries, `chore` doesn't.
+  packageRules: [
+    {
+      description: 'Runtime crates change the binaries, so they release.',
+      matchManagers: ['cargo'],
+      matchDepTypes: ['dependencies'],
+      semanticCommitType: 'fix',
+      semanticCommitScope: 'deps',
+    },
+    {
+      description: 'Dev-only crates never reach the binaries.',
+      matchManagers: ['cargo'],
+      matchDepTypes: ['dev-dependencies'],
+      semanticCommitType: 'chore',
+      semanticCommitScope: 'deps',
+    },
+    {
+      description: 'One PR for every minor and patch crate update. It holds runtime crates, so it releases.',
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'rust crates',
+      groupSlug: 'rust-crates',
+      semanticCommitType: 'fix',
+      semanticCommitScope: 'deps',
+    },
+    {
+      description: 'Below 1.0, Cargo treats a minor update (0.9 to 0.10) as breaking, so it gets its own PR like a major.',
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor'],
+      matchCurrentVersion: '/^0\\./',
+      groupName: null,
+    },
+    {
+      description: 'Yanks tend to come within days of a release, so wait a few before proposing one.',
+      matchManagers: ['cargo'],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      description: 'CI and the Docker base image ship nothing in the binary.',
+      matchManagers: ['github-actions', 'dockerfile'],
+      semanticCommitType: 'chore',
+      semanticCommitScope: 'deps',
+    },
+    {
+      description: 'One PR for the minor and patch updates of the GitHub Actions.',
+      matchManagers: ['github-actions'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'github actions',
+      groupSlug: 'github-actions',
+    },
+    {
+      description: "The toolchain refs are channels (stable) and the MSRV (1.89), not versions to bump.",
+      matchManagers: ['github-actions'],
+      matchPackageNames: ['dtolnay/rust-toolchain'],
+      enabled: false,
+    },
+    {
+      description: 'The constraint above follows rust-version, which moves only by hand.',
+      matchManagers: ['renovate-config'],
+      matchDepNames: ['rust'],
+      enabled: false,
+    },
+    {
+      description: 'CI tests the MySQL and Postgres versions the docs name. Moving them is a choice, not an update.',
+      matchManagers: ['github-actions'],
+      matchDepTypes: ['service'],
+      matchDepNames: ['mysql', 'postgres'],
+      enabled: false,
+    },
+    {
+      description: 'A weekly refresh of Cargo.lock. It ships no release on its own.',
+      matchUpdateTypes: ['lockFileMaintenance'],
+      semanticCommitType: 'chore',
+      semanticCommitScope: 'deps',
+    },
+  ],
+}

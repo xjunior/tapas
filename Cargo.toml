@@ -11,6 +11,13 @@ keywords = ["mysql", "postgres", "sampling", "test-data", "database"]
 categories = ["command-line-utilities", "database"]
 publish = false
 
+# Lets `cargo binstall` download the build that .github/workflows/release.yml attaches to a release.
+# On Linux it falls back from the gnu target to these static musl builds by itself.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/tapas-v{ version }-{ target }.tar.gz"
+bin-dir = "tapas-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
@@ -22,7 +29,7 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = "0.1.52"
 mysql_async = { version = "0.37.1", default-features = false, features = ["default-rustls-ring"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
