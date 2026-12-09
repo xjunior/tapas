@@ -110,15 +110,6 @@ impl TypeFamily {
             }
         }
     }
-
-    /// Whether the type holds numbers, so a text value can't fill it.
-    #[must_use]
-    pub fn is_numeric(self) -> bool {
-        match self.holds() {
-            Holds::Numbers | Holds::NumberAsBits => true,
-            Holds::Bits | Holds::Other => false,
-        }
-    }
 }
 
 /// A foreign key of the source database: the rows of `table` point at rows of `parent` through
@@ -250,10 +241,10 @@ mod tests {
     #[test]
     fn reads_column_types() {
         let id = Column::new(Dialect::MySql, "id".to_string(), "BIGINT", None);
-        assert!(id.family.is_numeric(), "{id:?}");
+        assert_eq!(id.family.holds(), Holds::Numbers, "{id:?}");
         assert_eq!(id.data_type, "bigint");
         let email = Column::new(Dialect::MySql, "email".to_string(), "varchar", Some(255));
-        assert!(!email.family.is_numeric(), "{email:?}");
+        assert_eq!(email.family.holds(), Holds::Other, "{email:?}");
         assert_eq!(email.max_chars, Some(255));
     }
 }
