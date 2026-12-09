@@ -102,8 +102,21 @@ pub struct Shared {
     /// Show the values in errors, such as every row of an INSERT the target refused. Those rows
     /// are as tapas writes them, so sanitized columns hold their replacements. `--debug=full` also
     /// logs every query as it finishes, with its rows and time.
+    // This is what a run does with it. `plan` and `validate` say what they do: see
+    // `debug_without_a_run`.
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "values")]
     pub debug: Option<DebugLevel>,
+}
+
+/// `--debug` as `plan` and `validate` describe it. They read only the source, have no target and
+/// log no queries, so the level changes nothing and [`DebugLevel`]'s values aren't listed.
+fn debug_without_a_run(debug: clap::Arg) -> clap::Arg {
+    debug
+        .help(
+            "Show the values the source quotes in an error. Without it they read as <hidden>. \
+             `--debug=full` does the same here: only `tapas run` logs its queries",
+        )
+        .hide_possible_values(true)
 }
 
 /// The option that `run` and `plan` share: how much to ask of the source.
@@ -282,6 +295,7 @@ impl RunArgs {
 
 /// The options of `tapas plan`.
 #[derive(Debug, ClapArgs)]
+#[command(mut_arg("debug", debug_without_a_run))]
 pub struct PlanArgs {
     #[command(flatten)]
     pub shared: Shared,
@@ -299,6 +313,7 @@ pub struct PlanArgs {
 
 /// The options of `tapas validate`.
 #[derive(Debug, ClapArgs)]
+#[command(mut_arg("debug", debug_without_a_run))]
 pub struct ValidateArgs {
     #[command(flatten)]
     pub shared: Shared,

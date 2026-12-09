@@ -475,6 +475,30 @@ fn transaction_help_names_the_default_of_its_own_subcommand_and_no_other() {
 }
 
 #[test]
+fn debug_help_promises_plan_and_validate_only_what_they_do() {
+    let run = option_help("run", "--debug");
+    assert!(
+        run.contains("every row of an INSERT the target refused")
+            && run.contains("`--debug=full` also logs every query"),
+        "a run has a target and logs its queries: {run}"
+    );
+    for subcommand in ["plan", "validate"] {
+        let help = option_help(subcommand, "--debug");
+        assert!(
+            help.starts_with("Show the values the source quotes in an error"),
+            "{subcommand}: {help}"
+        );
+        for of_a_run in ["target", "INSERT", "also logs", "every query"] {
+            assert!(
+                !help.contains(of_a_run),
+                "{subcommand} has no target and logs no query, but its --debug says \
+                 `{of_a_run}`: {help}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_option_of_another_subcommand_is_refused() {
     for args in [
         &["plan", "tapas.yml", "--strict"][..],
