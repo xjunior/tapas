@@ -2,6 +2,7 @@
 //! same kind, keeping every reference intact.
 
 pub(crate) mod advice;
+mod command;
 pub(crate) mod config;
 pub mod db;
 pub mod extract;
@@ -13,21 +14,20 @@ pub(crate) mod plan;
 pub mod progress;
 pub mod report;
 pub mod rewrite;
-mod run;
 pub mod sanitize;
 pub(crate) mod schema;
 pub(crate) mod since;
 pub mod sql;
 pub(crate) mod tui;
 
+pub use command::{
+    Prepared, explain, forecast, foreign_keys, init_config, lint_source, load_plan, plan_command,
+    run, run_command, run_with_board, run_with_tui, sanitize_command, validate_command,
+};
 pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::Plan;
-pub use run::{
-    Prepared, explain, forecast, foreign_keys, init_config, lint_source, load_plan, plan_command,
-    run, run_command, run_with_board, run_with_tui, sanitize_command, validate_command,
-};
 pub use schema::ForeignKey;
 pub use since::Since;
 
@@ -55,12 +55,12 @@ mod tests {
     /// The modules at the crate's root that talk to a database, a file, the terminal or the
     /// signals.
     const IO_MODULES: &[&str] = &[
+        "command",
         "extract",
         "interrupt",
         "output",
         "progress",
         "rewrite",
-        "run",
         "tui",
     ];
 

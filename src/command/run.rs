@@ -1,38 +1,23 @@
 //! Runs a whole extraction: connects to the source, extracts, and writes the output.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::path::Path;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow, bail};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use anyhow::{Result, anyhow, bail};
 
-use crate::advice::explain::{Scan, report};
-use crate::advice::init;
-use crate::advice::lint::schema_warnings;
-use crate::config::Config;
 use crate::db::Dialect;
 use crate::db::Source;
 use crate::db::endpoint::{dialect_of, same_database};
-use crate::db::{Session, Side};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::output::tables::make_ready;
-use crate::output::{
-    self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
-};
+use crate::output::{Create, Outcome, Output, OutputStopped, Sink, Transaction};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
-use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step, TwoFailures};
-use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
-use crate::sanitize::{Sanitizer, Seed, followed_columns};
-use crate::schema::ForeignKey;
-use crate::since::Since;
-use crate::sql;
+use crate::report::{self, Kept, Note, TwoFailures};
+use crate::sanitize::{Sanitizer, Seed};
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -61,98 +46,6 @@ pub async fn run(
         Screen::Off,
     )
     .await
-}
-
-/// Asks the source how it would run each query of `plan` that needs no values from a parent, and
-/// returns a report of the ones that scan a whole table, largest estimate first. It plans the
-/// queries and never runs them, so it reads no rows. Explains up to `connections` queries at once.
-///
-/// # Panics
-///
-/// Never.
-pub async fn explain(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
-    let dialect = dialect_of(source_url, "source")?;
-    let explainable = plan.explain_queries(dialect);
-    let source = Source::try_new(dialect, source_url, connections)?;
-    let explained: Result<Vec<Option<u64>>> = stream::iter(&explainable.queries)
-        .map(|query| async {
-            source
-                .explain(&query.sql)
-                .await
-                .with_context(|| format!("explaining {}", query.origin))
-        })
-        .buffered(connections.max(1))
-        .try_collect()
-        .await;
-    source.disconnect().await;
-
-    let mut scans = Vec::new();
-    for (query, rows) in explainable.queries.iter().zip(explained?) {
-        if let Some(rows) = rows {
-            scans.push(Scan {
-                origin: query.origin.clone(),
-                rows,
-                sql: String::from_utf8_lossy(&query.sql).into_owned(),
-            });
-        }
-    }
-    Ok(report(
-        explainable.queries.len(),
-        scans,
-        explainable.needing_values,
-    ))
-}
-
-/// Estimates how many rows each table adds to the sample `plan` describes, from the source's
-/// catalog statistics and, for a `since` limit on MySQL, the optimizer's estimate. Reads no rows.
-/// Returns what `tapas plan --source` prints. Explains up to `connections` queries at once.
-pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, connections)?;
-    let schema = source.schema().await;
-    // A database that can't estimate a `since` query's rows gets a forecast that's an upper bound.
-    let optimizer = if schema.is_ok() && dialect.explains() {
-        since_estimates(plan, &source, connections).await
-    } else {
-        Ok(BTreeMap::new())
-    };
-    source.disconnect().await;
-    let estimated = crate::advice::forecast::estimate(plan, &schema?, &optimizer?);
-    Ok(crate::advice::forecast::report(&estimated))
-}
-
-/// Asks `source`, which explains queries, how many rows each `since` query of `plan` that needs no values from
-/// a parent would return, by the sampler's origin. A query it has no estimate for is left out.
-async fn since_estimates(
-    plan: &Plan,
-    source: &Source,
-    connections: usize,
-) -> Result<BTreeMap<String, u64>> {
-    let windowed = |origin: &str| {
-        plan.samplers.iter().any(|sampler| {
-            sampler.origin == origin
-                && plan
-                    .since
-                    .is_some_and(|since| since.narrows(sampler.since_columns()))
-        })
-    };
-    let queries = plan.explain_queries(source.dialect()).queries;
-    let estimates: Vec<(String, Option<u64>)> = stream::iter(queries.iter())
-        .filter(|query| std::future::ready(windowed(&query.origin)))
-        .map(|query| async {
-            let rows = source
-                .estimated_rows(&query.sql)
-                .await
-                .with_context(|| format!("estimating {}", query.origin))?;
-            Ok::<_, anyhow::Error>((query.origin.clone(), rows))
-        })
-        .buffered(connections.max(1))
-        .try_collect()
-        .await?;
-    Ok(estimates
-        .into_iter()
-        .filter_map(|(origin, rows)| Some((origin, rows?)))
-        .collect())
 }
 
 /// Like [`run`], and shows a live display of the progress, which takes over the terminal until
@@ -438,224 +331,6 @@ async fn close_display(display: Option<Tui>, board: Option<&Board>, completed: b
     }
 }
 
-/// Returns the foreign keys between tables of the database at `source_url`, which
-/// [`Plan::try_new_with_foreign_keys`] turns into references.
-pub async fn foreign_keys(source_url: &str) -> Result<Vec<ForeignKey>> {
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, 1)?;
-    let keys = source.foreign_keys().await;
-    source.disconnect().await;
-    keys
-}
-
-/// Reads the tables of the database at `source_url` from its catalogs, never a row, and returns
-/// the warnings `lint::schema_warnings` finds for `plan`. `foreign_keys` are the ones the plan was
-/// made with: none when it doesn't follow them.
-pub async fn lint_source(
-    plan: &Plan,
-    source_url: &str,
-    foreign_keys: &[ForeignKey],
-) -> Result<Vec<String>> {
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, 1)?;
-    let schema = source.schema().await;
-    source.disconnect().await;
-    Ok(schema_warnings(plan, &schema?, foreign_keys))
-}
-
-/// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
-/// config for them with `init::draft`, and writes it to `output`, or to stdout without one.
-/// Returns how many tables the draft covers.
-///
-/// # Errors
-///
-/// Fails before it connects when `output` exists and `overwrite` is false, and fails when the
-/// source has no tables or the file can't be written.
-pub async fn init_config(
-    source_url: &str,
-    output: Option<&Path>,
-    overwrite: bool,
-) -> Result<usize> {
-    if let Some(path) = output
-        && !overwrite
-        && path
-            .try_exists()
-            .with_context(|| format!("looking for {}", path.display()))?
-    {
-        bail!(
-            "{} already exists; pass --force to overwrite it",
-            path.display()
-        );
-    }
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, 1)?;
-    let endpoint = source.endpoint().clone();
-    let schema = source.schema().await;
-    source.disconnect().await;
-    let schema = schema?;
-    if schema.tables.is_empty() {
-        return Err(NoTables {
-            side: Side::Source,
-            endpoint,
-            task: "sample",
-        }
-        .into());
-    }
-    let text = init::draft(&schema, dialect)?;
-    match output {
-        Some(path) => {
-            let mut options = OpenOptions::new();
-            options.write(true);
-            if overwrite {
-                options.create(true).truncate(true);
-            } else {
-                // Not `create`: a file that appeared since the check above is not overwritten.
-                options.create_new(true);
-            }
-            options
-                .open(path)
-                .and_then(|mut file| file.write_all(text.as_bytes()))
-                .with_context(|| format!("writing {}", path.display()))?;
-        }
-        None => io::stdout()
-            .write_all(text.as_bytes())
-            .context("writing the config")?,
-    }
-    Ok(schema.tables.len())
-}
-
-/// What every subcommand but `init` starts from: the plan, and the foreign keys it was made with.
-#[derive(Debug)]
-pub struct Prepared {
-    /// The plan the configs and the source's foreign keys make.
-    pub plan: Plan,
-    /// The source's foreign keys, empty when the plan doesn't follow them or can't read them.
-    pub foreign_keys: Vec<ForeignKey>,
-    /// Whether the plan follows foreign keys but there was no source to read them from.
-    pub foreign_keys_unread: bool,
-}
-
-/// Reads the configs, and the foreign keys of `source` unless they are turned off, and plans.
-///
-/// # Errors
-///
-/// Fails when a config is invalid, the source's foreign keys can't be read, or the plan has an
-/// error.
-pub async fn load_plan(
-    configs: &[String],
-    since: Option<Since>,
-    disable_foreign_keys: bool,
-    source: Option<&str>,
-) -> Result<Prepared> {
-    let config = Config::load(configs)?;
-    let mut foreign_keys = Vec::new();
-    let mut foreign_keys_unread = false;
-    if follows_foreign_keys(disable_foreign_keys, config.foreign_keys) {
-        match source {
-            Some(source) => foreign_keys = self::foreign_keys(source).await?,
-            // Only `plan` and `validate` run without a source.
-            None => foreign_keys_unread = true,
-        }
-    }
-    let plan = Plan::try_new_with_foreign_keys(config, since, &foreign_keys)?;
-    Ok(Prepared {
-        plan,
-        foreign_keys,
-        foreign_keys_unread,
-    })
-}
-
-/// Returns whether to follow the source's foreign keys: always, unless the command line or the
-/// config turns it off.
-#[must_use]
-fn follows_foreign_keys(disabled: bool, config: Option<bool>) -> bool {
-    !disabled && config.unwrap_or(true)
-}
-
-/// Prints each of `tips` to stderr as a warning.
-fn print_warnings(tips: &[String]) {
-    for tip in tips {
-        eprintln!("warning: {tip}");
-    }
-}
-
-/// Returns the error that `strict` raises for `warnings` warnings, or `None` when there are none.
-#[must_use]
-fn strict_error(warnings: usize) -> Option<String> {
-    match warnings {
-        0 => None,
-        1 => Some("--strict: 1 warning found".to_string()),
-        count => Some(format!("--strict: {count} warnings found")),
-    }
-}
-
-/// Prints the plan's warnings, and the source's schema warnings when there is a `source`, to
-/// stderr, then a summary to stdout. With `strict`, any warning is an error.
-///
-/// # Errors
-///
-/// Fails when the schema can't be read, or on a warning with `strict`.
-pub async fn validate_command(
-    prepared: &Prepared,
-    source: Option<&str>,
-    strict: bool,
-) -> Result<()> {
-    let plan = &prepared.plan;
-    let mut tips = plan.warnings();
-    if let Some(source) = source {
-        tips.extend(lint_source(plan, source, &prepared.foreign_keys).await?);
-    }
-    print_warnings(&tips);
-    if strict && let Some(error) = strict_error(tips.len()) {
-        bail!(error);
-    }
-    println!(
-        "valid: {} tables, {} samplers",
-        plan.tables.len(),
-        plan.samplers.len()
-    );
-    Ok(())
-}
-
-/// Prints the plan, written for the dialect of `source`, or MySQL without one. With a source it
-/// also prints the forecast, with `explain_queries` the ones that scan a whole table, and the schema
-/// warnings to stderr.
-///
-/// # Errors
-///
-/// Fails when the source's URL has no known scheme or the source can't be asked.
-///
-/// # Panics
-///
-/// Panics if `explain_queries` is set without a `source`.
-pub async fn plan_command(
-    prepared: &Prepared,
-    source: Option<&str>,
-    explain_queries: bool,
-    connections: usize,
-) -> Result<()> {
-    let plan = &prepared.plan;
-    let dialect = match source {
-        Some(url) => dialect_of(url, "source")?,
-        None => Dialect::default(),
-    };
-    if prepared.foreign_keys_unread {
-        println!("foreign keys: not read, since --source wasn't given");
-    }
-    print!("{}", plan.describe(dialect));
-    if explain_queries {
-        let source = source.expect("--explain needs --source");
-        println!();
-        print!("{}", explain(plan, source, connections).await?);
-    }
-    if let Some(source) = source {
-        println!();
-        print!("{}", forecast(plan, source, connections).await?);
-        print_warnings(&lint_source(plan, source, &prepared.foreign_keys).await?);
-    }
-    Ok(())
-}
-
 /// Extracts the sample into `output`, with the progress screen when `tui` is set, then prints how
 /// many rows each table got and how long the whole command took since `started`.
 ///
@@ -687,156 +362,6 @@ pub async fn run_command(
         started.elapsed().as_secs_f64()
     );
     Ok(())
-}
-
-/// What `sanitize_command` did.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SanitizeReport {
-    /// The tables it sanitized, or wrote the statements for.
-    pub tables: Vec<String>,
-    /// The tables a past run already sanitized, which this one left alone.
-    pub already_done: Vec<String>,
-}
-
-/// Sanitizes the database at `target` with the rules of `configs`: every table they cover, whole,
-/// with no sampling. `mode` says whether to run the `UPDATE`s, print them, or write them to a
-/// script. With `commit_each_table` each table commits as it finishes, and a re-run skips the
-/// tables already done; otherwise nothing commits until every table worked. Cuts a table with a
-/// whole-number primary key into slices of `slice_rows` rows.
-///
-/// # Errors
-///
-/// Fails when a config is invalid, the rules don't fit the database's columns, a statement fails,
-/// or the file can't be written.
-pub async fn sanitize_command(
-    configs: &[String],
-    target: &str,
-    mode: &Mode,
-    commit_each_table: bool,
-    slice_rows: u64,
-) -> Result<SanitizeReport> {
-    let config = Config::load_rules(configs)?;
-    let dialect = dialect_of(target, "--target")?;
-    // Read like a source, but it is the target: its errors say so.
-    let source = Source::try_new_with_side(Side::Target, dialect, target, 1)?;
-    let endpoint = source.endpoint().clone();
-    let schema = source.schema().await?;
-    let names: Vec<&str> = schema
-        .tables
-        .keys()
-        .map(String::as_str)
-        .filter(|name| *name != sql::DONE_TABLE)
-        .collect();
-    if names.is_empty() {
-        source.disconnect().await;
-        return Err(NoTables {
-            side: Side::Target,
-            endpoint,
-            task: "sanitize",
-        }
-        .into());
-    }
-    let columns = source.columns(&names).await?;
-    source.disconnect().await;
-
-    // A typo in a table's name would leave its columns unsanitized, so it stops the run.
-    for (table, rules) in &config.sanitize.tables {
-        if let Some(rule) = rules.first()
-            && !columns.contains_key(table)
-        {
-            bail!(
-                "{}: sanitize.tables.{table}: the target ({endpoint}) has no table {table}",
-                rule.file
-            );
-        }
-    }
-    let followed = followed_columns(&config.samplers, &schema.foreign_keys);
-    let sanitizer = Sanitizer::try_new_for(
-        &config.sanitize,
-        names.iter().copied(),
-        |table| {
-            followed
-                .get(table)
-                .map(|columns| columns.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        },
-        &columns,
-        dialect,
-        Seed::random(),
-    )?;
-
-    let mut session = Session::connect(dialect, target, Purpose::Sanitizing).await?;
-    let mut done = BTreeSet::new();
-    if matches!(mode, Mode::Apply { .. }) {
-        session
-            .execute(&sql::create_done_table(dialect), Step::CreatingDoneTable)
-            .await?;
-        let found = session
-            .column_of(&sql::done_tables_query(dialect), Step::ReadingDone)
-            .await?;
-        done.extend(found);
-    }
-    let mut work = Vec::new();
-    let mut already_done = Vec::new();
-    for table in sanitizer.tables() {
-        if done.contains(table) {
-            already_done.push(table.to_string());
-            continue;
-        }
-        let assignments = sanitizer.assignments(table);
-        let sets: Vec<(&str, &str)> = assignments
-            .iter()
-            .map(|assignment| (assignment.column.as_str(), assignment.expression.as_str()))
-            .collect();
-        let source_table = &schema.tables[table];
-        let key = slicing_key(&source_table.primary_key, &source_table.columns);
-        let ends = match key {
-            Some(key) => slice_ends(&mut session, dialect, table, key, slice_rows).await?,
-            None => Vec::new(),
-        };
-        work.push(table_work(dialect, table, &sets, key, &ends));
-    }
-
-    match mode {
-        Mode::Apply { secret } => {
-            // The step, not the statement, names what failed: the statement holds the secret.
-            session
-                .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
-                .await?;
-            let mut committed = Vec::new();
-            for group in groups(&work, commit_each_table) {
-                if let Err(error) = session.transaction(dialect, &group).await {
-                    let progress = SanitizeProgress {
-                        committed,
-                        each_table: commit_each_table,
-                    };
-                    return Err(report::note(error, Note::Sanitize(progress)));
-                }
-                committed.extend(group.iter().map(|table| table.table.clone()));
-            }
-        }
-        Mode::DryRun => print!("{}", script(dialect, &work, commit_each_table)),
-        Mode::File(path) => write_script(path, &script(dialect, &work, commit_each_table))?,
-    }
-    Ok(SanitizeReport {
-        tables: work.into_iter().map(|table| table.table).collect(),
-        already_done,
-    })
-}
-
-/// Writes `text` to `path` the way a run's `--output` is written: through `<path>.partial`, and
-/// gzipped when `path` ends in `.gz`, in any case.
-fn write_script(path: &Path, text: &str) -> Result<()> {
-    let (partial, mut file) = PartialFile::create(path)?;
-    let written = match partial.encoding {
-        Encoding::Plain => file.write_all(text.as_bytes()),
-        Encoding::Gzip => {
-            let mut out = output::gzip(file);
-            out.write_all(text.as_bytes())
-                .and_then(|()| out.finish().map(drop))
-        }
-    };
-    partial.finish(written.map_err(anyhow::Error::from), Outcome::Keep)
 }
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads
@@ -915,24 +440,6 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_and_the_config_can_each_turn_foreign_keys_off() {
-        assert!(follows_foreign_keys(false, None), "on by default");
-        assert!(follows_foreign_keys(false, Some(true)));
-        assert!(
-            !follows_foreign_keys(false, Some(false)),
-            "the config turns it off"
-        );
-        assert!(
-            !follows_foreign_keys(true, None),
-            "the command line turns it off"
-        );
-        assert!(
-            !follows_foreign_keys(true, Some(true)),
-            "the command line wins over the config"
-        );
-    }
-
-    #[test]
     fn ctrl_c_says_what_the_output_kept() {
         let said = |output: &Output, dialect, transaction, create, truncate| {
             let options = Options {
@@ -999,19 +506,6 @@ mod tests {
                  MySQL commits those at once"
             );
         }
-    }
-
-    #[test]
-    fn strict_counts_the_warnings() {
-        assert_eq!(strict_error(0), None);
-        assert_eq!(
-            strict_error(1).as_deref(),
-            Some("--strict: 1 warning found")
-        );
-        assert_eq!(
-            strict_error(3).as_deref(),
-            Some("--strict: 3 warnings found")
-        );
     }
 
     #[test]
