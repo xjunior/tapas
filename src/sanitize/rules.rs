@@ -243,8 +243,9 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
 fn value_kind(family: TypeFamily, text: &str) -> Kind {
     match family {
         // A quoted value would fill the column with the text's bytes, so `7` would store 55. The
-        // numbers that are spelled in letters, `inf` and `nan`, stay quoted: bare, they would
-        // read as column names.
+        // numbers that are spelled in letters, `inf` and `nan`, stay quoted, because bare they
+        // would read as column names. Quoting doesn't make them right: the database still
+        // stores their bytes, or refuses them.
         TypeFamily::Bit => {
             let bare = text
                 .bytes()

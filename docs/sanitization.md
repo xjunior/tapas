@@ -210,8 +210,9 @@ sanitize:
       active: { value: 1 }              # a bit(1)
 ```
 
-tapas writes the number as it is, without quotes: MySQL reads a quoted `'7'` as the character's bits, 55. A number
-that doesn't fit the column is MySQL's to refuse or round, as for any numeric column.
+- Write the decimal number, not its bits: `7`, not `00000111`, which MySQL reads as one hundred and eleven.
+- tapas writes the number as it is, without quotes: MySQL reads a quoted `'7'` as the character's bits, 55.
+- A number that doesn't fit the column is MySQL's to refuse or round, as for any numeric column.
 
 ## Sanitizing in place
 
