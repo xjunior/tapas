@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use tapas::db::Dialect;
 use tapas::{Config, Options, Output, Plan};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
@@ -208,6 +209,7 @@ pub struct Postgres(Client);
 
 impl Database for Postgres {
     const SCHEME: &'static str = "postgres";
+    const DIALECT: Dialect = Dialect::Postgres;
     const QUOTE: char = '"';
     const UNSIGNED_INT: &'static str = "integer";
     const BINARY: &'static str = "bytea";

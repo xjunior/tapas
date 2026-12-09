@@ -11,6 +11,7 @@ pub mod init;
 pub mod lint;
 pub mod make_ready;
 pub mod sanitize_command;
+pub mod sanitize_fakes;
 mod tapas_command;
 
 pub use database::{Database, Rows};

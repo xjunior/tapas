@@ -7,6 +7,7 @@ use std::{env, fs, process};
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, Row, Value};
+use tapas::db::Dialect;
 use tapas::{Config, Options, Output, Plan, Since};
 
 use super::scenarios::{Database, Rows};
@@ -134,6 +135,7 @@ pub struct MySql(Conn);
 
 impl Database for MySql {
     const SCHEME: &'static str = "mysql";
+    const DIALECT: Dialect = Dialect::MySql;
     const QUOTE: char = '`';
     const UNSIGNED_INT: &'static str = "INT UNSIGNED";
     const BINARY: &'static str = "VARBINARY(64)";

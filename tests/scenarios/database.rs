@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
+use tapas::db::Dialect;
 
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
@@ -19,6 +20,8 @@ pub type Rows = Vec<Vec<Option<String>>>;
 pub trait Database: Sized {
     /// The scheme of the database's URLs, which is also how tapas names it in an error.
     const SCHEME: &'static str;
+    /// The SQL the database speaks.
+    const DIALECT: Dialect;
     /// The character that quotes a table or column name.
     const QUOTE: char;
     /// The type of a whole number that is never negative, where the database has one.
