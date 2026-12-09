@@ -22,6 +22,18 @@ pub struct SessionSetting {
     pub from_url: Option<(&'static str, &'static str)>,
 }
 
+/// A lock that holds queries on the server until the test lets them go.
+pub struct Gate {
+    /// The statement that closes it, for the session that runs it.
+    pub close: String,
+    /// A `where` condition that waits while it is closed, and then holds.
+    pub wait: String,
+    /// A query that counts the sessions waiting at it.
+    pub waiting: String,
+    /// The statement that opens it, in the session that closed it.
+    pub open: String,
+}
+
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
 
@@ -170,6 +182,9 @@ pub trait Database: Sized {
 
     /// A `where` condition that holds once the database has waited `seconds`.
     fn sleep(seconds: f64) -> String;
+
+    /// The gate of the database `name`.
+    fn gate(name: &str) -> Gate;
 
     /// How tapas writes the whole number `number` in the SQL it sends the database.
     fn literal(number: i64) -> String;
