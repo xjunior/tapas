@@ -392,7 +392,11 @@ Releases are cut by [release-please](https://github.com/googleapis/release-pleas
    release.
 2. Merging that PR bumps `Cargo.toml`, tags `vX.Y.Z`, and publishes a GitHub release.
 3. The same workflow builds tapas for Linux (x86_64 and arm64, static musl) and macOS (Apple silicon and Intel), and
-   attaches each build to the release with a SHA-256 checksum.
+   attaches each build to the release with a SHA-256 checksum. Every build uses mimalloc as its allocator (see
+   `main.rs`), because musl's malloc takes a lock per allocation and spent over 90% of the CPU time on the
+   [benchmark](#benchmark). `main` also makes mimalloc return freed memory at once and, on Linux, turns off
+   transparent huge pages, which keeps peak memory at or below musl's. mimalloc is written in C, so the musl builds
+   need `musl-tools`, which the workflow installs.
 4. It then points the formula in [xjunior/homebrew-tap](https://github.com/xjunior/homebrew-tap) at the new builds,
    and publishes `chjunior/tapas` to Docker Hub for amd64 and arm64, tagged `X.Y.Z`, `X.Y`, `X` and `latest`. One image
    serves MySQL and Postgres, because both drivers are pure Rust and the binary needs no client libraries.
