@@ -782,8 +782,20 @@ sanitized 3 tables in 41.20s
 - The script and `--dry-run` never contain the secret. They `SET` it from a placeholder, `<your secret>`, that you
   replace before you run the script. A script run once is noted the same way, so a second run fails at the first
   table.
-- Stopping tapas, or losing the connection, rolls back what isn't committed. With `--transaction run` that is
-  everything.
+- Ctrl+C stops it, with status `130` and an error that says what was kept. While tapas only reads the database, it
+  stops at once. Once it runs the `UPDATE`s, it first lets the one it's running finish, which can take a while on a
+  large slice or behind a lock, and says so. Then it rolls back what isn't committed: everything with
+  `--transaction run`, the table in flight with `--transaction table`, which keeps the tables that committed.
+
+  ```console
+  $ tapas sanitize tapas.yml --target mysql://root@qa-db/shop --yes --transaction table
+  ^CCtrl+C: tapas rolls back once the statement it's running ends. Press Ctrl+C again to stop waiting
+  Error: interrupted by Ctrl+C; accounts was committed and noted in _tapas_sanitized; a re-run skips it
+  ```
+
+  A second Ctrl+C stops waiting and exits with `130` too. The database then rolls back on its own, once it notices
+  the closed connection. A Ctrl+C during the last commit comes too late: the command finishes.
+- Losing the connection rolls back what isn't committed too.
 - A failed statement names its table and its slice, but not the rules' expressions, and the hint says what was
   committed, here with `--transaction table`:
 
@@ -856,7 +868,7 @@ tapas tapas.yml --since '2 weeks' -o sample.sql   # writes sample.sql; the targe
 | `2` | A mistake on the command line, such as an unknown flag or a bad value. tapas prints the usage. |
 | `3` | The source failed: connecting, reading, a URL that doesn't parse, or a database without tables. |
 | `4` | The target failed, or the database `tapas sanitize` changes. |
-| `130` | Ctrl+C stopped the run. A shell reports the same for Ctrl+C before the run starts, which the signal ends. |
+| `130` | Ctrl+C stopped a run or a `tapas sanitize`. A shell reports the same for Ctrl+C before a run starts, which the signal ends. |
 
 On any error, tapas prints where it happened (the source or the target, its host, port and database, and what it was
 doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a

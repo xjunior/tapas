@@ -29,6 +29,8 @@ mod sanitize_bit_values;
 mod sanitize_blanks;
 mod sanitize_command;
 mod sanitize_fakes;
+#[cfg(unix)]
+mod sanitize_interrupt;
 mod sanitize_references;
 #[path = "../scenarios/mod.rs"]
 mod scenarios;

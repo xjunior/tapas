@@ -1,4 +1,4 @@
-//! Ctrl+C handling: counts the interrupts a run gets, and lets tasks wait for them.
+//! Ctrl+C handling: counts the interrupts a command gets, and lets tasks wait for them.
 
 use std::fmt;
 use std::io;
@@ -97,11 +97,11 @@ impl Presses {
     }
 }
 
-/// The error of a run Ctrl+C stopped.
+/// The error of a run or a sanitize Ctrl+C stopped.
 #[must_use]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Interrupted {
-    /// What the output kept, once it said.
+    /// What the output, or the sanitized database, kept, once it said.
     pub kept: Option<Kept>,
 }
 
@@ -120,8 +120,8 @@ impl std::error::Error for Interrupted {}
 pub const STOPPED_WAITING: &str =
     "interrupted again, so the target rolls back once it notices the closed connection";
 
-/// Waits for Ctrl+C. The first one asks a run to roll back and stop; a second one gives up
-/// waiting for that.
+/// Waits for Ctrl+C. The first one asks a run or a sanitize to roll back and stop; a second one
+/// gives up waiting for that.
 #[derive(Debug, Clone)]
 pub struct Interrupt {
     receiver: watch::Receiver<u8>,

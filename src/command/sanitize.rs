@@ -8,8 +8,9 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
 use crate::db::{Dialect, Session, Side, Source};
+use crate::interrupt::{CtrlC, Interrupt, Interrupted, STOPPED_WAITING};
 use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
-use crate::report::{self, NoTables, Note, Purpose, SanitizeProgress, Step};
+use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::sanitize::in_place::{Mode, TableWork, groups, script, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::sql;
@@ -32,10 +33,18 @@ pub struct SanitizeReport {
 /// until every table worked. Cuts a table with a whole-number primary key into slices of
 /// `slice_rows` rows.
 ///
+/// Ctrl+C stops it with an error that says what the database kept. While it only reads, it stops
+/// at once. Once it runs the `UPDATE`s, it rolls back what isn't committed when the statement it
+/// runs ends, and a second Ctrl+C stops waiting for that.
+///
 /// # Errors
 ///
 /// Fails when a config is invalid, the rules don't fit the database's columns, a statement fails,
-/// or the file can't be written.
+/// the file can't be written, or Ctrl+C stops it.
+///
+/// # Panics
+///
+/// Panics outside a Tokio runtime.
 pub async fn sanitize_command(
     configs: &[String],
     target: &str,
@@ -44,12 +53,20 @@ pub async fn sanitize_command(
     slice_rows: u64,
 ) -> Result<SanitizeReport> {
     let commit_each_table = transaction == Transaction::Table;
+    // Before anything is read, so no Ctrl+C from here on ends tapas by the signal.
+    let ctrl_c = CtrlC::listen();
+    let mut interrupt = ctrl_c.interrupt();
+    // Nothing is written yet, so there is nothing to wait for or roll back.
+    let pending = tokio::select! {
+        pending = work_out(configs, target, mode, slice_rows) => pending?,
+        () = interrupt.first() => return Err(interrupted(Kept::Unchanged)),
+    };
     let Pending {
         mut session,
         dialect,
         work,
         already_done,
-    } = work_out(configs, target, mode, slice_rows).await?;
+    } = pending;
 
     let mut printed = None;
     match mode {
@@ -59,15 +76,26 @@ pub async fn sanitize_command(
                 .execute(&sql::set_secret(dialect, secret), Step::SettingSecret)
                 .await?;
             let mut committed = Vec::new();
+            let progress = |committed| SanitizeProgress {
+                committed,
+                each_table: commit_each_table,
+            };
             for group in groups(&work, commit_each_table) {
-                if let Err(error) = session.transaction(dialect, &group).await {
-                    let progress = SanitizeProgress {
-                        committed,
-                        each_table: commit_each_table,
-                    };
-                    return Err(report::note(error, Note::Sanitize(progress)));
+                match session.transaction(dialect, &group, &mut interrupt).await {
+                    Ok(TransactionEnd::Committed) => {
+                        committed.extend(group.iter().map(|table| table.table.clone()));
+                    }
+                    Ok(TransactionEnd::RolledBack) => {
+                        return Err(interrupted(Kept::Sanitized(progress(committed))));
+                    }
+                    Ok(TransactionEnd::Abandoned) => {
+                        let kept = Kept::Sanitized(progress(committed));
+                        return Err(interrupted(kept).context(STOPPED_WAITING));
+                    }
+                    Err(error) => {
+                        return Err(report::note(error, Note::Sanitize(progress(committed))));
+                    }
                 }
-                committed.extend(group.iter().map(|table| table.table.clone()));
             }
         }
         Mode::DryRun => printed = Some(script(dialect, &work, commit_each_table)),
@@ -78,6 +106,11 @@ pub async fn sanitize_command(
         already_done,
         script: printed,
     })
+}
+
+/// The error of a sanitize that Ctrl+C stopped, which `kept` this.
+fn interrupted(kept: Kept) -> anyhow::Error {
+    Interrupted { kept: Some(kept) }.into()
 }
 
 /// What a sanitize is about to do, and the connection it does it on.
@@ -200,16 +233,71 @@ fn write_script(path: &Path, text: &str) -> Result<()> {
     partial.finish(written.map_err(anyhow::Error::from), Outcome::Keep)
 }
 
+/// How a transaction of `tapas sanitize` ended, unless a statement failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransactionEnd {
+    /// It committed.
+    Committed,
+    /// Ctrl+C stopped it: the statement it ran ended, and it rolled back.
+    RolledBack,
+    /// A second Ctrl+C stopped waiting for its statement. The database rolls it back once it
+    /// notices that the connection, which the caller must drop, is closed.
+    Abandoned,
+}
+
+/// What Ctrl+C did while a statement ran.
+enum Pressed {
+    /// Once, and the statement has ended since.
+    Once,
+    /// Twice, and the statement still runs.
+    Twice,
+}
+
+/// Waits for `statement`, which is running. A first Ctrl+C on `interrupt` still waits for it,
+/// and says so on stderr, since only a statement that ended can be rolled back on its connection;
+/// a second one stops waiting.
+async fn ends_or_stops<T>(
+    statement: impl Future<Output = T>,
+    interrupt: &mut Interrupt,
+) -> Result<T, Pressed> {
+    tokio::pin!(statement);
+    tokio::select! {
+        biased;
+        ended = &mut statement => return Ok(ended),
+        () = interrupt.first() => {}
+    }
+    eprintln!(
+        "Ctrl+C: tapas rolls back once the statement it's running ends. Press Ctrl+C again to \
+         stop waiting"
+    );
+    tokio::select! {
+        _ = &mut statement => Err(Pressed::Once),
+        () = interrupt.second() => Err(Pressed::Twice),
+    }
+}
+
 impl Session {
-    /// Runs the statements of `tables` in one transaction, which a failure rolls back.
-    pub async fn transaction(&mut self, dialect: Dialect, tables: &[&TableWork]) -> Result<()> {
+    /// Runs the statements of `tables` in one transaction, which a failure or a Ctrl+C on
+    /// `interrupt` rolls back. A Ctrl+C counts while a statement runs, not during the commit.
+    async fn transaction(
+        &mut self,
+        dialect: Dialect,
+        tables: &[&TableWork],
+        interrupt: &mut Interrupt,
+    ) -> Result<TransactionEnd> {
         self.execute(sql::begin(dialect), Step::StartingTransaction)
             .await?;
         for work in tables {
             let count = work.statements.len();
             for (index, statement) in work.statements.iter().enumerate() {
-                let Err(error) = self.run(statement).await else {
-                    continue;
+                let error = match ends_or_stops(self.run(statement), interrupt).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error,
+                    Err(Pressed::Once) => {
+                        self.run(sql::ROLLBACK).await.ok();
+                        return Ok(TransactionEnd::RolledBack);
+                    }
+                    Err(Pressed::Twice) => return Ok(TransactionEnd::Abandoned),
                 };
                 // A dropped connection rolls back too; this just doesn't wait for it.
                 self.run(sql::ROLLBACK).await.ok();
@@ -226,7 +314,9 @@ impl Session {
             }
         }
         let tables = tables.iter().map(|work| work.table.clone()).collect();
-        self.execute(sql::COMMIT, Step::Committing { tables }).await
+        self.execute(sql::COMMIT, Step::Committing { tables })
+            .await?;
+        Ok(TransactionEnd::Committed)
     }
 }
 
