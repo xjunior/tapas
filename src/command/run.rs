@@ -174,7 +174,12 @@ async fn run_on(
         &ctrl_c,
         board.as_ref(),
     );
-    let (sink, sender) = match opening.await {
+    // A target that hangs while connecting mustn't hold Ctrl+C for the whole connect timeout.
+    let opened = tokio::select! {
+        opened = opening => opened,
+        () = interrupt.first() => Err(Interrupted::default().into()),
+    };
+    let (sink, sender) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             close_display(display, board.as_deref(), false).await;
