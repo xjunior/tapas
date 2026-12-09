@@ -10,6 +10,7 @@ use crate::config::{Columns, Config, Sampler, Sanitize};
 use crate::db::Dialect;
 use crate::schema::ForeignKey;
 use crate::since::Since;
+use crate::sql;
 
 /// Holds what the extraction needs to know about one table.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -138,8 +139,7 @@ impl Plan {
     /// Panics if `index` isn't a sampler of this plan.
     #[must_use]
     pub fn time_filter(&self, index: usize, dialect: Dialect) -> Option<String> {
-        self.since?
-            .condition(dialect, self.samplers[index].since_columns())
+        sql::since_condition(dialect, self.since?, self.samplers[index].since_columns())
     }
 
     /// Fails unless `--since` was given or no sampler has a `limit.since`. Samplers with a

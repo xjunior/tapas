@@ -33,19 +33,6 @@ pub enum Unit {
     Year,
 }
 
-impl Unit {
-    /// Returns the interval unit keyword, which MySQL and Postgres share.
-    #[must_use]
-    fn sql(self) -> &'static str {
-        match self {
-            Unit::Day => "DAY",
-            Unit::Week => "WEEK",
-            Unit::Month => "MONTH",
-            Unit::Year => "YEAR",
-        }
-    }
-}
-
 impl Display for Unit {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let name = match self {
@@ -69,25 +56,10 @@ impl Since {
         }
     }
 
-    /// Returns the SQL condition for `columns`, or nothing for `Since::Ever`. Rows match when any
-    /// of the columns falls on or after midnight of the cutoff day.
+    /// Returns the SQL condition for `columns`, as [`sql::since_condition`] builds it.
     #[must_use]
     pub fn condition(&self, dialect: Dialect, columns: &[String]) -> Option<String> {
-        let Since::Back { amount, unit } = self else {
-            return None;
-        };
-        if !self.narrows(columns) {
-            return None;
-        }
-        let cutoff = dialect.cutoff(*amount, unit.sql());
-        let mut checks: Vec<String> = columns
-            .iter()
-            .map(|column| format!("{} >= {cutoff}", sql::identifier(dialect, column)))
-            .collect();
-        if checks.len() == 1 {
-            return checks.pop();
-        }
-        Some(format!("({})", checks.join(" OR ")))
+        sql::since_condition(dialect, *self, columns)
     }
 }
 

@@ -64,15 +64,13 @@ impl Plan {
                     })
                     .collect();
                 let time_filter = self.time_filter(index, dialect);
-                let mut sql =
+                let mut query =
                     sql::sampler_queries(dialect, sampler, time_filter.as_deref(), &deps, 1)
                         .remove(0);
-                if let Some(limit) = sampler.row_cap() {
-                    sql.extend_from_slice(format!(" LIMIT {limit}").as_bytes());
-                }
+                sql::push_limit(&mut query, sampler.row_cap());
                 explainable.queries.push(ExplainQuery {
                     origin: sampler.origin.clone(),
-                    sql,
+                    sql: query,
                 });
             }
         }
@@ -156,9 +154,7 @@ impl Plan {
             for &index in &table.samplers {
                 let sampler = &self.samplers[index];
                 let mut query = self.query_outline(index, dialect);
-                if let Some(limit) = sampler.row_cap() {
-                    query.extend_from_slice(format!(" LIMIT {limit}").as_bytes());
-                }
+                sql::push_limit(&mut query, sampler.row_cap());
                 let rounds = if self.loops(index) {
                     "  (in rounds)"
                 } else {
