@@ -214,7 +214,10 @@ dropped, so a row another sampler already wrote still counts as this sampler's.
 Before the output opens, `run` reads the columns of the tables that rules cover from `information_schema`, in one
 query. `Sanitizer::try_new` picks each column's rule and checks it against the column and against
 `Plan::references`. Each query then maps those columns to positions once (`Sanitizer::place`). Per row, only the
-sanitized values are rewritten, each in the buffer that held its literal.
+sanitized values are rewritten, each in the buffer that held its literal. A value stays as it is when its literal is
+`NULL`, an empty text, or the database's binary literal of no bytes (`Syntax::EMPTY_BINARY`). `place` looks that one
+up once per query, and only for a column that holds bytes or whose values are written as binary literals: Postgres
+sends bytes as text, so the text `\x` in a text column reads the same and is still replaced.
 
 Duplicates and kept values are worked out before sanitizing, from the original values. A fake's seed is
 `xxh3_128(original value, lowercased)`, seeded by the run's seed mixed with the fake's name. The table and column

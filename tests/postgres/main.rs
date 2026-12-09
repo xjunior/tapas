@@ -20,6 +20,7 @@ mod lint;
 mod make_ready;
 mod rerun;
 mod sanitize_bits;
+mod sanitize_blanks;
 mod sanitize_command;
 mod sanitize_fakes;
 mod sanitize_references;

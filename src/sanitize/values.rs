@@ -9,6 +9,7 @@ use super::Sanitizer;
 use super::fake::Fake;
 use super::rules::{Action, Piece};
 use crate::db::Dialect;
+use crate::schema::TypeFamily;
 use crate::sql::{self, Kind};
 
 impl Sanitizer {
@@ -23,6 +24,7 @@ impl Sanitizer {
                     anyhow!("{table} has no column {column} any more, which a sanitize rule needs")
                 })
         };
+        let empty_binary = self.dialect.empty_binary();
         let mut columns = Vec::new();
         for sanitized in self.tables.get(table).map_or(&[][..], Vec::as_slice) {
             let at = position(&sanitized.column)?;
@@ -48,6 +50,10 @@ impl Sanitizer {
             columns.push(PlacedColumn {
                 position: at,
                 kind: kinds[at],
+                // Bytes that a database writes as text read like any text, so the column's type
+                // says which they are.
+                empty_binary: (kinds[at] == Kind::Binary || sanitized.family == TypeFamily::Binary)
+                    .then_some(empty_binary),
                 action,
                 max_chars: sanitized.max_chars,
             });
@@ -69,6 +75,9 @@ pub struct Placed<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlacedColumn<'a> {
     position: usize,
+    /// The dialect's binary literal of no bytes, where the column holds bytes or its values are
+    /// written as binary literals. Looked up once per query, so no value pays for it.
+    empty_binary: Option<&'static [u8]>,
     pub(crate) kind: Kind,
     pub(crate) action: PlacedAction<'a>,
     pub(crate) max_chars: Option<usize>,
@@ -107,7 +116,7 @@ impl Placed<'_> {
         for column in &self.columns {
             // Taken out, so a template can read the row's other values while this one is built.
             let mut value = mem::take(&mut row[column.position]);
-            if !is_blank(&value) {
+            if !is_blank(&value, column.empty_binary) {
                 sql::write_replacement(self.dialect, column, &mut value, row, scratch);
             }
             row[column.position] = value;
@@ -115,8 +124,9 @@ impl Placed<'_> {
     }
 }
 
-/// Returns whether a literal is NULL or empty.
+/// Returns whether a literal is NULL or empty: a text of no characters, or `empty_binary`, the
+/// binary literal of no bytes of a column that has one.
 #[must_use]
-fn is_blank(literal: &[u8]) -> bool {
-    literal == sql::NULL || literal == b"''" || literal == b"X''"
+fn is_blank(literal: &[u8], empty_binary: Option<&[u8]>) -> bool {
+    literal == sql::NULL || literal == b"''" || empty_binary == Some(literal)
 }

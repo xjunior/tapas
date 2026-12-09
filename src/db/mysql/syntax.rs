@@ -11,6 +11,7 @@ impl Syntax for MySql {
     const NAME: &'static str = "MySQL";
     const QUOTE: u8 = b'`';
     const BINARY_PREFIX: &'static [u8] = b"X'";
+    const EMPTY_BINARY: &'static [u8] = b"X''";
     const BACKSLASH_ESCAPES: bool = true;
     const VALUES_CLAUSE: &'static [u8] = b") VALUES\n";
     const FILE_HEADER: &'static [u8] = b"SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n\n";
