@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::plan::{CycleId, SamplerId};
     use crate::progress::activity::{
-        Busy, Commits, Finished, InFlight, LastCommit, Phase, QueryState, Work, Writer,
+        Busy, Commits, Finished, InFlight, LastCommit, Phase, QueryState, Steps, Work, Writer,
     };
     use crate::progress::board::State;
     use crate::tui::model::{SamplerInfo, TableInfo};
@@ -1006,6 +1006,28 @@ mod tests {
         };
         assert!(phase(Phase::Starting).contains("starting"));
         assert!(phase(Phase::ReadingKeys).contains("reading primary keys"));
+        let counted = |phase| {
+            let activity = Snapshot {
+                phase,
+                steps: Steps {
+                    done: 645,
+                    of: 1743,
+                },
+                ..Snapshot::default()
+            };
+            let text = activity_screen(&mut App::default(), &activity);
+            line_with(&text, "Phase").to_string()
+        };
+        assert!(
+            counted(Phase::ReadingDefinitions)
+                .contains("reading table definitions from the source: 645 of 1743"),
+            "a long read shows how far it got"
+        );
+        assert!(
+            counted(Phase::PreparingTables)
+                .contains("preparing the target's tables: 645 of 1743 statements run"),
+            "so do the statements that create or empty the tables"
+        );
         assert!(phase(Phase::Extracting).contains("extracting"));
         assert!(
             phase(Phase::Finishing).contains("finishing"),

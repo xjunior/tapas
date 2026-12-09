@@ -56,3 +56,8 @@ async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_alon
     make_ready::a_file_with_force_create_replaces_the_tables_and_leaves_the_others_alone::<MySql>()
         .await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_says_what_it_does_to_the_tables_before_the_first_row() -> Result<()> {
+    make_ready::a_run_says_what_it_does_to_the_tables_before_the_first_row::<MySql>().await
+}

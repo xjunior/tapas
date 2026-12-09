@@ -238,6 +238,20 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --fo
 - With `--target`, MySQL commits `CREATE`, `DROP` and `TRUNCATE` as they run. With [`--transaction run`](#--transaction), a failed run
   rolls back the rows but not the tables. Postgres rolls back both.
 - With `--target` and `--transaction table`, the default, the prepared tables are committed before the first row.
+- A plan with many tables takes minutes here: MySQL answers one `SHOW CREATE TABLE` per table, and the target runs one
+  statement per table. The log says what it does and, every 10 seconds, how far it got. With `--tui`, the
+  [phase](#the-activity-tab) counts the same:
+
+  ```text
+  [   0.00s] reading the definitions of 1743 tables from the source
+  [  10.12s] read 71 of 1743 table definitions
+  …
+  [ 250.70s] dropping and creating 1743 tables in the target
+  [ 260.71s] ran 1162 of 1745 statements on the target
+  ```
+
+  `--create` logs `creating 1743 tables in the target, unless they exist`, and `--truncate`
+  `emptying 1743 tables in the target`. A SQL file gets the statements at once, so it logs only the reading.
 
 With `--output`, the file gets the same statements between its header and the first `INSERT`, each ended with `;`,
 under a comment that says so:
@@ -494,7 +508,9 @@ writes. The other tabs say which tables wait and which run. The same run, a seco
 From 120 columns, `Reads` and `Writes` sit side by side. On a narrower screen `Writes` sits below `Reads`, and on a short
 one the slowest finished queries make room for the running ones.
 
-- Phase: `starting` while tapas opens the output and reads the sanitized columns, `reading primary keys` while it reads
+- Phase: `starting` while tapas opens the output and reads the sanitized columns, `reading table definitions from the
+  source: 71 of 1743` and `preparing the target's tables: 1162 of 1745 statements run` while it
+  [prepares the tables](#preparing-the-tables), `reading primary keys` while it reads
   the keys of the tables that drop duplicates, `extracting`, and `finishing` while the writer empties its queue and a
   target commits. A long `finishing` means the target is still working through the rows.
 - Reads: one line per query, oldest first, the running ones before the queued ones. A marker and its colour give the

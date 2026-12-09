@@ -55,6 +55,13 @@ impl RunReport {
         }
     }
 
+    /// Says the phase got `done` of its `of` steps done.
+    pub(crate) fn steps(&self, done: usize, of: usize) {
+        if let Some(board) = &self.board {
+            board.activity().set_steps(done, of);
+        }
+    }
+
     /// Says how full the writer's `queue` is. The writer reports it as it takes a statement,
     /// which a long statement leaves stale, so a query that adds one does too.
     pub(crate) fn writer_queue<T>(&self, queue: &mpsc::Sender<T>) {

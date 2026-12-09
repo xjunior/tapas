@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
-use super::{Database, finish};
+use super::{Database, finish, tapas_command};
 
 /// The source's tables, and the tables of a target that has them all.
 fn schema<D: Database>() -> String {
@@ -409,5 +409,72 @@ pub async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_
     assert_eq!(target.count("users").await?, 2);
     assert_eq!(target.count("orders").await?, 2);
     assert_eq!(target.count("unrelated").await?, 1);
+    finish::<D>(&base, name).await
+}
+
+/// What `tapas run` logs with `flags`, sampling `tapas_{name}_source` into `tapas_{name}_target`.
+fn log_of_a_run(base: &str, name: &str, flags: &[&str]) -> Result<String> {
+    let config = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
+    fs::write(&config, SAMPLERS)?;
+    let output = tapas_command()
+        .arg(&config)
+        .args(["--source", &format!("{base}/tapas_{name}_source")])
+        .args(["--target", &format!("{base}/tapas_{name}_target")])
+        .args(flags)
+        .output()?;
+    fs::remove_file(&config)?;
+    let log = String::from_utf8(output.stderr)?;
+    anyhow::ensure!(
+        output.status.success(),
+        "tapas failed with {flags:?}: {log}"
+    );
+    Ok(log)
+}
+
+/// Where the line of `log` that holds `words` starts.
+fn line_at(log: &str, words: &str) -> Result<usize> {
+    log.find(words)
+        .with_context(|| format!("no line says `{words}`: {log}"))
+}
+
+pub async fn a_run_says_what_it_does_to_the_tables_before_the_first_row<D: Database>() -> Result<()>
+{
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let name = "prep_log";
+    databases::<D>(&base, name, &schema::<D>()).await?;
+    let reading = "reading the definitions of 2 tables from the source";
+    let first_row = "users: done";
+
+    let replaced = log_of_a_run(&base, name, &["--force-create"])?;
+    let dropping = line_at(&replaced, "dropping and creating 2 tables in the target")?;
+    assert!(line_at(&replaced, reading)? < dropping, "{replaced}");
+    assert!(dropping < line_at(&replaced, first_row)?, "{replaced}");
+
+    let created = log_of_a_run(&base, name, &["--create"])?;
+    let creating = line_at(
+        &created,
+        "creating 2 tables in the target, unless they exist",
+    )?;
+    assert!(line_at(&created, reading)? < creating, "{created}");
+    assert!(!created.contains("emptying"), "{created}");
+
+    let both = log_of_a_run(&base, name, &["--create", "--truncate"])?;
+    line_at(
+        &both,
+        "creating 2 tables in the target, unless they exist, and emptying them",
+    )?;
+
+    let emptied = log_of_a_run(&base, name, &["--truncate"])?;
+    let emptying = line_at(&emptied, "emptying 2 tables in the target")?;
+    assert!(emptying < line_at(&emptied, first_row)?, "{emptied}");
+    assert!(!emptied.contains("definitions"), "it reads none: {emptied}");
+
+    let plain = log_of_a_run(&base, name, &[])?;
+    assert!(
+        !plain.contains("definitions") && !plain.contains("in the target"),
+        "it leaves the tables alone: {plain}"
+    );
     finish::<D>(&base, name).await
 }

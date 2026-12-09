@@ -23,6 +23,10 @@ pub enum Phase {
     /// Connecting and reading what the run needs before it asks for any rows.
     #[default]
     Starting,
+    /// Reading each table's definition from the source, for the tables the run creates.
+    ReadingDefinitions,
+    /// A target creates, replaces or empties its tables.
+    PreparingTables,
     /// Reading the primary keys that tell duplicate rows apart.
     ReadingKeys,
     /// Running the samplers' queries.
@@ -35,8 +39,10 @@ impl Phase {
     fn from_u8(value: u8) -> Self {
         match value {
             0 => Self::Starting,
-            1 => Self::ReadingKeys,
-            2 => Self::Extracting,
+            1 => Self::ReadingDefinitions,
+            2 => Self::PreparingTables,
+            3 => Self::ReadingKeys,
+            4 => Self::Extracting,
             _ => Self::Finishing,
         }
     }
@@ -44,11 +50,21 @@ impl Phase {
     fn to_u8(self) -> u8 {
         match self {
             Self::Starting => 0,
-            Self::ReadingKeys => 1,
-            Self::Extracting => 2,
-            Self::Finishing => 3,
+            Self::ReadingDefinitions => 1,
+            Self::PreparingTables => 2,
+            Self::ReadingKeys => 3,
+            Self::Extracting => 4,
+            Self::Finishing => 5,
         }
     }
+}
+
+/// How far a phase that counts its steps got: the definitions read, or the statements a target
+/// ran on its tables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Steps {
+    pub done: usize,
+    pub of: usize,
 }
 
 /// Where a query is in its life.
@@ -155,6 +171,8 @@ pub struct Finished {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Phase,
+    /// How far the phase got, when it counts its steps.
+    pub steps: Steps,
     pub writer: Writer,
     /// The rows the writer has run, by index into `Plan::samplers`. Empty when the activity
     /// doesn't know its samplers.
@@ -183,6 +201,8 @@ struct Flight {
 #[derive(Debug, Default)]
 pub struct Activity {
     phase: AtomicU8,
+    steps_done: AtomicUsize,
+    steps_of: AtomicUsize,
     waiting: AtomicUsize,
     capacity: AtomicUsize,
     written: AtomicU64,
@@ -223,6 +243,12 @@ impl Activity {
     /// Records what the run as a whole is doing.
     pub fn set_phase(&self, phase: Phase) {
         self.phase.store(phase.to_u8(), Ordering::Relaxed);
+    }
+
+    /// Records that the phase got `done` of its `of` steps done.
+    pub fn set_steps(&self, done: usize, of: usize) {
+        self.steps_done.store(done, Ordering::Relaxed);
+        self.steps_of.store(of, Ordering::Relaxed);
     }
 
     /// Records how many statements wait for the writer, out of the `capacity` its queue holds. The
@@ -384,6 +410,10 @@ impl Activity {
             .collect();
         Snapshot {
             phase: Phase::from_u8(self.phase.load(Ordering::Relaxed)),
+            steps: Steps {
+                done: self.steps_done.load(Ordering::Relaxed),
+                of: self.steps_of.load(Ordering::Relaxed),
+            },
             writer: Writer {
                 waiting: self.waiting.load(Ordering::Relaxed),
                 capacity: self.capacity.load(Ordering::Relaxed),
@@ -717,9 +747,28 @@ mod tests {
     }
 
     #[test]
+    fn it_reports_how_far_a_phase_got() {
+        let activity = Activity::default();
+        assert_eq!(activity.snapshot(Instant::now()).steps, Steps::default());
+
+        activity.set_steps(645, 1743);
+
+        let steps = activity.snapshot(Instant::now()).steps;
+        assert_eq!(
+            steps,
+            Steps {
+                done: 645,
+                of: 1743
+            }
+        );
+    }
+
+    #[test]
     fn every_phase_survives_the_trip_through_its_atomic() {
         for phase in [
             Phase::Starting,
+            Phase::ReadingDefinitions,
+            Phase::PreparingTables,
             Phase::ReadingKeys,
             Phase::Extracting,
             Phase::Finishing,
