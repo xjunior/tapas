@@ -9,6 +9,8 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   [`sanitize:`](sanitization.md) rules, and keep the copy as protected as the source until you have.
 - You can't sanitize a column that a reference follows. Changing it would break the reference. Sanitize the sensitive
   columns around it.
+- A Postgres `bit` or `bit varying` column can't get a fake or a template, only `null` or a fixed `value`. See
+  [Bit columns](sanitization.md#bit-columns).
 - tapas doesn't scan free text. A `notes` column that mentions an email keeps it, unless a rule replaces the whole
   column.
 - There is no single snapshot. Each query runs in its own transaction and sees the source as it is then. If the source

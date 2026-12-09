@@ -220,6 +220,10 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     if column.family.is_numeric() && text.parse::<f64>().is_err() {
         bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
     }
+    if column.family == TypeFamily::BitString && text.bytes().any(|bit| !matches!(bit, b'0' | b'1'))
+    {
+        bail!("{origin}: {table}.{name} holds bits, but `{text}` isn't made of 0s and 1s");
+    }
     let length = text.chars().count();
     if let Some(max) = column.max_chars
         && length > max
@@ -242,11 +246,17 @@ fn fake_of(table: &str, chosen: &Chosen<'_>, fake: Fake) -> Result<Action> {
             column.name
         );
     }
+    if column.family == TypeFamily::BitString {
+        bail!(
+            "{origin}: {table}.{} holds bits, and no fake makes them",
+            column.name
+        );
+    }
     Ok(Action::Fake(fake))
 }
 
-/// Returns the pieces of a template made of `parts` for `chosen`. Fails when the column holds numbers, or the template
-/// reads a column the table lacks or one that is sanitized too.
+/// Returns the pieces of a template made of `parts` for `chosen`. Fails when the column holds
+/// numbers or bits, or the template reads a column the table lacks or one that is sanitized too.
 fn template_of(
     dialect: Dialect,
     table: &str,
@@ -259,6 +269,12 @@ fn template_of(
     if column.family.is_numeric() {
         bail!(
             "{origin}: {table}.{} holds numbers, but a template makes text",
+            column.name
+        );
+    }
+    if column.family == TypeFamily::BitString {
+        bail!(
+            "{origin}: {table}.{} holds bits, but a template makes text",
             column.name
         );
     }

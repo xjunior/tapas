@@ -64,8 +64,10 @@ pub enum TypeFamily {
     Decimal,
     /// Floating point: `float`, `double`, Postgres's `real` and `double precision`.
     Float,
-    /// `bit`.
+    /// MySQL's `bit`, which holds a number.
     Bit,
+    /// A string of bits, which is neither a number nor text: Postgres's `bit` and `bit varying`.
+    BitString,
     /// MySQL's `year`.
     Year,
     /// Text: `varchar`, `text`, Postgres's `character varying`.
@@ -83,14 +85,18 @@ impl TypeFamily {
     /// Whether the type holds numbers, so a text value can't fill it.
     #[must_use]
     pub fn is_numeric(self) -> bool {
-        matches!(
-            self,
+        match self {
             TypeFamily::WholeNumber
-                | TypeFamily::Decimal
-                | TypeFamily::Float
-                | TypeFamily::Bit
-                | TypeFamily::Year
-        )
+            | TypeFamily::Decimal
+            | TypeFamily::Float
+            | TypeFamily::Bit
+            | TypeFamily::Year => true,
+            TypeFamily::BitString
+            | TypeFamily::Text
+            | TypeFamily::Binary
+            | TypeFamily::DateTime
+            | TypeFamily::Other => false,
+        }
     }
 }
 
