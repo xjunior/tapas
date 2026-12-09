@@ -6,10 +6,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use super::plan;
-use super::{
-    init_config, load_plan, plan_command, run_command, sanitize_command, validate_command,
-};
+use super::init::init_config;
+use super::plan::{self, plan_command};
+use super::prepared::load_plan;
+use super::run::run_command;
+use super::sanitize::sanitize_command;
+use super::validate::validate_command;
 use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,

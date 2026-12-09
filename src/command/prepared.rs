@@ -8,15 +8,6 @@ use crate::plan::Plan;
 use crate::schema::{ForeignKey, Schema};
 use crate::since::Since;
 
-/// Returns the foreign keys between tables of the database at `source_url`, which
-/// [`Plan::try_new_with_foreign_keys`] turns into references.
-pub async fn foreign_keys(source_url: &str) -> Result<Vec<ForeignKey>> {
-    let source = Source::open(Side::Source, source_url, 1)?;
-    let keys = source.foreign_keys().await;
-    source.disconnect().await;
-    keys
-}
-
 /// What every subcommand but `init` starts from: the plan, the foreign keys it was made with, and
 /// the source they came from.
 pub struct Prepared {

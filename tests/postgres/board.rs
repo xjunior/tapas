@@ -33,7 +33,7 @@ async fn the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_comm
             transaction,
             ..Options::default()
         };
-        tapas::run_with_board(
+        tapas::command::run_with_board(
             plan,
             &format!("{base}/{source}"),
             2,

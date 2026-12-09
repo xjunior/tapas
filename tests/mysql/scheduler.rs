@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
-use tapas::db::Dialect;
-use tapas::db::Source;
+use tapas::db::{Side, Source};
 use tapas::extract::{self, Options};
 use tapas::output::Message;
 use tapas::progress::activity::{QueryState, Snapshot};
@@ -58,7 +57,7 @@ async fn start(base: &str, name: &str) -> Result<Run> {
         ))
         .await?;
     let plan = Plan::try_new(SAMPLERS.parse::<Config>()?, None)?;
-    let source = Source::try_new(Dialect::MySql, &format!("{base}/{database}"), 2)?;
+    let source = Source::open(Side::Source, &format!("{base}/{database}"), 2)?;
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
     board.capture_log();
     let (sender, writer) = mpsc::channel::<Message>(1);

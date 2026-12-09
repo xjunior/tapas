@@ -401,13 +401,13 @@ pub fn check_terminal(tui: bool, is_terminal: bool) -> Result<()> {
     Ok(())
 }
 
-/// Fails if `--explain` was given without `--source`. It also checks what `tapas plan`'s own
-/// check does, that the source is MySQL, until the tests move there.
+/// Fails if `--explain` was given without `--source`. What it needs of the source's kind is
+/// `tapas plan`'s own check.
 pub fn check_explain(explain: bool, source: Option<&str>) -> Result<()> {
     if explain && source.is_none() {
         bail!("--explain needs --source, since the source's optimizer does the explaining");
     }
-    crate::command::check_plan(explain, source)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -706,31 +706,18 @@ mod tests {
     }
 
     #[test]
-    fn explain_needs_a_mysql_source() {
-        let refused = |source| {
-            check_explain(true, source)
-                .expect_err("--explain is refused")
-                .to_string()
-        };
-
+    fn explain_needs_a_source() {
         assert_eq!(
-            refused(None),
+            check_explain(true, None)
+                .expect_err("--explain is refused")
+                .to_string(),
             "--explain needs --source, since the source's optimizer does the explaining"
         );
-        assert_eq!(
-            refused(Some("postgres://db/shop")),
-            "--explain works with a MySQL source only, not Postgres"
-        );
-    }
-
-    #[test]
-    fn explain_is_accepted_with_a_mysql_source_and_otherwise_unasked() {
         assert!(check_explain(true, Some("mysql://db/shop")).is_ok());
         assert!(
             check_explain(false, None).is_ok(),
             "not asked for, not checked"
         );
-        assert!(check_explain(false, Some("postgres://db/shop")).is_ok());
     }
 
     #[test]

@@ -115,7 +115,7 @@ pub async fn sample(
         .transpose()
         .map_err(anyhow::Error::msg)?;
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
-    let rows = tapas::run(
+    let rows = tapas::command::run(
         Plan::try_new(config, since)?,
         &format!("{base}/{source}"),
         4,

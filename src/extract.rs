@@ -1311,7 +1311,7 @@ fn log_at(started: Instant, board: Option<&Board>, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Dialect;
+    use crate::db::Side;
 
     #[test]
     fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {
@@ -1478,7 +1478,7 @@ for a connection: SELECT 1"
         second_status: &[u8],
     ) -> Result<String> {
         let plan = Plan::try_new(TWO_SAMPLERS.parse()?, None)?;
-        let source = Source::try_new(Dialect::MySql, "mysql://root@127.0.0.1:1/shop", 1)?;
+        let source = Source::open(Side::Source, "mysql://root@127.0.0.1:1/shop", 1)?;
         let (output, mut written) = mpsc::channel(8);
         let mut context = Shared::new(
             plan,

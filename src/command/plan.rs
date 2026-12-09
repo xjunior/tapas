@@ -10,7 +10,7 @@ use super::prepared::Prepared;
 use crate::advice::explain::{Scan, report};
 use crate::advice::lint::schema_warnings;
 use crate::db::endpoint::dialect_of;
-use crate::db::{Dialect, Side, Source};
+use crate::db::{Dialect, Source};
 use crate::plan::Plan;
 use crate::schema::Schema;
 
@@ -33,22 +33,10 @@ pub fn check(explain: bool, source: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Asks the source how it would run each query of `plan` that needs no values from a parent, and
+/// Asks `source` how it would run each query of `plan` that needs no values from a parent, and
 /// returns a report of the ones that scan a whole table, largest estimate first. It plans the
 /// queries and never runs them, so it reads no rows. Explains up to `connections` queries at once.
-///
-/// # Panics
-///
-/// Never.
-pub async fn explain(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
-    let source = Source::open(Side::Source, source_url, connections)?;
-    let explained = explain_on(plan, &source, connections).await;
-    source.disconnect().await;
-    explained
-}
-
-/// Like [`explain`], on `source`.
-async fn explain_on(plan: &Plan, source: &Source, connections: usize) -> Result<String> {
+pub async fn explain(plan: &Plan, source: &Source, connections: usize) -> Result<String> {
     let explainable = plan.explain_queries(source.dialect());
     let explained: Vec<Option<u64>> = stream::iter(&explainable.queries)
         .map(|query| async {
@@ -78,21 +66,11 @@ async fn explain_on(plan: &Plan, source: &Source, connections: usize) -> Result<
     ))
 }
 
-/// Estimates how many rows each table adds to the sample `plan` describes, from the source's
-/// catalog statistics and, for a `since` limit on MySQL, the optimizer's estimate. Reads no rows.
-/// Returns what `tapas plan --source` prints. Explains up to `connections` queries at once.
-pub async fn forecast(plan: &Plan, source_url: &str, connections: usize) -> Result<String> {
-    let source = Source::open(Side::Source, source_url, connections)?;
-    let forecast = match source.schema().await {
-        Ok(schema) => forecast_on(plan, &source, &schema, connections).await,
-        Err(error) => Err(error),
-    };
-    source.disconnect().await;
-    forecast
-}
-
-/// Like [`forecast`], on `source`, whose `schema` the caller read.
-async fn forecast_on(
+/// Estimates how many rows each table adds to the sample `plan` describes, from `schema`, which
+/// the caller read from `source`, and, for a `since` limit on MySQL, the optimizer's estimate.
+/// Reads no rows. Returns what `tapas plan --source` prints. Explains up to `connections` queries
+/// at once.
+pub async fn forecast(
     plan: &Plan,
     source: &Source,
     schema: &Schema,
@@ -244,10 +222,30 @@ async fn advise(
 ) -> Result<Vec<String>> {
     let plan = &prepared.plan;
     if explain_queries {
-        said.push_str(&explain_on(plan, source, connections).await?);
+        said.push_str(&explain(plan, source, connections).await?);
         said.push('\n');
     }
     let schema = prepared.schema(source).await?;
-    said.push_str(&forecast_on(plan, source, &schema, connections).await?);
+    said.push_str(&forecast(plan, source, &schema, connections).await?);
     Ok(schema_warnings(plan, &schema, &prepared.foreign_keys))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explain_needs_a_mysql_source() {
+        assert_eq!(
+            check(true, Some("postgres://db/shop"))
+                .expect_err("--explain is refused")
+                .to_string(),
+            "--explain works with a MySQL source only, not Postgres"
+        );
+        assert!(check(true, Some("mysql://db/shop")).is_ok());
+        assert!(
+            check(false, Some("postgres://db/shop")).is_ok(),
+            "not asked for, not checked"
+        );
+    }
 }

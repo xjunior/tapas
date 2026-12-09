@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::db::{Side, Source};
 use tapas::{Config, Plan};
 
 use super::support::{connect, recreate, url};
@@ -37,6 +38,14 @@ async fn seeded(base: &str, name: &str) -> Result<(mysql_async::Conn, String)> {
     Ok((connection, format!("{base}/{database}")))
 }
 
+/// Explains `plan`'s queries on the source at `url`, opened for this alone.
+async fn explain(plan: &Plan, url: &str, connections: usize) -> Result<String> {
+    let source = Source::open(Side::Source, url, connections)?;
+    let explained = tapas::command::explain(plan, &source, connections).await;
+    source.disconnect().await;
+    explained
+}
+
 #[tokio::test]
 async fn a_query_without_an_index_is_flagged_with_the_optimizers_estimate() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
@@ -60,7 +69,7 @@ samplers:
     .parse()?;
     let plan = Plan::try_new(config, None)?;
 
-    let report = tapas::explain(&plan, &source, 4).await?;
+    let report = explain(&plan, &source, 4).await?;
 
     let mut lines = report.lines();
     assert_eq!(
@@ -101,7 +110,7 @@ async fn explain_reads_no_rows_and_changes_nothing() -> Result<()> {
         None,
     )?;
 
-    tapas::explain(&plan, &source, 1).await?;
+    explain(&plan, &source, 1).await?;
 
     let rows: Option<u64> = connection
         .query_first("SELECT COUNT(*) FROM events")
@@ -123,7 +132,7 @@ async fn a_query_the_database_refuses_names_its_sampler() -> Result<()> {
         None,
     )?;
 
-    let error = tapas::explain(&plan, &source, 1)
+    let error = explain(&plan, &source, 1)
         .await
         .expect_err("the table doesn't exist");
 

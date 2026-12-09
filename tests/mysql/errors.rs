@@ -45,7 +45,7 @@ async fn create_database(base: &str, name: &str) -> Result<Conn> {
 async fn error_of(base: &str, name: &str, samplers: &str, debug: bool) -> Result<String> {
     let config: Config = samplers.parse()?;
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
-    let error = tapas::run(
+    let error = tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{name}"),
         2,
@@ -158,10 +158,9 @@ async fn names_the_source_and_table_when_the_source_drops_the_connection() -> Re
     let plan = Plan::try_new(config, None)?;
     let source = format!("{base}/{name}");
     let output = Output::File(env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id())));
-    let run =
-        tokio::spawn(
-            async move { tapas::run(plan, &source, 1, &output, Options::default()).await },
-        );
+    let run = tokio::spawn(async move {
+        tapas::command::run(plan, &source, 1, &output, Options::default()).await
+    });
 
     let processes = format!(
         "SELECT COUNT(*) FROM information_schema.processlist WHERE db = '{name}' \
@@ -209,7 +208,7 @@ async fn a_wrong_password_is_hinted_and_never_shown() -> Result<()> {
         .rsplit_once('@')
         .context("the URL names a user and password")?;
     let source = format!("mysql://root:s3ntinel@{server}/mysql");
-    let error = tapas::init_config(&source, None, false)
+    let error = tapas::command::init_config(&source, None, false)
         .await
         .expect_err("the password is wrong");
     let message = render(&error);

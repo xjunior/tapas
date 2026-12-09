@@ -88,7 +88,8 @@ async fn sanitizes_in_place_and_keeps_joins_working() -> Result<()> {
     let rules = config("place", RULES)?;
 
     let done =
-        tapas::sanitize_command(&[rules], &url, &apply("s3cret"), Transaction::Run, 7).await?;
+        tapas::command::sanitize_command(&[rules], &url, &apply("s3cret"), Transaction::Run, 7)
+            .await?;
     assert_eq!(done.tables, ["audit_log", "orders", "users"]);
 
     // 14 users have an email; each has two orders, which still match it.
@@ -114,7 +115,7 @@ async fn sanitizes_in_place_and_keeps_joins_working() -> Result<()> {
     .await?;
     assert_eq!(notes[0][0].as_deref(), Some("1"));
 
-    let again = tapas::sanitize_command(
+    let again = tapas::command::sanitize_command(
         &[config("again", RULES)?],
         &url,
         &apply("s3cret"),
@@ -133,7 +134,7 @@ async fn a_script_makes_what_running_it_in_place_makes() -> Result<()> {
     let (applied, applied_url) = database(&base, "pg_applied").await?;
     let (scripted, scripted_url) = database(&base, "pg_scripted").await?;
     let rules = config("script", RULES)?;
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &applied_url,
         &apply("shared"),
@@ -143,7 +144,7 @@ async fn a_script_makes_what_running_it_in_place_makes() -> Result<()> {
     .await?;
 
     let path = env::temp_dir().join(format!("tapas-pg-sanitize-{}.sql", process::id()));
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         &[rules],
         &scripted_url,
         &Mode::File(path.clone()),
@@ -179,7 +180,7 @@ async fn refuses_a_column_that_a_foreign_key_follows() -> Result<()> {
         "reference",
         "sanitize:\n  tables:\n    orders:\n      user_id: { value: 1 }\n",
     )?;
-    let error = tapas::sanitize_command(&[rules], &url, &apply("k"), Transaction::Run, 7)
+    let error = tapas::command::sanitize_command(&[rules], &url, &apply("k"), Transaction::Run, 7)
         .await
         .expect_err("a reference follows user_id");
     assert!(
@@ -202,7 +203,7 @@ async fn an_empty_schema_has_nothing_to_sanitize_and_says_which_schema_tapas_rea
     admin
         .batch_execute(&format!("CREATE DATABASE {database}"))
         .await?;
-    let error = tapas::sanitize_command(
+    let error = tapas::command::sanitize_command(
         &[config("pg_empty", RULES)?],
         &format!("{base}/{database}"),
         &apply("k"),

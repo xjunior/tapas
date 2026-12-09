@@ -111,7 +111,7 @@ async fn sanitizes_in_place_and_keeps_joins_working() -> Result<()> {
     let before = db.texts("SELECT email FROM users ORDER BY id").await?;
     let rules = config("place", RULES)?;
 
-    let done = tapas::sanitize_command(
+    let done = tapas::command::sanitize_command(
         &[rules],
         &db.url,
         &apply("s3cret"),
@@ -185,7 +185,7 @@ async fn the_same_secret_makes_the_same_fakes_and_another_does_not() -> Result<(
     let mut emails = Vec::new();
     for (name, secret) in [("one", "alpha"), ("two", "alpha"), ("three", "beta")] {
         let mut db = Fixture::new(&base, name).await?;
-        tapas::sanitize_command(
+        tapas::command::sanitize_command(
             std::slice::from_ref(&rules),
             &db.url,
             &apply(secret),
@@ -209,7 +209,7 @@ async fn a_script_ending_in_gz_in_any_case_is_gzipped_and_leaves_no_partial_file
     let path = env::temp_dir().join(format!("tapas-sanitize-{}.sql.GZ", process::id()));
     let partial = PathBuf::from(format!("{}.partial", path.display()));
 
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         &[rules],
         &scripted.url,
         &Mode::File(path.clone()),
@@ -242,7 +242,7 @@ async fn a_script_makes_what_running_it_in_place_makes() -> Result<()> {
     let rules = config("script", RULES)?;
     let mut applied = Fixture::new(&base, "applied").await?;
     let mut scripted = Fixture::new(&base, "scripted").await?;
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &applied.url,
         &apply("shared"),
@@ -252,7 +252,7 @@ async fn a_script_makes_what_running_it_in_place_makes() -> Result<()> {
     .await?;
 
     let path: PathBuf = env::temp_dir().join(format!("tapas-sanitize-{}.sql", process::id()));
-    let done = tapas::sanitize_command(
+    let done = tapas::command::sanitize_command(
         &[rules],
         &scripted.url,
         &Mode::File(path.clone()),
@@ -293,7 +293,7 @@ async fn a_second_run_leaves_a_sanitized_database_alone() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
     let mut db = Fixture::new(&base, "twice").await?;
     let rules = config("twice", RULES)?;
-    tapas::sanitize_command(
+    tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &db.url,
         &apply("k"),
@@ -304,7 +304,8 @@ async fn a_second_run_leaves_a_sanitized_database_alone() -> Result<()> {
     let first = db.texts("SELECT email FROM users ORDER BY id").await?;
 
     let again =
-        tapas::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000).await?;
+        tapas::command::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
+            .await?;
     assert!(again.tables.is_empty(), "{again:?}");
     assert_eq!(again.already_done, ["audit_log", "orders", "users"]);
     assert_eq!(
@@ -322,9 +323,10 @@ async fn refuses_a_column_that_a_foreign_key_follows() -> Result<()> {
         "reference",
         "sanitize:\n  tables:\n    orders:\n      user_id: { value: 1 }\n",
     )?;
-    let error = tapas::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
-        .await
-        .expect_err("a reference follows user_id");
+    let error =
+        tapas::command::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
+            .await
+            .expect_err("a reference follows user_id");
     let message = error.to_string();
     assert!(
         message.contains("orders.user_id can't be sanitized, because a reference follows it"),
@@ -361,9 +363,10 @@ async fn failing(base: &str, name: &str) -> Result<(Fixture, String)> {
 async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
     let (mut db, rules) = failing(&base, "all_or_nothing").await?;
-    let error = tapas::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
-        .await
-        .expect_err("b_unique fails");
+    let error =
+        tapas::command::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
+            .await
+            .expect_err("b_unique fails");
     let message = render(&error);
     let target = target_of(&db.url);
     assert!(
@@ -401,7 +404,7 @@ async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails() -> R
 async fn a_table_by_table_run_keeps_the_tables_it_finished() -> Result<()> {
     let Some(base) = url() else { return Ok(()) };
     let (mut db, rules) = failing(&base, "by_table").await?;
-    let error = tapas::sanitize_command(
+    let error = tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &db.url,
         &apply("k"),
@@ -430,8 +433,14 @@ async fn a_table_by_table_run_keeps_the_tables_it_finished() -> Result<()> {
     db.connection
         .query_drop("ALTER TABLE b_unique DROP INDEX email")
         .await?;
-    let again =
-        tapas::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Table, 50_000).await?;
+    let again = tapas::command::sanitize_command(
+        &[rules],
+        &db.url,
+        &apply("k"),
+        Transaction::Table,
+        50_000,
+    )
+    .await?;
     assert_eq!(again.already_done, ["a_first"]);
     assert_eq!(again.tables, ["b_unique"]);
     db.finish().await
@@ -445,9 +454,10 @@ async fn refuses_a_rule_for_a_table_the_database_lacks() -> Result<()> {
         "typo",
         "sanitize:\n  tables:\n    userz:\n      email: null\n",
     )?;
-    let error = tapas::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
-        .await
-        .expect_err("no table userz");
+    let error =
+        tapas::command::sanitize_command(&[rules], &db.url, &apply("k"), Transaction::Run, 50_000)
+            .await
+            .expect_err("no table userz");
     let target = target_of(&db.url);
     assert!(
         error.to_string().ends_with(&format!(
@@ -472,7 +482,7 @@ async fn an_empty_database_has_nothing_to_sanitize() -> Result<()> {
     recreate(&mut connection, database).await?;
     let rules = config("empty", RULES)?;
     let empty = format!("{base}/{database}");
-    let error = tapas::sanitize_command(
+    let error = tapas::command::sanitize_command(
         std::slice::from_ref(&rules),
         &empty,
         &apply("k"),
@@ -489,7 +499,7 @@ async fn an_empty_database_has_nothing_to_sanitize() -> Result<()> {
         )
     );
 
-    let error = tapas::sanitize_command(&[rules], &base, &apply("k"), Transaction::Run, 7)
+    let error = tapas::command::sanitize_command(&[rules], &base, &apply("k"), Transaction::Run, 7)
         .await
         .expect_err("no database, so no tables");
     assert_eq!(

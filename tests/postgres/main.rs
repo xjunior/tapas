@@ -9,6 +9,7 @@ use std::time::Duration;
 use std::{env, fs, process};
 
 use anyhow::{Context, Result, bail};
+use tapas::db::{Side, Source};
 use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
@@ -229,7 +230,7 @@ async fn extracts_a_sample_into_a_sql_file_that_loads_into_postgres() -> Result<
     let output = env::temp_dir().join(format!("tapas-pg-test-{}.sql", process::id()));
     let config: Config = SAMPLERS.parse()?;
     let since: Since = "2 weeks".parse().map_err(anyhow::Error::msg)?;
-    let rows_written = tapas::run(
+    let rows_written = tapas::command::run(
         Plan::try_new(config, Some(since))?,
         &format!("{base}/{}", databases[0]),
         4,
@@ -306,7 +307,7 @@ sanitize:
     .parse()?;
     let plan = Plan::try_new(config, Some(Since::Ever))?;
 
-    let error = tapas::run(
+    let error = tapas::command::run(
         plan.clone(),
         &source_url,
         2,
@@ -317,7 +318,7 @@ sanitize:
     .expect_err("tapas refuses to write into its source");
     assert!(error.to_string().contains("source"), "{error}");
 
-    let rows_written = tapas::run(
+    let rows_written = tapas::command::run(
         plan,
         &source_url,
         2,
@@ -385,7 +386,7 @@ async fn says_what_a_target_user_needs_to_skip_foreign_key_checks() -> Result<()
     let source_url = format!("{base}/{}", databases[0]);
     let plan = Plan::try_new(SAMPLERS.parse()?, Some(Since::Ever))?;
 
-    let error = tapas::run(plan.clone(), &source_url, 2, &target, Options::default())
+    let error = tapas::command::run(plan.clone(), &source_url, 2, &target, Options::default())
         .await
         .expect_err("an ordinary user can't skip foreign key checks");
     let message = tapas::report::render(&error);
@@ -407,7 +408,8 @@ async fn says_what_a_target_user_needs_to_skip_foreign_key_checks() -> Result<()
     admin
         .batch_execute("GRANT SET ON PARAMETER session_replication_role TO tapas_writer")
         .await?;
-    let rows_written = tapas::run(plan, &source_url, 2, &target, Options::default()).await?;
+    let rows_written =
+        tapas::command::run(plan, &source_url, 2, &target, Options::default()).await?;
     assert_eq!(rows_written["users"], 30, "the grant is enough");
 
     drop_databases(&admin, databases).await?;
@@ -442,7 +444,7 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
         ..Options::default()
     };
 
-    let error = tapas::run(plan.clone(), &source_url, 2, &target, options)
+    let error = tapas::command::run(plan.clone(), &source_url, 2, &target, options)
         .await
         .expect_err("the target has no total column");
     let message = format!("{error:#}");
@@ -463,7 +465,7 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
         debug: true,
         ..options
     };
-    let error = tapas::run(plan, &source_url, 2, &target, debug)
+    let error = tapas::command::run(plan, &source_url, 2, &target, debug)
         .await
         .expect_err("the target has no total column");
     let message = format!("{error:#}");
@@ -490,7 +492,7 @@ async fn debug_shows_the_row_the_target_refused() -> Result<()> {
         .await?;
     let config: Config = "samplers:\n  - table: orders\n    limit: all\n".parse()?;
 
-    let error = tapas::run(
+    let error = tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", databases[0]),
         2,
@@ -560,7 +562,7 @@ samplers:
 "#
     .parse()?;
     let output = env::temp_dir().join(format!("tapas-pg-composite-{}.sql", process::id()));
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", databases[0]),
         4,
@@ -641,7 +643,9 @@ INSERT INTO orders VALUES (1, 1, 3), (2, 2, 1), (3, 2, 2);
     }
     let source_url = format!("{base}/{}", databases[0]);
 
-    let keys = tapas::foreign_keys(&source_url).await?;
+    let source = Source::open(Side::Source, &source_url, 1)?;
+    let keys = source.foreign_keys().await?;
+    source.disconnect().await;
     let described: Vec<String> = keys
         .iter()
         .map(|key| {
@@ -663,7 +667,7 @@ INSERT INTO orders VALUES (1, 1, 3), (2, 2, 1), (3, 2, 2);
     let config: Config =
         "samplers:\n  - table: orders\n    where: id <= 2\n    limit: all\n".parse()?;
     let output = env::temp_dir().join(format!("tapas-pg-keys-{}.sql", process::id()));
-    tapas::run(
+    tapas::command::run(
         Plan::try_new_with_foreign_keys(config, None, &keys)?,
         &source_url,
         4,
@@ -810,7 +814,7 @@ async fn rerun(
     options: Options,
 ) -> Result<BTreeMap<String, u64>> {
     let config: Config = samplers.parse()?;
-    tapas::run(
+    tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", databases[0]),
         2,
@@ -1056,7 +1060,7 @@ async fn a_sql_file_with_skip_or_update_loads_onto_rows_that_exist() -> Result<(
         async move {
             let path = env::temp_dir().join(format!("tapas-pg-rerun-{}.sql", process::id()));
             let config: Config = RERUN_SAMPLERS.parse()?;
-            tapas::run(
+            tapas::command::run(
                 Plan::try_new(config, None)?,
                 &format!("{base}/{}", databases[0]),
                 2,
@@ -1125,10 +1129,9 @@ async fn names_the_source_and_table_when_the_source_ends_the_connection() -> Res
     let source = format!("{base}/{}", databases[0]);
     let output =
         Output::File(env::temp_dir().join(format!("tapas-pg-source-lost-{}.sql", process::id())));
-    let run =
-        tokio::spawn(
-            async move { tapas::run(plan, &source, 1, &output, Options::default()).await },
-        );
+    let run = tokio::spawn(async move {
+        tapas::command::run(plan, &source, 1, &output, Options::default()).await
+    });
 
     let running = format!(
         "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND query LIKE 'SELECT%' \
@@ -1181,7 +1184,7 @@ async fn says_why_the_target_ended_an_idle_transaction() -> Result<()> {
         "{base}/{}?options=-c%20idle_in_transaction_session_timeout%3D500",
         databases[1]
     ));
-    let error = tapas::run(
+    let error = tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/{}", databases[0]),
         1,
@@ -1256,7 +1259,8 @@ async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_targ
         batch_rows: 1,
         ..Options::default()
     };
-    let run = tokio::spawn(async move { tapas::run(plan, &source, 1, &target, options).await });
+    let run =
+        tokio::spawn(async move { tapas::command::run(plan, &source, 1, &target, options).await });
 
     let waiting = format!(
         "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
@@ -1339,7 +1343,8 @@ async fn a_failed_run_commits_nothing_it_still_had_queued() -> Result<()> {
         batch_rows: 1,
         ..Options::default()
     };
-    let run = tokio::spawn(async move { tapas::run(plan, &source, 3, &target, options).await });
+    let run =
+        tokio::spawn(async move { tapas::command::run(plan, &source, 3, &target, options).await });
 
     let waiting = format!(
         "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",

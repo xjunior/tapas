@@ -4,6 +4,7 @@ use std::{env, fs, process};
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::db::{Side, Source};
 use tapas::{Config, Options, Output, Plan};
 
 use super::support::{connect, recreate, tapas_command, url};
@@ -87,13 +88,15 @@ async fn sample(name: &str, samplers: &str, refs: Refs) -> Result<Rows> {
     let config: Config = samplers.parse()?;
     let plan = match refs {
         Refs::ForeignKeys => {
-            let keys = tapas::foreign_keys(&source_url).await?;
+            let source = Source::open(Side::Source, &source_url, 1)?;
+            let keys = source.foreign_keys().await?;
+            source.disconnect().await;
             Plan::try_new_with_foreign_keys(config, None, &keys)?
         }
         Refs::Declared => Plan::try_new(config, None)?,
     };
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
-    tapas::run(
+    tapas::command::run(
         plan,
         &source_url,
         4,
@@ -176,7 +179,9 @@ async fn reads_every_foreign_key_of_the_database() -> Result<()> {
         .query_drop(format!("USE {database}; {SCHEMA}"))
         .await?;
 
-    let keys = tapas::foreign_keys(&format!("{base}/{database}")).await?;
+    let source = Source::open(Side::Source, &format!("{base}/{database}"), 1)?;
+    let keys = source.foreign_keys().await?;
+    source.disconnect().await;
     let described: Vec<String> = keys
         .iter()
         .map(|key| {

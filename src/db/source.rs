@@ -61,23 +61,6 @@ impl Source {
             Side::Target => "--target",
         };
         let dialect = dialect_of(url, what)?;
-        Self::try_new_with_side(side, dialect, url, connections)
-    }
-
-    /// Prepares connections to the `dialect` database at `url`, at most `connections` at once,
-    /// each only allowed to read. Nothing connects until the first query.
-    pub fn try_new(dialect: Dialect, url: &str, connections: usize) -> Result<Self> {
-        Self::try_new_with_side(Side::Source, dialect, url, connections)
-    }
-
-    /// Like [`Source::try_new`], for a database on `side` of the run: `tapas sanitize` reads its
-    /// target's catalogs through a `Source`.
-    pub fn try_new_with_side(
-        side: Side,
-        dialect: Dialect,
-        url: &str,
-        connections: usize,
-    ) -> Result<Self> {
         let pools = Self::pools(dialect, url, connections).context(ParsingUrl(side))?;
         let endpoint = Endpoint::parse(url).context(ParsingUrl(side))?;
         Ok(Self {

@@ -5,8 +5,7 @@ use std::process::Output;
 use std::{env, fs, process};
 
 use anyhow::Result;
-use tapas::db::Dialect;
-use tapas::db::Source;
+use tapas::db::{Side, Source};
 
 use super::{connect, tapas_command, url};
 
@@ -49,7 +48,7 @@ async fn reads_tables_columns_and_estimates_from_the_catalogs_alone() -> Result<
     let (_, host) = base.split_once('@').expect("the test URL has a user");
     let as_role = format!("postgres://tapas_lint:pw@{host}/{database}");
 
-    let source = Source::try_new(Dialect::Postgres, &as_role, 1)?;
+    let source = Source::open(Side::Source, &as_role, 1)?;
     let schema = source.schema().await;
     let rows_denied = connect(&as_role)
         .await?

@@ -21,10 +21,6 @@ pub(crate) mod since;
 pub mod sql;
 pub(crate) mod tui;
 
-pub use command::{
-    Prepared, explain, forecast, foreign_keys, init_config, load_plan, plan_command, run,
-    run_command, run_with_board, sanitize_command, validate_command,
-};
 pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
@@ -141,7 +137,7 @@ mod tests {
     }
 
     /// The names at the crate's root that lead to I/O: the modules, what `lib.rs` re-exports
-    /// from them, such as `Options` and `run_command`, and what it re-exports of `db`'s I/O.
+    /// from them, such as `Options`, and what it re-exports of `db`'s I/O.
     ///
     /// # Panics
     ///

@@ -58,7 +58,7 @@ async fn writes_straight_into_a_target_database() -> Result<()> {
     let source = format!("{base}/tapas_target_source");
 
     // Writing into the source is refused.
-    let error = tapas::run(
+    let error = tapas::command::run(
         plan.clone(),
         &source,
         2,
@@ -69,7 +69,7 @@ async fn writes_straight_into_a_target_database() -> Result<()> {
     .expect_err("tapas refuses to write into its source");
     assert!(error.to_string().contains("source"), "{error}");
 
-    let rows = tapas::run(
+    let rows = tapas::command::run(
         plan,
         &source,
         2,
@@ -171,7 +171,7 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
         ..Options::default()
     };
 
-    let error = tapas::run(plan.clone(), &source_url, 2, &target, options)
+    let error = tapas::command::run(plan.clone(), &source_url, 2, &target, options)
         .await
         .expect_err("the target has no name column");
     let message = format!("{error:#}");
@@ -192,7 +192,7 @@ async fn says_why_the_target_refused_a_statement() -> Result<()> {
         debug: true,
         ..options
     };
-    let error = tapas::run(plan, &source_url, 2, &target, debug)
+    let error = tapas::command::run(plan, &source_url, 2, &target, debug)
         .await
         .expect_err("the target has no name column");
     let message = format!("{error:#}");
@@ -228,7 +228,7 @@ async fn debug_shows_the_row_the_target_refused() -> Result<()> {
         .await?;
 
     let config: Config = "samplers:\n  - table: users\n    limit: all\n".parse()?;
-    let error = tapas::run(
+    let error = tapas::command::run(
         Plan::try_new(config, None)?,
         &format!("{base}/tapas_row_source"),
         2,
@@ -412,7 +412,10 @@ async fn fails_at_once_when_the_target_drops_the_connection_mid_run() -> Result<
         batch_rows: 10,
         ..Options::default()
     };
-    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 2, &target, options).await });
+    let run =
+        tokio::spawn(
+            async move { tapas::command::run(plan, &source_url, 2, &target, options).await },
+        );
 
     // Once the target has a session and some statements to run, close it from the server's side.
     let processes = "SELECT COUNT(*) FROM information_schema.processlist \
@@ -491,7 +494,7 @@ async fn an_insert_over_max_allowed_packet_says_to_send_fewer_rows() -> Result<(
         let target = Output::Database(format!(
             "{base}/tapas_packet_target?max_allowed_packet=1024"
         ));
-        let error = tapas::run(
+        let error = tapas::command::run(
             Plan::try_new(config, None)?,
             &format!("{base}/tapas_packet_source"),
             1,
@@ -583,7 +586,10 @@ async fn a_source_lost_while_it_waited_for_the_target_blames_the_target() -> Res
         batch_rows: 1,
         ..Options::default()
     };
-    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 1, &output, options).await });
+    let run =
+        tokio::spawn(
+            async move { tapas::command::run(plan, &source_url, 1, &output, options).await },
+        );
 
     let waits = format!(
         "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
@@ -684,7 +690,10 @@ async fn a_failed_run_commits_nothing_it_still_had_queued() -> Result<()> {
         batch_rows: 1,
         ..Options::default()
     };
-    let run = tokio::spawn(async move { tapas::run(plan, &source_url, 3, &output, options).await });
+    let run =
+        tokio::spawn(
+            async move { tapas::command::run(plan, &source_url, 3, &output, options).await },
+        );
 
     let waits = format!(
         "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
