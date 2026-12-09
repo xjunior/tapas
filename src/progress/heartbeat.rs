@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 use tokio::time;
 
+use crate::duration;
+
 /// How often the heartbeat speaks.
 pub const INTERVAL: Duration = Duration::from_secs(60);
 
@@ -199,7 +201,7 @@ pub fn describe(snapshot: &Snapshot) -> Option<String> {
         if index > 0 {
             line.push_str(", ");
         }
-        let _ = write!(line, "{label} for {}", format_duration(*running));
+        let _ = write!(line, "{label} for {}", duration::format(*running));
     }
     let unnamed = snapshot.units.len().saturating_sub(MOST_NAMED);
     if unnamed > 0 {
@@ -217,30 +219,19 @@ pub fn describe(snapshot: &Snapshot) -> Option<String> {
     match snapshot.writer {
         Writer::Idle => {}
         Writer::Writing { running, queued } => {
-            let running = format_duration(running);
+            let running = duration::format(running);
             let _ = write!(
                 line,
                 "; writer: one statement for {running}, {queued} queued"
             );
         }
         Writer::Committing { running, queued } => {
-            let running = format_duration(running);
+            let running = duration::format(running);
             let _ = write!(line, "; writer: committing for {running}, {queued} queued");
         }
     }
     let _ = write!(line, "; {} rows written", snapshot.rows);
     Some(line)
-}
-
-/// Writes `duration` as `45s`, `5m07s` or `1h02m`.
-#[must_use]
-pub(crate) fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3_600 => format!("{}m{:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60),
-    }
 }
 
 /// The heartbeat task. It stops when this is dropped.
