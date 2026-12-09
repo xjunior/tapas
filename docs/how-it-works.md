@@ -69,6 +69,8 @@ tapas never holds a whole table in memory.
 - Memory stays flat. Rows stream through, and tapas holds the ids that later tables need, never the tables. A slow
   disk or target slows the reads down instead of filling memory. A source query that waits too long can be closed by
   the source server; see [Lost the connection to the source](tuning.md#lost-the-connection-to-the-source).
+- A slow target shows. Every minute the log's [heartbeat](cli.md#progress-and-the-heartbeat) names what still runs,
+  including the statement or commit the writer is on, for how long, and how many statements wait behind it.
 - A failed run to a file leaves nothing behind. tapas keeps the file only if the whole run worked. See
   [The output](cli.md#the-output).
 - A failed `--target` run keeps the tables that committed before the failure, since each table commits as it finishes.

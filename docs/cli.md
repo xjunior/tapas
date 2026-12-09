@@ -395,7 +395,9 @@ its table and slice. `tapas init` takes no `--debug`, so its errors always hide 
 ### `--tui`
 
 A live screen with the total, what the run does right now, and every table with how far its samplers got. It takes
-over the terminal, so it needs one: without it, tapas stops with `--tui needs a terminal, but stdout isn't one`. It
+over the terminal, so it needs one: without it, tapas stops with `--tui needs a terminal, but stdout isn't one`. If the
+terminal can't be taken over, tapas stops before it opens the output, with
+[`the progress screen can't start`](tuning.md#the-progress-screen-cant-start). It
 opens on [`Activity`](#the-activity-tab), and the other tabs list the tables by state. This is a run into a target, a
 moment after it started, on the `Running` tab:
 
@@ -544,7 +546,16 @@ prints what is still running, longest first, the queries in flight and the rows 
 ```
 
 It names the five that have run longest, and counts the rest, as in `, and 2 more`. A duration reads `45s`, `5m07s` or
-`1h02m`. The line stops when the extraction ends.
+`1h02m`. The line goes on until the output finishes, so it covers the writer's last statements and commit too.
+
+While the writer runs a statement or a commit, the line also says for how long, and how many statements wait behind it.
+A run held up by a slow target or disk shows it there instead of looking idle:
+
+```text
+[ 120.00s] still running: shop.yml sampler #3 (orders) for 2m00s; 2 queries in flight; writer: one statement for 12s, 200 queued; 48000 rows written
+```
+
+It reads `writer: committing for …` during a commit, and leaves the writer out while it waits for statements.
 
 ## `tapas plan`
 

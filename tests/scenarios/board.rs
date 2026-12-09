@@ -13,6 +13,7 @@ use tapas::progress::board::{Board, SamplerProgress, State, Summary};
 use tapas::{Config, Options, Output, Plan, SamplerId};
 
 use super::Database;
+use super::wait_for::wait_for;
 
 const SCHEMA: &str = "
 CREATE TABLE users (id BIGINT PRIMARY KEY, name VARCHAR(100), manager_id BIGINT);
@@ -343,4 +344,68 @@ pub async fn the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_
         D::drop_database(&base, &format!("tapas_activity_{name}_target")).await?;
     }
     Ok(())
+}
+
+pub async fn the_heartbeat_names_the_writer_until_the_output_finishes<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let (source, target) = ("tapas_heartbeat_source", "tapas_heartbeat_target");
+    D::create(
+        &base,
+        source,
+        "CREATE TABLE users (id BIGINT PRIMARY KEY); INSERT INTO users VALUES (1);",
+    )
+    .await?;
+    // Another session holds an uncommitted user 1, so the writer's INSERT waits for it after the
+    // extraction has handed over its only statement and ended.
+    let mut blocker =
+        D::create(&base, target, "CREATE TABLE users (id BIGINT PRIMARY KEY);").await?;
+    blocker
+        .execute("BEGIN; INSERT INTO users VALUES (1)")
+        .await?;
+    let mut watcher = D::connect(&base).await?;
+
+    let plan = Plan::try_new(
+        "samplers:\n  - table: users\n    limit: all\n".parse()?,
+        None,
+    )?;
+    let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
+    board.capture_log();
+    let options = Options {
+        transaction: Transaction::Run,
+        heartbeat: Duration::from_millis(100),
+        ..Options::default()
+    };
+    let source_url = format!("{base}/{source}");
+    let output = Output::Database(format!("{base}/{target}"));
+    let run = tapas::command::run_with_board(
+        plan,
+        &source_url,
+        1,
+        &output,
+        options,
+        Some(Arc::clone(&board)),
+    );
+    let release = async {
+        wait_for(&mut watcher, &D::lock_waits(target), |waiting| waiting > 0).await?;
+        // Several heartbeats long.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        blocker.execute("ROLLBACK").await
+    };
+    let (run, released) = tokio::join!(run, release);
+    released?;
+    run?;
+
+    let log = board.take_log();
+    assert!(
+        log.iter()
+            .any(|line| line
+                .contains("] still running: 0 queries in flight; writer: one statement for")),
+        "the heartbeat goes on while only the writer works: {log:#?}"
+    );
+
+    drop((blocker, watcher));
+    D::drop_database(&base, source).await?;
+    D::drop_database(&base, target).await
 }

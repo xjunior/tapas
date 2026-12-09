@@ -16,6 +16,7 @@ use crate::db::{Dialect, Endpoint};
 use crate::interrupt::Interrupt;
 use crate::plan::SamplerId;
 use crate::progress::activity::{Activity, Commits};
+use crate::progress::heartbeat::Progress;
 
 /// Where the sample goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,14 +137,22 @@ pub enum Checkpoint {
 /// instead of filling memory.
 pub(super) const QUEUE: usize = 256;
 
-/// Tells an [`Activity`], when there is one, what a writer is doing. It adds an atomic store or
-/// two per statement, which holds hundreds of rows.
+/// Tells the heartbeat's [`Progress`], and an [`Activity`] when there is one, what a writer is
+/// doing. The heartbeat costs two relaxed atomic stores and a clock read per statement, which
+/// holds hundreds of rows; an activity adds a few more.
 #[derive(Debug, Clone, Default)]
-pub(super) struct WriterReport {
-    pub(super) activity: Option<Arc<Activity>>,
+pub struct WriterReport {
+    progress: Arc<Progress>,
+    activity: Option<Arc<Activity>>,
 }
 
 impl WriterReport {
+    /// Reports to `progress`, and to `activity` when there is one.
+    #[must_use]
+    pub(crate) fn new(progress: Arc<Progress>, activity: Option<Arc<Activity>>) -> Self {
+        Self { progress, activity }
+    }
+
     /// Says when the writer commits.
     pub(super) fn commits(&self, commits: Commits) {
         if let Some(activity) = &self.activity {
@@ -151,29 +160,26 @@ impl WriterReport {
         }
     }
 
-    /// Says how many statements wait for the writer.
-    pub(super) fn waiting(&self, statements: usize) {
+    /// Says the writer started `statement`, with `queued` more statements waiting behind it.
+    pub(super) fn began(&self, statement: &Statement, queued: usize) {
+        self.progress.writer_writes(queued);
         if let Some(activity) = &self.activity {
-            activity.set_writer_queue(statements, QUEUE);
-        }
-    }
-
-    /// Says the writer started `statement`.
-    pub(super) fn began(&self, statement: &Statement) {
-        if let Some(activity) = &self.activity {
+            activity.set_writer_queue(queued, QUEUE);
             activity.writer_began(statement.sampler);
         }
     }
 
     /// Says the writer finished `statement`.
     pub(super) fn ended(&self, statement: &Statement) {
+        self.progress.writer_idle();
         if let Some(activity) = &self.activity {
             activity.writer_ended(statement.sampler, statement.rows);
         }
     }
 
-    /// Says the writer started a commit.
-    pub(super) fn committing(&self) {
+    /// Says the writer started a commit, with `queued` statements waiting behind it.
+    pub(super) fn committing(&self, queued: usize) {
+        self.progress.writer_commits(queued);
         if let Some(activity) = &self.activity {
             activity.commit_began();
         }
@@ -181,6 +187,7 @@ impl WriterReport {
 
     /// Says the writer finished its commit.
     pub(super) fn committed(&self) {
+        self.progress.writer_idle();
         if let Some(activity) = &self.activity {
             activity.commit_ended();
         }
@@ -219,8 +226,8 @@ impl Sink {
     /// the table of each sampler, by index into `Plan::samplers`, which a target's errors name.
     /// With `debug`, a statement the target refuses shows in full in the error. A target database
     /// commits as `transaction` says, and stops and rolls back what it hasn't committed when
-    /// `interrupt` fires. The writer tells `activity`, when there is one, how many statements wait
-    /// and which one it runs. Returns the sink and the sender to send statements through.
+    /// `interrupt` fires. The writer tells `report` how many statements wait and what it runs.
+    /// Returns the sink and the sender to send statements through.
     #[allow(clippy::too_many_arguments)]
     pub async fn open(
         output: &Output,
@@ -230,11 +237,11 @@ impl Sink {
         debug: bool,
         transaction: Transaction,
         interrupt: Interrupt,
-        activity: Option<Arc<Activity>>,
+        report: WriterReport,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
         Ok(match output {
             Output::File(path) => {
-                let (file, sender) = SqlFile::create(path, dialect, tables, activity)?;
+                let (file, sender) = SqlFile::create(path, dialect, tables, report)?;
                 (Sink::File(file), sender)
             }
             Output::Database(url) => {
@@ -247,7 +254,7 @@ impl Sink {
                     debug,
                     transaction,
                     interrupt,
-                    activity,
+                    report,
                 )
                 .await?;
                 (Sink::Database(target), sender)
@@ -302,7 +309,36 @@ impl Stop {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+    use crate::progress::heartbeat::Writer;
+
+    #[test]
+    fn the_writer_tells_the_heartbeat_what_it_does_without_an_activity() {
+        let progress = Arc::new(Progress::default());
+        let report = WriterReport::new(Arc::clone(&progress), None);
+        let writer = || progress.snapshot(Instant::now()).writer;
+
+        let statement = Statement::without_rows(b"INSERT".to_vec());
+        report.began(&statement, 7);
+        assert!(
+            matches!(writer(), Writer::Writing { queued: 7, .. }),
+            "{:?}",
+            writer()
+        );
+        report.ended(&statement);
+        assert_eq!(writer(), Writer::Idle);
+
+        report.committing(2);
+        assert!(
+            matches!(writer(), Writer::Committing { queued: 2, .. }),
+            "{:?}",
+            writer()
+        );
+        report.committed();
+        assert_eq!(writer(), Writer::Idle);
+    }
 
     #[test]
     fn displays_targets_without_their_passwords() {

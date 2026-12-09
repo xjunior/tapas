@@ -176,6 +176,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         transaction: args.transaction,
         create,
         truncate: args.truncate,
+        ..Options::default()
     };
     let ran = run_command(
         prepared,

@@ -3,7 +3,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result};
@@ -13,7 +12,6 @@ use tokio::sync::mpsc;
 
 use super::sink::{Message, Outcome, QUEUE, Stop, WriterReport};
 use crate::db::Dialect;
-use crate::progress::activity::Activity;
 use crate::sql;
 
 /// Writes INSERT statements to `<path>.partial` on its own thread, gzipped when `path` ends in
@@ -28,14 +26,14 @@ pub struct SqlFile {
 
 impl SqlFile {
     /// Creates `<path>.partial` and starts the thread that writes to it the INSERTs into
-    /// `tables`, between the settings `dialect` needs to load them. The thread tells `activity`,
-    /// when there is one, what it does. Returns the file and the sender to send statements
+    /// `tables`, between the settings `dialect` needs to load them. The thread tells `report`
+    /// what it does. Returns the file and the sender to send statements
     /// through.
     pub fn create(
         path: &Path,
         dialect: Dialect,
         tables: &[&str],
-        activity: Option<Arc<Activity>>,
+        report: WriterReport,
     ) -> Result<(Self, mpsc::Sender<Message>)> {
         use std::io::Write;
 
@@ -44,7 +42,6 @@ impl SqlFile {
         let (sender, receiver) = mpsc::channel::<Message>(QUEUE);
         let header = sql::file_header(dialect);
         let footer = sql::file_footer(dialect, tables);
-        let report = WriterReport { activity };
         let stop = Stop::default();
 
         let thread = thread::spawn({
@@ -178,8 +175,7 @@ fn write_statements<W: io::Write>(
         let Message::Statement(statement) = message else {
             continue;
         };
-        report.waiting(receiver.len());
-        report.began(&statement);
+        report.began(&statement, receiver.len());
         out.write_all(&statement.sql)?;
         report.ended(&statement);
     }
@@ -189,6 +185,7 @@ fn write_statements<W: io::Write>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Instant;
     use std::{env, process};
 
@@ -197,7 +194,7 @@ mod tests {
     use super::*;
     use crate::output::{Checkpoint, Statement};
     use crate::plan::SamplerId;
-    use crate::progress::activity::Commits;
+    use crate::progress::activity::{Activity, Commits};
 
     fn statement_of(sql: &[u8]) -> Message {
         Message::Statement(Statement {
@@ -209,7 +206,7 @@ mod tests {
 
     /// Writes `statement` through a new `SqlFile` at `path` and finishes it with `outcome`.
     fn write_one(path: &Path, statement: &[u8], outcome: Outcome) -> Result<()> {
-        let (file, sender) = SqlFile::create(path, Dialect::MySql, &[], None)?;
+        let (file, sender) = SqlFile::create(path, Dialect::MySql, &[], WriterReport::default())?;
         sender.blocking_send(statement_of(statement))?;
         drop(sender);
         file.finish(outcome)
@@ -233,7 +230,7 @@ mod tests {
         drop(sender);
         let stop = Stop::default();
         stop.stop();
-        let report = WriterReport { activity: None };
+        let report = WriterReport::default();
         let out = write_statements(Vec::new(), b"head\n", b"foot\n", receiver, &report, &stop)?;
         assert_eq!(
             String::from_utf8(out)?,
@@ -292,7 +289,7 @@ mod tests {
     #[test]
     fn sql_file_ignores_checkpoints() -> Result<()> {
         let path = temp_path("checkpoint");
-        let (file, sender) = SqlFile::create(&path, Dialect::MySql, &[], None)?;
+        let (file, sender) = SqlFile::create(&path, Dialect::MySql, &[], WriterReport::default())?;
         sender.blocking_send(statement_of(b"INSERT 1;\n"))?;
         sender.blocking_send(Message::Checkpoint(Checkpoint::Prepared))?;
         sender.blocking_send(statement_of(b"INSERT 2;\n"))?;
@@ -309,8 +306,12 @@ mod tests {
     fn sql_file_tells_the_activity_the_rows_it_wrote_for_each_sampler() -> Result<()> {
         let path = temp_path("activity");
         let activity = Arc::new(Activity::new_with_samplers(2));
-        let (file, sender) =
-            SqlFile::create(&path, Dialect::MySql, &[], Some(Arc::clone(&activity)))?;
+        let (file, sender) = SqlFile::create(
+            &path,
+            Dialect::MySql,
+            &[],
+            WriterReport::new(Arc::default(), Some(Arc::clone(&activity))),
+        )?;
         sender.blocking_send(Message::Statement(Statement::without_rows(
             b"TRUNCATE users;\n".to_vec(),
         )))?;
@@ -335,7 +336,12 @@ mod tests {
     #[test]
     fn sql_file_is_framed_for_its_dialect() -> Result<()> {
         let path = temp_path("postgres");
-        let (file, sender) = SqlFile::create(&path, Dialect::Postgres, &["users"], None)?;
+        let (file, sender) = SqlFile::create(
+            &path,
+            Dialect::Postgres,
+            &["users"],
+            WriterReport::default(),
+        )?;
         sender.blocking_send(statement_of(b"INSERT 1;\n"))?;
         drop(sender);
         file.finish(Outcome::Keep)?;
