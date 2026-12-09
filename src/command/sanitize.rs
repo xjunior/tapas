@@ -7,9 +7,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::config::Config;
-use crate::db::Source;
-use crate::db::endpoint::dialect_of;
-use crate::db::{Session, Side};
+use crate::db::{Session, Side, Source};
 use crate::output::{self, Encoding, Outcome, PartialFile};
 use crate::report::{self, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
@@ -43,9 +41,9 @@ pub async fn sanitize_command(
     slice_rows: u64,
 ) -> Result<SanitizeReport> {
     let config = Config::load_rules(configs)?;
-    let dialect = dialect_of(target, "--target")?;
     // Read like a source, but it is the target: its errors say so.
-    let source = Source::try_new_with_side(Side::Target, dialect, target, 1)?;
+    let source = Source::open(Side::Target, target, 1)?;
+    let dialect = source.dialect();
     let endpoint = source.endpoint().clone();
     let schema = source.schema().await?;
     let names: Vec<&str> = schema

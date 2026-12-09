@@ -12,4 +12,4 @@ pub use plan::{explain, forecast, plan_command};
 pub use prepared::{Prepared, foreign_keys, load_plan};
 pub use run::{run, run_command, run_with_board, run_with_tui};
 pub use sanitize::sanitize_command;
-pub use validate::{lint_source, validate_command};
+pub use validate::validate_command;

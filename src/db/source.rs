@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::{ColumnRef, Columns};
 use crate::db::Dialect;
+use crate::db::endpoint::dialect_of;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
@@ -45,6 +46,24 @@ enum Pools {
 }
 
 impl Source {
+    /// Prepares connections to `side`'s database at `url`, at most `connections` at once, each
+    /// only allowed to read, and takes the dialect from the URL. Nothing connects until the first
+    /// query.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the URL starts with neither `mysql://` nor `postgres://`, saying "the source
+    /// URL must start with ...", or "the --target URL ..." for the target `tapas sanitize` reads,
+    /// and when the URL doesn't parse.
+    pub fn open(side: Side, url: &str, connections: usize) -> Result<Self> {
+        let what = match side {
+            Side::Source => "source",
+            Side::Target => "--target",
+        };
+        let dialect = dialect_of(url, what)?;
+        Self::try_new_with_side(side, dialect, url, connections)
+    }
+
     /// Prepares connections to the `dialect` database at `url`, at most `connections` at once,
     /// each only allowed to read. Nothing connects until the first query.
     pub fn try_new(dialect: Dialect, url: &str, connections: usize) -> Result<Self> {
@@ -184,6 +203,20 @@ impl Source {
     /// foreign keys and the row counts the source estimates, from its catalogs alone: no table is
     /// read.
     pub async fn schema(&self) -> Result<Schema> {
+        let tables = self.tables().await?;
+        Ok(tables.with_keys(self.primary_keys().await?, self.foreign_keys().await?))
+    }
+
+    /// Like [`Source::schema`], with the `foreign_keys` the caller already read in place of reading
+    /// them again.
+    pub async fn schema_with_foreign_keys(&self, foreign_keys: Vec<ForeignKey>) -> Result<Schema> {
+        let tables = self.tables().await?;
+        Ok(tables.with_keys(self.primary_keys().await?, foreign_keys))
+    }
+
+    /// Returns the base tables of the current database with their columns and estimated rows,
+    /// and no keys.
+    async fn tables(&self) -> Result<Schema> {
         let query = sql::schema_query(self.dialect());
         let mut rows = Vec::new();
         for row in &self.text_rows(query, Catalog::Tables).await? {
@@ -201,8 +234,7 @@ impl Source {
                 estimated_rows: estimate.and_then(|rows| u64::try_from(rows).ok()),
             });
         }
-        Ok(Schema::from_rows(rows)
-            .with_keys(self.primary_keys().await?, self.foreign_keys().await?))
+        Ok(Schema::from_rows(rows))
     }
 
     /// Returns the foreign keys between tables of the current database, which a sample follows

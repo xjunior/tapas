@@ -21,8 +21,8 @@ pub mod sql;
 pub(crate) mod tui;
 
 pub use command::{
-    Prepared, explain, forecast, foreign_keys, init_config, lint_source, load_plan, plan_command,
-    run, run_command, run_with_board, run_with_tui, sanitize_command, validate_command,
+    Prepared, explain, forecast, foreign_keys, init_config, load_plan, plan_command, run,
+    run_command, run_with_board, run_with_tui, sanitize_command, validate_command,
 };
 pub use config::Config;
 pub use extract::Options;

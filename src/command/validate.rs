@@ -4,25 +4,6 @@ use anyhow::{Result, bail};
 
 use super::prepared::{Prepared, print_warnings};
 use crate::advice::lint::schema_warnings;
-use crate::db::Source;
-use crate::db::endpoint::dialect_of;
-use crate::plan::Plan;
-use crate::schema::ForeignKey;
-
-/// Reads the tables of the database at `source_url` from its catalogs, never a row, and returns
-/// the warnings `lint::schema_warnings` finds for `plan`. `foreign_keys` are the ones the plan was
-/// made with: none when it doesn't follow them.
-pub async fn lint_source(
-    plan: &Plan,
-    source_url: &str,
-    foreign_keys: &[ForeignKey],
-) -> Result<Vec<String>> {
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, 1)?;
-    let schema = source.schema().await;
-    source.disconnect().await;
-    Ok(schema_warnings(plan, &schema?, foreign_keys))
-}
 
 /// Returns the error that `strict` raises for `warnings` warnings, or `None` when there are none.
 #[must_use]
@@ -35,21 +16,29 @@ fn strict_error(warnings: usize) -> Option<String> {
 }
 
 /// Prints the plan's warnings, and the source's schema warnings when there is a `source`, to
-/// stderr, then a summary to stdout. With `strict`, any warning is an error.
+/// stderr, then a summary to stdout. It opens the source once and reads its schema once. With `strict`, any warning is an error.
 ///
 /// # Errors
 ///
 /// Fails when the schema can't be read, or on a warning with `strict`.
 pub async fn validate_command(
-    prepared: &Prepared,
+    mut prepared: Prepared,
     source: Option<&str>,
     strict: bool,
 ) -> Result<()> {
-    let plan = &prepared.plan;
-    let mut tips = plan.warnings();
-    if let Some(source) = source {
-        tips.extend(lint_source(plan, source, &prepared.foreign_keys).await?);
+    let mut tips = prepared.plan.warnings();
+    if let Some(url) = source {
+        // Reads the source's catalogs, never a row.
+        let source = prepared.open_source(url, 1)?;
+        let schema = prepared.schema(&source).await;
+        source.disconnect().await;
+        tips.extend(schema_warnings(
+            &prepared.plan,
+            &schema?,
+            &prepared.foreign_keys,
+        ));
     }
+    let plan = &prepared.plan;
     print_warnings(&tips);
     if strict && let Some(error) = strict_error(tips.len()) {
         bail!(error);

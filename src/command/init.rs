@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use crate::advice::init;
 use crate::db::Side;
 use crate::db::Source;
-use crate::db::endpoint::dialect_of;
 use crate::report::NoTables;
 
 /// Reads the tables of the database at `source_url` from its catalogs, never a row, drafts a
@@ -36,8 +35,8 @@ pub async fn init_config(
             path.display()
         );
     }
-    let dialect = dialect_of(source_url, "source")?;
-    let source = Source::try_new(dialect, source_url, 1)?;
+    let source = Source::open(Side::Source, source_url, 1)?;
+    let dialect = source.dialect();
     let endpoint = source.endpoint().clone();
     let schema = source.schema().await;
     source.disconnect().await;

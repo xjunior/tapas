@@ -40,10 +40,11 @@ async fn plan(args: PlanArgs) -> Result<()> {
         shared.since,
         shared.disable_foreign_keys,
         shared.source.as_deref(),
+        args.pool.connections,
     )
     .await?;
     tapas::plan_command(
-        &prepared,
+        prepared,
         shared.source.as_deref(),
         args.explain,
         args.pool.connections,
@@ -59,9 +60,10 @@ async fn validate(args: ValidateArgs) -> Result<()> {
         shared.since,
         shared.disable_foreign_keys,
         shared.source.as_deref(),
+        1,
     )
     .await?;
-    tapas::validate_command(&prepared, shared.source.as_deref(), args.strict).await
+    tapas::validate_command(prepared, shared.source.as_deref(), args.strict).await
 }
 
 /// Extracts the sample.
@@ -74,6 +76,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         shared.since,
         shared.disable_foreign_keys,
         shared.source.as_deref(),
+        args.pool.connections,
     )
     .await?;
 
@@ -103,7 +106,7 @@ async fn run(args: RunArgs, started: Instant) -> Result<()> {
         truncate: args.truncate,
     };
     tapas::run_command(
-        prepared.plan,
+        prepared,
         &source,
         args.pool.connections,
         &output,

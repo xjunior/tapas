@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use anyhow::{Result, anyhow, bail};
 
-use crate::db::Dialect;
-use crate::db::Source;
+use super::prepared::Prepared;
 use crate::db::endpoint::{dialect_of, same_database};
+use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
 use crate::output::tables::make_ready;
@@ -39,6 +39,7 @@ pub async fn run(
     run_on(
         plan,
         source_url,
+        None,
         connections,
         output,
         options,
@@ -64,6 +65,7 @@ pub async fn run_with_tui(
     run_on(
         plan,
         source_url,
+        None,
         connections,
         output,
         options,
@@ -90,6 +92,7 @@ pub async fn run_with_board(
     run_on(
         plan,
         source_url,
+        None,
         connections,
         output,
         options,
@@ -106,41 +109,35 @@ enum Screen {
     Tui,
 }
 
+/// Runs like [`run`], on `opened` when the command already opened the source at `source_url`,
+/// and otherwise on a new source with at most `connections` connections.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "split into steps in a later commit"
+)]
 async fn run_on(
     plan: Plan,
     source_url: &str,
+    opened: Option<Source>,
     connections: usize,
     output: &Output,
     options: Options,
     board: Option<Arc<Board>>,
     screen: Screen,
 ) -> Result<BTreeMap<String, u64>> {
-    plan.check_since()?;
-    let dialect = dialect_of(source_url, "source")?;
-    if let Output::Database(target_url) = output {
-        let target = dialect_of(target_url, "target")?;
-        if target != dialect {
-            bail!(
-                "the source is {dialect} and the target is {target}; tapas only writes into a \
-                 target of the same kind"
-            );
+    let dialect = match check(&plan, source_url, output, &options) {
+        Ok(dialect) => dialect,
+        Err(error) => {
+            if let Some(source) = opened {
+                source.disconnect().await;
+            }
+            return Err(error);
         }
-        if same_database(source_url, target_url) {
-            bail!("the target is the source database; tapas won't write into what it reads");
-        }
-        if options.transaction == Transaction::Table
-            && options.sanitize_seed.is_none()
-            && plan.sanitize.uses_fakes()
-        {
-            bail!(
-                "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
-                 `fake` values, and a re-run with another seed would fake the same person \
-                 differently. Pass --sanitize-seed, or --transaction run to commit once"
-            );
-        }
-    }
-
-    let source = Source::try_new(dialect, source_url, connections)?;
+    };
+    let source = match opened {
+        Some(source) => source,
+        None => Source::open(Side::Source, source_url, connections)?,
+    };
 
     // Checked before the output opens, so a bad rule leaves nothing behind.
     let sanitizer = match sanitizer(&plan, &source, options.sanitize_seed).await {
@@ -271,6 +268,36 @@ async fn run_on(
     })
 }
 
+/// Checks what a run is asked to do before it reads a row or opens its output: the plan's
+/// `since`, the URLs, and what `options` need. Returns the source's dialect.
+fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
+    plan.check_since()?;
+    let dialect = dialect_of(source_url, "source")?;
+    if let Output::Database(target_url) = output {
+        let target = dialect_of(target_url, "target")?;
+        if target != dialect {
+            bail!(
+                "the source is {dialect} and the target is {target}; tapas only writes into a \
+                 target of the same kind"
+            );
+        }
+        if same_database(source_url, target_url) {
+            bail!("the target is the source database; tapas won't write into what it reads");
+        }
+        if options.transaction == Transaction::Table
+            && options.sanitize_seed.is_none()
+            && plan.sanitize.uses_fakes()
+        {
+            bail!(
+                "--transaction table, the default, needs --sanitize-seed: the sanitize rules have \
+                 `fake` values, and a re-run with another seed would fake the same person \
+                 differently. Pass --sanitize-seed, or --transaction run to commit once"
+            );
+        }
+    }
+    Ok(dialect)
+}
+
 /// The outcome of a run whose output ended with `written` and whose extraction ended with
 /// `extracted`. Of two failures, the one that stopped the run leads.
 fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
@@ -338,7 +365,7 @@ async fn close_display(display: Option<Tui>, board: Option<&Board>, completed: b
 ///
 /// Fails when the run does.
 pub async fn run_command(
-    plan: Plan,
+    mut prepared: Prepared,
     source: &str,
     connections: usize,
     output: &Output,
@@ -346,11 +373,19 @@ pub async fn run_command(
     tui: bool,
     started: Instant,
 ) -> Result<()> {
-    let rows = if tui {
-        run_with_tui(plan, source, connections, output, options).await?
-    } else {
-        run(plan, source, connections, output, options).await?
-    };
+    let opened = prepared.take_source();
+    let screen = if tui { Screen::Tui } else { Screen::Off };
+    let rows = run_on(
+        prepared.plan,
+        source,
+        opened,
+        connections,
+        output,
+        options,
+        None,
+        screen,
+    )
+    .await?;
 
     let total: u64 = rows.values().sum();
     eprintln!();
