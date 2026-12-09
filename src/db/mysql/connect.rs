@@ -8,15 +8,23 @@ use mysql_async::{Conn, Opts, OptsBuilder, PoolConstraints};
 use tokio::time;
 
 use super::Pool;
+use super::errors::SOURCE_NET_WRITE_TIMEOUT;
 
 use crate::db::endpoint::Address;
-use crate::db::timeouts::CONNECT_TIMEOUT;
+use crate::db::timeouts::{CONNECT_TIMEOUT, KEEPALIVE_IDLE};
 use crate::db::{Endpoint, Side};
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
 
-/// Parses a `mysql://` URL.
+/// Parses a `mysql://` URL, and probes idle connections after [`KEEPALIVE_IDLE`] unless it sets
+/// its own `tcp_keepalive`.
 fn options(url: &str) -> Result<Opts> {
-    Ok(Opts::from_url(url)?)
+    let options = Opts::from_url(url)?;
+    if options.tcp_keepalive().is_some() {
+        return Ok(options);
+    }
+    Ok(OptsBuilder::from_opts(options)
+        .tcp_keepalive(Some(KEEPALIVE_IDLE))
+        .into())
 }
 
 /// Reads where the server at `url` is, or nothing when the URL doesn't parse.
@@ -48,8 +56,17 @@ fn read_only_options(url: &str, connections: usize) -> Result<Opts> {
         .with_constraints(constraints);
     let connection_options = OptsBuilder::from_opts(connection_options)
         .pool_opts(pool_options)
-        // tapas only reads; make sure of it.
-        .setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
+        .setup(vec![
+            // tapas only reads; make sure of it.
+            "SET SESSION TRANSACTION READ ONLY".to_string(),
+            // A slow target stops tapas reading; the server mustn't drop the stream for it.
+            // It keeps a higher value the server has. MySQL takes GREATEST's result only as a cast.
+            format!(
+                "SET SESSION net_write_timeout = \
+                 CAST(GREATEST(@@SESSION.net_write_timeout, {}) AS UNSIGNED)",
+                SOURCE_NET_WRITE_TIMEOUT.as_secs()
+            ),
+        ]);
     Ok(Opts::from(connection_options))
 }
 
@@ -93,6 +110,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn probes_an_idle_connection_every_minute_unless_the_url_says_otherwise() {
+        let keepalive = |url| options(url).expect("the URL parses").tcp_keepalive();
+
+        assert_eq!(keepalive("mysql://reader@db1/shop"), Some(KEEPALIVE_IDLE));
+        assert_eq!(
+            keepalive("mysql://reader@db1/shop?tcp_keepalive=10000"),
+            Some(Duration::from_secs(10)),
+            "the URL's own keepalive stays"
+        );
+    }
 
     #[test]
     fn the_pool_keeps_the_options_the_url_sets() {

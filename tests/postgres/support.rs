@@ -6,11 +6,11 @@ use std::env;
 use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
-use tapas::db::Dialect;
+use tapas::db::{Dialect, Side};
 use tapas::output::Conflict;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
-use super::scenarios::{Database, Rows};
+use super::scenarios::{Database, Rows, SessionSetting};
 
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');
@@ -214,6 +214,18 @@ impl Database for Postgres {
     const VALUES: &'static str = "OVERRIDING SYSTEM VALUE VALUES";
     const ON_CONFLICT: &'static str = "ON CONFLICT";
     const ADMIN_DATABASE: &'static str = "postgres";
+    const LONG_RUN_SETTING: SessionSetting = SessionSetting {
+        side: Side::Target,
+        query: "SHOW idle_in_transaction_session_timeout",
+        tapas: "0",
+        own_value: Some(|name| {
+            format!("ALTER DATABASE {name} SET idle_in_transaction_session_timeout = '1min'")
+        }),
+        from_url: Some((
+            "options=-c%20idle_in_transaction_session_timeout%3D5min",
+            "5min",
+        )),
+    };
     const WRONG_PASSWORD: &'static str = "password authentication failed";
 
     fn url() -> Option<String> {

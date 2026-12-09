@@ -7,11 +7,11 @@ use std::{env, fs, process};
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, Row, Value};
-use tapas::db::Dialect;
+use tapas::db::{Dialect, Side};
 use tapas::output::Conflict;
 use tapas::{Config, Options, Output, Plan, Since};
 
-use super::scenarios::{Database, Rows};
+use super::scenarios::{Database, Rows, SessionSetting};
 
 const URL: &str = "TAPAS_TEST_DATABASE_URL";
 
@@ -155,6 +155,14 @@ impl Database for MySql {
     const VALUES: &'static str = "VALUES";
     const ON_CONFLICT: &'static str = "ON DUPLICATE KEY";
     const ADMIN_DATABASE: &'static str = "mysql";
+    // The driver reads no session variable from a URL.
+    const LONG_RUN_SETTING: SessionSetting = SessionSetting {
+        side: Side::Source,
+        query: "SELECT @@SESSION.net_write_timeout",
+        tapas: "3600",
+        own_value: None,
+        from_url: None,
+    };
     const WRONG_PASSWORD: &'static str = "ERROR 1045 (28000)";
 
     fn url() -> Option<String> {

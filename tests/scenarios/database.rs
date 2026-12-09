@@ -3,8 +3,24 @@
 use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
-use tapas::db::Dialect;
+use tapas::db::{Dialect, Side};
 use tapas::output::Conflict;
+
+/// A setting of the sessions tapas opens on one side.
+pub struct SessionSetting {
+    /// The side whose sessions have it.
+    pub side: Side,
+    /// The query that reads it.
+    pub query: &'static str,
+    /// What the query returns when tapas set it.
+    pub tapas: &'static str,
+    /// The statement that gives the database `name` a value of its own other than tapas's, where
+    /// the server's default isn't already.
+    pub own_value: Option<fn(name: &str) -> String>,
+    /// What a URL adds to set its own, and what the query then returns; nothing where the driver
+    /// gives a URL no way to set it.
+    pub from_url: Option<(&'static str, &'static str)>,
+}
 
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
@@ -60,6 +76,9 @@ pub trait Database: Sized {
     const ADMIN_DATABASE: &'static str;
     /// What the database's error says when it refuses a user's password.
     const WRONG_PASSWORD: &'static str;
+    /// The session timeout tapas sets on this database for a long run, as `docs/tuning.md` lists
+    /// it.
+    const LONG_RUN_SETTING: SessionSetting;
 
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.

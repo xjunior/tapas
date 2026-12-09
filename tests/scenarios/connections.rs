@@ -1,13 +1,15 @@
-//! How tapas connects: it gives up on a server that never answers.
+//! How tapas connects: it gives up on a server that never answers, and sets the session
+//! timeouts a long run needs.
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use tapas::db::source::RowSink;
 use tapas::db::{Session, Side, Source};
-use tapas::report::{Purpose, render};
+use tapas::report::{Purpose, Step, render};
 use tokio::time::Instant;
 
-use super::Database;
+use super::{Database, SessionSetting};
 
 /// TEST-NET-1, an address kept for documentation that no host answers, so packets to it are
 /// dropped as a firewall would.
@@ -60,4 +62,74 @@ fn assert_timed_out(started: Instant, message: &str, heading: &str) {
         )),
         "{message}"
     );
+}
+
+pub async fn a_long_run_gets_the_session_timeouts_it_needs<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let setting = D::LONG_RUN_SETTING;
+    let name = "tapas_session_settings";
+    let own_value = setting.own_value.map(|own_value| own_value(name));
+    D::create(&base, name, own_value.as_deref().unwrap_or_default()).await?;
+    let url = format!("{base}/{name}");
+
+    assert_eq!(
+        read::<D>(&setting, &url).await?,
+        setting.tapas,
+        "{}",
+        setting.query
+    );
+    if let Some((parameter, own)) = setting.from_url {
+        assert_eq!(
+            read::<D>(&setting, &format!("{url}?{parameter}")).await?,
+            own,
+            "a URL that sets {} keeps its own",
+            setting.query
+        );
+    }
+    D::drop_database(&base, name).await
+}
+
+/// Reads `setting` in a session tapas opens at `url`, on the setting's side.
+async fn read<D: Database>(setting: &SessionSetting, url: &str) -> Result<String> {
+    match setting.side {
+        Side::Source => {
+            let source = Source::open(Side::Source, url, 1)?;
+            let queried = source
+                .query(
+                    "settings",
+                    setting.query.as_bytes(),
+                    || {},
+                    |_, _| Ok(Values::default()),
+                )
+                .await?;
+            source.disconnect().await;
+            let values = queried.sink.context("the query returns rows")?.0;
+            values
+                .into_iter()
+                .next()
+                .context("the query returns a value")
+        }
+        Side::Target => {
+            let mut session = Session::connect(D::DIALECT, url, Purpose::Writing).await?;
+            let rows = session.text_rows(setting.query, Step::SettingUp).await?;
+            rows.into_iter()
+                .next()
+                .and_then(|row| row.into_iter().next().flatten())
+                .context("the query returns a value")
+        }
+    }
+}
+
+/// The first value of every row a query returns, as text.
+#[derive(Default)]
+struct Values(Vec<String>);
+
+impl RowSink for Values {
+    async fn push(&mut self, row: Vec<Vec<u8>>) -> Result<()> {
+        let value = row.into_iter().next().context("the row has a value")?;
+        self.0.push(String::from_utf8(value)?);
+        Ok(())
+    }
 }

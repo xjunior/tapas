@@ -11,6 +11,10 @@ use crate::report::{Cause, Hint, NOTABLE_WAIT, seconds};
 /// closed by the server.
 const NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The least net_write_timeout tapas gives its source sessions, so a target slower than the
+/// server's default doesn't make it close a source query's connection.
+pub(crate) const SOURCE_NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
     if let Some(mysql_async::DriverError::ConnectionClosed) =
