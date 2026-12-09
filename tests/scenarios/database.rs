@@ -86,6 +86,14 @@ pub trait Database: Sized {
             .with_context(|| format!("`{query}` returned no value"))
     }
 
+    /// The number of rows of `table`.
+    async fn count(&mut self, table: &str) -> Result<u64> {
+        let count = self
+            .scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .await?;
+        Ok(count.parse()?)
+    }
+
     /// Creates `user`, with the password `pw`, who sees the tables of the database `name` but can
     /// read no row of them, and returns the URL of the database as that user.
     async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;

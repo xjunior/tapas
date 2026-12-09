@@ -7,6 +7,7 @@
 pub mod board;
 mod database;
 pub mod errors;
+mod finish;
 pub mod forecast;
 pub mod init;
 pub mod lint;
@@ -17,5 +18,6 @@ mod tapas_command;
 mod wait_for;
 
 pub use database::{Database, Rows};
+pub use finish::finish;
 pub use tapas_command::tapas_command;
 pub use wait_for::wait_for;
