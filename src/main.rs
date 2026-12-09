@@ -1,7 +1,7 @@
 //! The `tapas` command line: parses the arguments and hands them to the subcommand.
 
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use libmimalloc_sys::mi_option_t;
 use mimalloc::MiMalloc;
@@ -24,13 +24,20 @@ fn main() -> ExitCode {
     block_on(tapas::command::dispatch(Cli::from_args().command, started))
 }
 
-/// Runs `future` to its end on a new Tokio runtime, then shuts the runtime down.
+/// How long the process waits at exit for blocking work still running, such as a hostname
+/// lookup that a failed or interrupted run cut off. Dropping the runtime would wait for it.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
+
+/// Runs `future` to its end on a new Tokio runtime, then shuts the runtime down, waiting at most
+/// `EXIT_WAIT` for blocking work nothing waits for any more.
 fn block_on<F: Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("the Tokio runtime should start")
-        .block_on(future)
+        .expect("the Tokio runtime should start");
+    let output = runtime.block_on(future);
+    runtime.shutdown_timeout(EXIT_WAIT);
+    output
 }
 
 /// Makes mimalloc return freed pages to the OS at once, instead of after its default second, so
@@ -70,6 +77,22 @@ mod tests {
             purge_delay(),
             0,
             "mimalloc should return freed pages to the OS without waiting"
+        );
+    }
+
+    #[test]
+    fn the_process_exits_without_waiting_for_blocking_work_it_cut_off() {
+        let started = Instant::now();
+        // As a hostname lookup that a failed run's connection left on the blocking pool.
+        block_on(async {
+            drop(tokio::task::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_secs(5));
+            }));
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "took {:?}, waiting for the blocking work",
+            started.elapsed()
         );
     }
 
