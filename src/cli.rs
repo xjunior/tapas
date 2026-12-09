@@ -141,11 +141,11 @@ pub struct RunArgs {
     #[arg(long, env = "TAPAS_TARGET_URL", hide_env_values = true)]
     pub target: Option<String>,
 
-    /// When --target commits. `table` (default) commits as each table finishes, and the tables of
-    /// a dependency cycle together, so a failed run keeps the tables already finished and a re-run
-    /// completes the sample. It needs --sanitize-seed when the config has `fake` rules. `run`
-    /// commits once, when the whole sample worked, and a failure leaves the target as it was, but
-    /// it holds its locks for the whole run.
+    /// When --target commits. `table` commits as each table finishes, and the tables of a
+    /// dependency cycle together, so a failed run keeps the tables already finished and a re-run
+    /// completes the sample. The default, since a run-long transaction holds its locks for the
+    /// whole run. It needs --sanitize-seed when the config has `fake` rules. `run` commits once,
+    /// when the whole sample worked, and a failure leaves the target as it was.
     #[arg(long, value_enum, default_value_t = Transaction::Table, conflicts_with = "output")]
     pub transaction: Transaction,
 

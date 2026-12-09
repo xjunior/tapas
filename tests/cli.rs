@@ -429,6 +429,51 @@ fn transaction_help_says_why_table_is_the_default() {
     );
 }
 
+/// What `tapas <subcommand> --help` says about `flag`, up to the next option, on one line.
+fn option_help(subcommand: &str, flag: &str) -> String {
+    let help = String::from_utf8_lossy(&tapas(&[subcommand, "--help"]).stdout).into_owned();
+    // An option's line starts with its flag, `-o` or `--output`; a value's with `- `.
+    let names_an_option = |line: &str| {
+        let text = line.trim_start();
+        text.starts_with('-') && !text.starts_with("- ")
+    };
+    let about: Vec<&str> = help
+        .lines()
+        .skip_while(|line| !line.trim_start().starts_with(flag))
+        .skip(1)
+        .take_while(|line| !names_an_option(line))
+        .collect();
+    assert!(
+        !about.is_empty(),
+        "{subcommand} --help has no {flag}: {help}"
+    );
+    let words: Vec<&str> = about
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    words.join(" ")
+}
+
+#[test]
+fn transaction_help_names_the_default_of_its_own_subcommand_and_no_other() {
+    for (subcommand, default, other) in [("run", "table", "run"), ("sanitize", "run", "table")] {
+        let help = option_help(subcommand, "--transaction");
+        assert!(
+            help.ends_with(&format!("[default: {default}]")),
+            "{subcommand}: {help}"
+        );
+        let (_, of_other) = help
+            .split_once(&format!("- {other}: "))
+            .expect("the help describes each value");
+        let of_other = of_other.split(" - ").next().expect("split yields a piece");
+        let of_other = of_other.trim_end_matches(&format!("[default: {default}]"));
+        assert!(
+            !of_other.to_lowercase().contains("default"),
+            "{subcommand} --help calls `{other}` the default: {of_other}"
+        );
+    }
+}
+
 #[test]
 fn an_option_of_another_subcommand_is_refused() {
     for args in [
