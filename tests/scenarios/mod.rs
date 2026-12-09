@@ -10,6 +10,7 @@ pub mod forecast;
 pub mod init;
 pub mod lint;
 pub mod make_ready;
+pub mod sanitize_command;
 mod tapas_command;
 
 pub use database::{Database, Rows};

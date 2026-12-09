@@ -21,6 +21,12 @@ pub trait Database: Sized {
     const SCHEME: &'static str;
     /// The character that quotes a table or column name.
     const QUOTE: char;
+    /// The type of a whole number that is never negative, where the database has one.
+    const UNSIGNED_INT: &'static str;
+    /// The type of a string of bytes.
+    const BINARY: &'static str;
+    /// The type of a UUID, or of its text where the database has none.
+    const UUID: &'static str;
     /// The type of an id the database numbers itself when a row comes without one.
     const AUTO_ID: &'static str;
     /// The type of a date and time without a time zone.
@@ -40,7 +46,7 @@ pub trait Database: Sized {
     const CURRENT_SCHEMA: &'static str;
     /// The statement that starts a transaction.
     const BEGIN: &'static str;
-    /// What the database's error says when a row repeats a key.
+    /// What the database's error starts with when a row repeats a key.
     const DUPLICATE_KEY: &'static str;
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
@@ -86,6 +92,12 @@ pub trait Database: Sized {
 
     /// The estimates the catalogs may give of a table of `rows` rows, just analyzed.
     fn estimates(rows: u64) -> RangeInclusive<u64>;
+
+    /// The expression that turns the text `text` into bytes.
+    fn bytes(text: &str) -> String;
+
+    /// The statement that sets the secret the fakes are made with to the literal `secret`.
+    fn set_secret(secret: &str) -> String;
 
     /// The statements a SQL file of the sample empties `tables` with, in that order.
     fn truncate(tables: &[&str]) -> String;

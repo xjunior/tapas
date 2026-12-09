@@ -135,6 +135,9 @@ pub struct MySql(Conn);
 impl Database for MySql {
     const SCHEME: &'static str = "mysql";
     const QUOTE: char = '`';
+    const UNSIGNED_INT: &'static str = "INT UNSIGNED";
+    const BINARY: &'static str = "VARBINARY(64)";
+    const UUID: &'static str = "CHAR(36)";
     const AUTO_ID: &'static str = "BIGINT AUTO_INCREMENT";
     const DATETIME: &'static str = "DATETIME";
     const DATETIME_WITH_ZONE: &'static str = "TIMESTAMP";
@@ -144,7 +147,7 @@ impl Database for MySql {
     const CREATE_KEEPS_FOREIGN_KEYS: bool = true;
     const CURRENT_SCHEMA: &'static str = "DATABASE()";
     const BEGIN: &'static str = "START TRANSACTION";
-    const DUPLICATE_KEY: &'static str = "Duplicate entry";
+    const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
     const NO_TABLES_HINT: &'static str = "";
 
     fn url() -> Option<String> {
@@ -224,6 +227,14 @@ impl Database for MySql {
     fn estimates(rows: u64) -> RangeInclusive<u64> {
         // InnoDB counts the rows of a sample of pages, so its estimate strays by a few percent.
         rows * 9 / 10..=rows * 11 / 10
+    }
+
+    fn bytes(text: &str) -> String {
+        format!("CAST({text} AS BINARY)")
+    }
+
+    fn set_secret(secret: &str) -> String {
+        format!("SET @tapas_secret = {secret}")
     }
 
     fn truncate(tables: &[&str]) -> String {

@@ -209,6 +209,9 @@ pub struct Postgres(Client);
 impl Database for Postgres {
     const SCHEME: &'static str = "postgres";
     const QUOTE: char = '"';
+    const UNSIGNED_INT: &'static str = "integer";
+    const BINARY: &'static str = "bytea";
+    const UUID: &'static str = "uuid";
     const AUTO_ID: &'static str = "bigserial";
     const DATETIME: &'static str = "timestamp";
     const DATETIME_WITH_ZONE: &'static str = "timestamptz";
@@ -218,7 +221,7 @@ impl Database for Postgres {
     const CREATE_KEEPS_FOREIGN_KEYS: bool = false;
     const CURRENT_SCHEMA: &'static str = "current_schema()";
     const BEGIN: &'static str = "BEGIN";
-    const DUPLICATE_KEY: &'static str = "duplicate key";
+    const DUPLICATE_KEY: &'static str = "ERROR: duplicate key";
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
@@ -286,6 +289,14 @@ impl Database for Postgres {
     fn estimates(rows: u64) -> RangeInclusive<u64> {
         // ANALYZE reads every row of a table this small.
         rows..=rows
+    }
+
+    fn bytes(text: &str) -> String {
+        format!("convert_to({text}, 'UTF8')")
+    }
+
+    fn set_secret(secret: &str) -> String {
+        format!("SELECT set_config('tapas.secret', {secret}, false)")
     }
 
     fn truncate(tables: &[&str]) -> String {
