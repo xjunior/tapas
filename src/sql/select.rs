@@ -74,6 +74,13 @@ pub fn sampler_queries(
         .collect()
 }
 
+/// Adds ` LIMIT {limit}` to `query`, when there is a limit.
+pub fn push_limit(query: &mut Vec<u8>, limit: Option<u64>) {
+    if let Some(limit) = limit {
+        query.extend_from_slice(format!(" LIMIT {limit}").as_bytes());
+    }
+}
+
 /// Writes `columns` as a SELECT does: a column by itself, or several in parentheses.
 fn push_columns(out: &mut Vec<u8>, dialect: Dialect, columns: &Columns) {
     let several = columns.as_slice().len() > 1;
