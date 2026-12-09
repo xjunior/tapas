@@ -42,18 +42,25 @@ impl Tui {
     /// Starts showing `board`, the progress of the samplers of `plan`, on the terminal. Ctrl+C
     /// goes to `presses`, since the terminal no longer turns it into a signal.
     ///
-    /// The thread takes the terminal over itself, so setting it up overlaps with the run instead
-    /// of delaying its start. If that fails, the run goes on without a display.
+    /// The terminal is taken over before the thread starts, so a screen that can't start fails
+    /// here, before the run writes anything, rather than leaving the run with no screen and no
+    /// log.
     ///
     /// # Errors
     ///
-    /// Fails if the thread can't start.
+    /// Fails, with the terminal given back, if the terminal can't be taken over or the thread
+    /// can't start.
     pub fn try_start(
         plan: &Plan,
         board: Arc<Board>,
         title: String,
         presses: Presses,
     ) -> Result<Self> {
+        let mut terminal = ratatui::try_init()
+            // A failure halfway, such as entering the alternate screen after raw mode, mustn't
+            // leave the terminal raw.
+            .inspect_err(|_| ratatui::restore())
+            .context("the progress screen can't start; leave --tui out to run without it")?;
         let model = Model::from_plan(plan);
         let stop = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
@@ -63,9 +70,6 @@ impl Tui {
                 let stop = Arc::clone(&stop);
                 let finished = Arc::clone(&finished);
                 move || {
-                    let Ok(mut terminal) = ratatui::try_init() else {
-                        return;
-                    };
                     show(
                         &mut terminal,
                         &model,
@@ -78,6 +82,7 @@ impl Tui {
                     ratatui::restore();
                 }
             })
+            .inspect_err(|_| ratatui::restore())
             .context("starting the display thread")?;
         Ok(Self {
             stop,
