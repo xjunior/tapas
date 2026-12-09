@@ -4,7 +4,7 @@ use anyhow::Result;
 use tapas::db::{Side, Source};
 use tapas::{Config, Plan};
 
-use super::{connect, url};
+use super::support::{connect, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id bigint PRIMARY KEY);

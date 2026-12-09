@@ -5,7 +5,7 @@ use tapas::db::Dialect;
 use tapas::sanitize::fake::Fake;
 use tapas::sql::fake_expression;
 
-use super::{connect, rows, url};
+use super::support::{connect, rows, url};
 
 /// Returns whether `digits` pass the Luhn check.
 fn luhn(digits: &str) -> bool {

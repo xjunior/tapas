@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
-use super::{connect, rows, scalar, url};
+use super::support::{connect, rows, scalar, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (

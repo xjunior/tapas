@@ -2,17 +2,19 @@
 //! create databases (no database in the path), e.g. postgres://postgres:tapas@127.0.0.1:5499
 //! Without it the tests skip themselves, unless CI is set, where a missing URL is a failure.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, process};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use tapas::db::{Side, Source};
 use tapas::output::{Conflict, Transaction};
 use tapas::{Config, Options, Output, Plan, Since};
-use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
+
+use support::{
+    assert_copied, assert_references_hold, connect, count, create_databases, drop_databases, rerun,
+    rows, scalar, tapas_command, url, wait_for,
+};
 
 mod board;
 mod forecast;
@@ -21,50 +23,7 @@ mod lint;
 mod make_ready;
 mod sanitize_command;
 mod sanitize_fakes;
-
-const SCHEMA: &str = r#"
-CREATE TYPE mood AS ENUM ('happy', 'sad');
-CREATE TABLE countries (id integer PRIMARY KEY, code char(2) NOT NULL);
-CREATE TABLE users (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  country_id integer REFERENCES countries (id),
-  manager_id bigint REFERENCES users (id),
-  "displayName" varchar(60),
-  admin boolean NOT NULL,
-  token bytea,
-  settings jsonb,
-  tags text[],
-  balance numeric(10, 2),
-  ratio double precision,
-  mood mood,
-  external_id uuid,
-  created_at timestamptz
-);
-CREATE TABLE orders (
-  id serial PRIMARY KEY,
-  user_id bigint NOT NULL REFERENCES users (id),
-  total numeric,
-  placed_at timestamp NOT NULL
-);
-"#;
-
-// Users above 100 report to the user 100 below them. Orders are placed `user_id % 30` days ago.
-const SEED: &str = r#"
-INSERT INTO countries SELECT i, 'C' || i FROM generate_series(1, 5) i;
-INSERT INTO users (id, country_id, manager_id, "displayName", admin, token, settings, tags,
-                   balance, ratio, mood, external_id, created_at)
-  OVERRIDING SYSTEM VALUE
-  SELECT i, NULLIF(i % 6, 0), CASE WHEN i > 100 THEN i - 100 END,
-         E'it''s \\ user ' || i || E'\n\t''', i % 50 = 0, decode(md5(i::text), 'hex'),
-         jsonb_build_object('i', i, 'q', 'a"b'), ARRAY['x', 'y z', NULL, E'q\'"'],
-         i * 1.25, CASE i % 3 WHEN 0 THEN 'NaN'::float8 WHEN 1 THEN 1.0 / 3 ELSE -1e300 END,
-         CASE WHEN i % 2 = 0 THEN 'happy'::mood ELSE 'sad'::mood END, md5(i::text)::uuid,
-         timestamptz '2024-01-01 00:00:00.123456+00' + i * interval '1 minute'
-  FROM generate_series(1, 300) i;
-INSERT INTO orders (user_id, total, placed_at)
-  SELECT u, k * 9.5, now() - (u % 30) * interval '1 day'
-  FROM generate_series(1, 300) u, generate_series(1, 3) k;
-"#;
+mod support;
 
 // Users 291-300 bring their managers 191-200, who bring 91-100.
 const SAMPLERS: &str = r#"
@@ -83,141 +42,6 @@ samplers:
     of:
       user_id: users.id
 "#;
-
-const URL: &str = "TAPAS_TEST_POSTGRES_URL";
-
-/// The URL of the test server, or nothing when the tests should skip. A missing URL fails under
-/// CI, where skipping would hide a broken setup.
-fn url() -> Option<String> {
-    let url = env::var(URL).ok();
-    if url.is_none() {
-        assert!(env::var_os("CI").is_none(), "{URL} must be set in CI");
-        eprintln!("{URL} not set, skipping");
-    }
-    url
-}
-
-/// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
-/// so a developer's shell can't change what a test sees. A test that needs one sets it.
-///
-/// nextest sets `CARGO_BIN_EXE_tapas` at run time, remapped to where an unpacked archive put the
-/// binary; `env!` is fixed at build time and points at the machine that built the archive.
-fn tapas_command() -> Command {
-    let binary = match env::var_os("CARGO_BIN_EXE_tapas") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(env!("CARGO_BIN_EXE_tapas")),
-    };
-    let mut command = Command::new(binary);
-    for name in [
-        "TAPAS_SOURCE_URL",
-        "TAPAS_TARGET_URL",
-        "TAPAS_SANITIZE_SECRET",
-        "TAPAS_SANITIZE_SEED",
-    ] {
-        command.env_remove(name);
-    }
-    command
-}
-
-async fn connect(url: &str) -> Result<Client> {
-    let (client, connection) = tokio_postgres::connect(url, NoTls)
-        .await
-        .with_context(|| format!("connecting to {url}"))?;
-    tokio::spawn(connection);
-    Ok(client)
-}
-
-/// Returns the rows `query` returns, as text.
-async fn rows(client: &Client, query: &str) -> Result<Vec<Vec<Option<String>>>> {
-    let mut rows = Vec::new();
-    for message in client.simple_query(query).await? {
-        if let SimpleQueryMessage::Row(row) = message {
-            let values: Vec<Option<String>> = (0..row.len())
-                .map(|index| row.get(index).map(String::from))
-                .collect();
-            rows.push(values);
-        }
-    }
-    Ok(rows)
-}
-
-async fn scalar(client: &Client, query: &str) -> Result<String> {
-    rows(client, query)
-        .await?
-        .first()
-        .and_then(|row| row.first().cloned().flatten())
-        .with_context(|| format!("`{query}` returned no value"))
-}
-
-/// Drops and creates `databases`, each with the schema, and seeds the first one.
-async fn create_databases(base: &str, databases: [&str; 2]) -> Result<Client> {
-    let admin = connect(&format!("{base}/postgres")).await?;
-    for database in databases {
-        // One statement per call: Postgres won't drop or create a database inside the implicit
-        // transaction of several.
-        admin
-            .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
-            .await?;
-        admin
-            .batch_execute(&format!("CREATE DATABASE {database}"))
-            .await?;
-        let client = connect(&format!("{base}/{database}")).await?;
-        client.batch_execute(SCHEMA).await?;
-        if database == databases[0] {
-            client.batch_execute(SEED).await?;
-        }
-    }
-    Ok(admin)
-}
-
-async fn drop_databases(admin: &Client, databases: [&str; 2]) -> Result<()> {
-    for database in databases {
-        admin
-            .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
-            .await?;
-    }
-    Ok(())
-}
-
-/// Checks that every row of `table` in `target` is the row with the same id in `source`, every
-/// value the same.
-async fn assert_copied(source: &Client, target: &Client, table: &str) -> Result<()> {
-    let query = format!("SELECT id::text, t::text FROM {table} t");
-    let originals: BTreeMap<Option<String>, Option<String>> = rows(source, &query)
-        .await?
-        .into_iter()
-        .map(|row| (row[0].clone(), row[1].clone()))
-        .collect();
-    for row in rows(target, &query).await? {
-        assert_eq!(
-            Some(&row[1]),
-            originals.get(&row[0]),
-            "{table} row {:?} changed on the way",
-            row[0]
-        );
-    }
-    Ok(())
-}
-
-/// Checks that no row of the sample points at a row the sample lacks.
-async fn assert_references_hold(target: &Client) -> Result<()> {
-    for (child, column, parent) in [
-        ("users", "country_id", "countries"),
-        ("users", "manager_id", "users"),
-        ("orders", "user_id", "users"),
-    ] {
-        let dangling = scalar(
-            target,
-            &format!(
-                "SELECT count(*) FROM {child} c WHERE {column} IS NOT NULL \
-                 AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE p.id = c.{column})"
-            ),
-        )
-        .await?;
-        assert_eq!(dangling, "0", "{child}.{column} points at missing {parent}");
-    }
-    Ok(())
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn extracts_a_sample_into_a_sql_file_that_loads_into_postgres() -> Result<()> {
@@ -705,17 +529,6 @@ INSERT INTO orders VALUES (1, 1, 3), (2, 2, 1), (3, 2, 2);
     Ok(())
 }
 
-/// Polls `query` until it returns a number that `done` accepts. Fails after ten seconds.
-async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) -> Result<()> {
-    for _ in 0..200 {
-        if done(scalar(client, query).await?.parse()?) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    bail!("`{query}` never gave the number the test waits for")
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_rolls_back_the_target_and_closes_its_connection() -> Result<()> {
@@ -805,29 +618,6 @@ samplers:
     of:
       user_id: users.id
 "#;
-
-/// Samples `samplers` of the first database into the second.
-async fn rerun(
-    base: &str,
-    databases: [&str; 2],
-    samplers: &str,
-    options: Options,
-) -> Result<BTreeMap<String, u64>> {
-    let config: Config = samplers.parse()?;
-    tapas::command::run(
-        Plan::try_new(config, None)?,
-        &format!("{base}/{}", databases[0]),
-        2,
-        &Output::Database(format!("{base}/{}", databases[1])),
-        options,
-    )
-    .await
-}
-
-/// The number of rows of `table`.
-async fn count(client: &Client, table: &str) -> Result<String> {
-    scalar(client, &format!("SELECT count(*) FROM {table}")).await
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rerun_onto_the_same_target_adds_nothing_and_a_table_without_a_key_repeats() -> Result<()>

@@ -7,7 +7,7 @@ use std::{env, fs, process};
 use anyhow::Result;
 use tapas::db::{Side, Source};
 
-use super::{connect, tapas_command, url};
+use super::support::{connect, tapas_command, url};
 
 const SCHEMA: &str = "
 CREATE TABLE users (id bigint PRIMARY KEY, email text, \"displayName\" text);

@@ -8,7 +8,7 @@ use tapas::report::render;
 use tapas::sanitize::in_place::Mode;
 use tokio_postgres::Client;
 
-use super::{connect, rows, scalar, url};
+use super::support::{connect, rows, scalar, url};
 
 const SCHEMA: &str = r#"
 CREATE TABLE users (

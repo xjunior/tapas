@@ -10,7 +10,8 @@ use tapas::progress::activity::Commits;
 use tapas::progress::board::Board;
 use tapas::{Config, Options, Output, Plan};
 
-use super::{RERUN_SAMPLERS, create_databases, drop_databases, url};
+use super::RERUN_SAMPLERS;
+use super::support::{create_databases, drop_databases, url};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_commits() -> Result<()>
