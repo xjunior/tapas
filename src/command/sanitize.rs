@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
-use crate::db::{Session, Side, Source};
+use crate::db::{Dialect, Session, Side, Source};
 use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
 use crate::report::{self, NoTables, Note, Purpose, SanitizeProgress, Step};
-use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
+use crate::sanitize::in_place::{Mode, TableWork, groups, script, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::sql;
 
@@ -168,4 +168,109 @@ fn write_script(path: &Path, text: &str) -> Result<()> {
         }
     };
     partial.finish(written.map_err(anyhow::Error::from), Outcome::Keep)
+}
+
+impl Session {
+    /// Runs the statements of `tables` in one transaction, which a failure rolls back.
+    pub async fn transaction(&mut self, dialect: Dialect, tables: &[&TableWork]) -> Result<()> {
+        self.execute(sql::begin(dialect), Step::StartingTransaction)
+            .await?;
+        for work in tables {
+            let count = work.statements.len();
+            for (index, statement) in work.statements.iter().enumerate() {
+                let Err(error) = self.run(statement).await else {
+                    continue;
+                };
+                // A dropped connection rolls back too; this just doesn't wait for it.
+                self.run(sql::ROLLBACK).await.ok();
+                let error = error.context(format!(
+                    "running statement {} of {count}: {}",
+                    index + 1,
+                    shown(statement)
+                ));
+                return Err(self
+                    .at(Step::Sanitizing {
+                        table: work.table.clone(),
+                    })
+                    .wrap(error));
+            }
+        }
+        let tables = tables.iter().map(|work| work.table.clone()).collect();
+        self.execute(sql::COMMIT, Step::Committing { tables }).await
+    }
+}
+
+/// A sanitize statement as an error shows it: an `UPDATE` without its assignments, which hold
+/// the rules' expressions, but with the `WHERE` that says which slice it was on.
+fn shown(statement: &str) -> String {
+    let Some((head, rest)) = statement.split_once(" SET ") else {
+        return statement.to_string();
+    };
+    match rest.rfind(" WHERE ") {
+        Some(start) => format!("{head} SET …{}", &rest[start..]),
+        None => format!("{head} SET …"),
+    }
+}
+
+/// Returns where each slice of `table` ends but the last, going by `key` in slices of
+/// `slice_rows` rows. A table that fits in one slice has none.
+pub async fn slice_ends(
+    session: &mut Session,
+    dialect: Dialect,
+    table: &str,
+    key: &str,
+    slice_rows: u64,
+) -> Result<Vec<i128>> {
+    let mut ends = Vec::new();
+    let mut after = None;
+    loop {
+        let query = sql::slice_end_query(dialect, table, key, after, slice_rows);
+        let found = session
+            .pair(
+                &query,
+                Step::Slicing {
+                    table: table.to_string(),
+                },
+            )
+            .await?;
+        let Some((Some(end), Some(count))) = found else {
+            return Ok(ends);
+        };
+        let count: u64 = count.parse().context("counting a slice's rows")?;
+        if count < slice_rows {
+            // The last slice: the open-ended one after the final end covers it.
+            return Ok(ends);
+        }
+        let end: i128 = end
+            .parse()
+            .with_context(|| format!("{table}.{key} holds {end}, which isn't a whole number"))?;
+        ends.push(end);
+        after = Some(end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql::KeyRange;
+
+    #[test]
+    fn a_failed_statement_shows_its_slice_but_not_the_rules_expressions() {
+        let range = KeyRange {
+            key: "id",
+            after: Some(100),
+            through: Some(200),
+        };
+        let sets = [("email", "CONCAT('person', `id`, '@x.com')")];
+        assert_eq!(
+            shown(&sql::update(Dialect::MySql, "users", &sets, Some(range))),
+            "UPDATE `users` SET … WHERE `id` > 100 AND `id` <= 200"
+        );
+        assert_eq!(
+            shown(&sql::update(Dialect::Postgres, "users", &sets, None)),
+            "UPDATE \"users\" SET …"
+        );
+        let note = sql::note_done(Dialect::MySql, "users");
+        assert_eq!(shown(&note), note, "it holds nothing to hide");
+    }
 }

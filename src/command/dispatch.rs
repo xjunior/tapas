@@ -17,7 +17,7 @@ use crate::cli::{
     check_terminal,
 };
 use crate::report;
-use crate::rewrite::Mode;
+use crate::sanitize::in_place::Mode;
 use crate::{Options, Output};
 
 /// Runs `command`, which the process started at `started`, and prints what it says, or the error

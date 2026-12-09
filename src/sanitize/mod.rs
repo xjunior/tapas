@@ -4,6 +4,7 @@
 //! or a rule that would break a reference stops the run before it writes a row.
 
 pub mod fake;
+pub mod in_place;
 mod rules;
 mod seed;
 mod values;
