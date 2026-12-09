@@ -28,11 +28,11 @@ use crate::sanitize::{Sanitizer, Seed};
 
 // The tests below reach these through `use super::*` until they move next to their code.
 #[cfg(test)]
-use self::batch::{Batcher, remember, row_hash};
+use self::batch::Batcher;
 #[cfg(test)]
 use self::cap::too_many_rows;
 #[cfg(test)]
-use self::memory::{KeySet, Requested};
+use self::memory::{KeySet, Requested, remember, row_hash};
 #[cfg(test)]
 use self::query::{Timing, WriterWait, query_line};
 #[cfg(test)]

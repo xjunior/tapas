@@ -9,6 +9,7 @@ use xxhash_rust::xxh3;
 
 use crate::config::Columns;
 use crate::plan::Plan;
+use crate::sql;
 
 /// What a run remembers between queries: per table, the values its children need and the rows it
 /// already has; per named sampler, the values of its own rows; and the values each query already
@@ -46,6 +47,32 @@ impl KeyMemory {
             requested: Mutex::default(),
         }
     }
+}
+
+/// The columns of a reference whose values are remembered.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct KeptColumn<'plan> {
+    pub(super) columns: &'plan Columns,
+    /// Where each of the columns sits in the query's rows.
+    pub(super) positions: Vec<usize>,
+}
+
+/// The columns of a query's rows to remember for the sampler's own name.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NamedKeep<'plan> {
+    pub(super) name: &'plan str,
+    pub(super) columns: Vec<KeptColumn<'plan>>,
+}
+
+/// Which columns of a query's rows to remember: for the table, and for the sampler's own name.
+/// Also which tell the table's rows apart.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Keep<'plan> {
+    pub(super) table: Vec<KeptColumn<'plan>>,
+    pub(super) named: Option<NamedKeep<'plan>>,
+    /// Where the table's primary key columns sit in the query's rows, which tell its rows apart.
+    /// Empty when the table has no known key, and whole rows tell them apart.
+    pub(super) identity: Vec<usize>,
 }
 
 /// The distinct values of one kept column, in the order they were found, so a cycle can ask for
@@ -152,4 +179,62 @@ impl Requested {
         values.retain(|value| asked.insert(value));
         values
     }
+}
+
+/// Remembers the value `row` holds in a kept column in `keys`: its literal, or for a composite
+/// reference the literals of its columns as a tuple, such as `(1, 2)`, which `IN` takes as it is.
+/// A NULL in any of the columns points at nothing, so nothing is remembered. `tuple` is scratch
+/// space, reused from row to row.
+pub(super) fn remember(
+    keys: &mut KeySet,
+    row: &[Vec<u8>],
+    positions: &[usize],
+    tuple: &mut Vec<u8>,
+) {
+    if let [position] = positions {
+        if row[*position] != sql::NULL {
+            keys.insert(&row[*position]);
+        }
+        return;
+    }
+    tuple.clear();
+    tuple.push(b'(');
+    for (index, &position) in positions.iter().enumerate() {
+        if row[position] == sql::NULL {
+            return;
+        }
+        if index > 0 {
+            tuple.extend_from_slice(b", ");
+        }
+        tuple.extend_from_slice(&row[position]);
+    }
+    tuple.push(b')');
+    keys.insert(tuple);
+}
+
+/// Hashes the values that tell a row apart: the ones at `identity`, or every value when it is
+/// empty.
+#[must_use]
+pub(super) fn identity_hash(row: &[Vec<u8>], identity: &[usize]) -> u128 {
+    if identity.is_empty() {
+        row_hash(row)
+    } else {
+        hash_literals(identity.iter().map(|&position| &row[position]))
+    }
+}
+
+#[must_use]
+pub(super) fn row_hash(row: &[Vec<u8>]) -> u128 {
+    hash_literals(row.iter())
+}
+
+#[must_use]
+fn hash_literals<'row>(literals: impl Iterator<Item = &'row Vec<u8>>) -> u128 {
+    // Each value's length goes first, so moving a byte between columns changes the hash.
+    let mut hasher = xxh3::Xxh3::new();
+    for literal in literals {
+        hasher.update(&(literal.len() as u64).to_le_bytes());
+        hasher.update(literal);
+    }
+    hasher.digest128()
 }
