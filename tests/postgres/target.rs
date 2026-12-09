@@ -6,10 +6,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use tapas::{Config, Options, Output, Plan, Since};
 
-use super::scenarios::target;
-use super::support::{
-    Postgres, SAMPLERS, connect, create_databases, drop_databases, url, wait_for,
-};
+use super::scenarios::{Database, target, wait_for};
+use super::support::{Postgres, SAMPLERS, connect, create_databases, drop_databases, url};
 
 /// MySQL's `writes_straight_into_a_target_database`.
 #[tokio::test(flavor = "multi_thread")]
@@ -209,11 +207,13 @@ async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_targ
     let run =
         tokio::spawn(async move { tapas::command::run(plan, &source, 1, &target, options).await });
 
-    let waiting = format!(
-        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = '{}' AND wait_event_type = 'Lock'",
-        databases[1]
-    );
-    wait_for(&admin, &waiting, |waiting| waiting > 0).await?;
+    let mut server = Postgres::connect(&format!("{base}/postgres")).await?;
+    wait_for(
+        &mut server,
+        &Postgres::lock_waits(databases[1]),
+        |waiting| waiting > 0,
+    )
+    .await?;
     tokio::time::sleep(Duration::from_secs(11)).await;
     blocker.batch_execute("ROLLBACK").await?;
 
@@ -233,7 +233,7 @@ async fn a_source_statement_timeout_after_waiting_for_the_target_blames_the_targ
         "blames the wait for the target: {message}"
     );
 
-    drop(blocker);
+    drop((blocker, server));
     drop_databases(&admin, databases).await?;
     Ok(())
 }

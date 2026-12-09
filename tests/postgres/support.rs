@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ops::RangeInclusive;
-use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use tapas::db::Dialect;
 use tapas::output::Conflict;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
@@ -186,17 +185,6 @@ pub async fn assert_references_hold(target: &Client) -> Result<()> {
         assert_eq!(dangling, "0", "{child}.{column} points at missing {parent}");
     }
     Ok(())
-}
-
-/// Polls `query` until it returns a number that `done` accepts. Fails after ten seconds.
-pub async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) -> Result<()> {
-    for _ in 0..200 {
-        if done(scalar(client, query).await?.parse()?) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    bail!("`{query}` never gave the number the test waits for")
 }
 
 /// A connection to a database of the Postgres test server, for the scenarios both databases share.
