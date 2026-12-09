@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 
 use self::cap::RowCap;
 use self::memory::{Requested, TableState};
-use self::schedule::{Started, Unit, send_checkpoint, start_ready};
+use self::schedule::{Job, Started, send_checkpoint, start_ready};
 use crate::db::source::Source;
 use crate::lock::lock;
 use crate::output::{Conflict, Create, Message, Transaction};
@@ -41,6 +41,9 @@ use crate::config::Columns;
 use crate::plan::SamplerId;
 #[cfg(test)]
 use crate::sql::Kind;
+// The tests below still call it by its old name.
+#[cfg(test)]
+type Shared = Extraction;
 
 /// How a run goes: how it splits its queries and statements, where fake values start from, and
 /// what a target database does with the statements.
@@ -89,9 +92,9 @@ impl Default for Options {
     }
 }
 
-// Shared through an `Arc` because every sampler and query runs in its own spawned task, which
-// can't borrow from `extract`.
-struct Shared {
+// A run's state, shared through an `Arc` because every sampler and query runs in its own spawned
+// task, which can't borrow from `extract`.
+struct Extraction {
     plan: Plan,
     source: Source,
     options: Options,
@@ -110,7 +113,7 @@ struct Shared {
     progress: Arc<Progress>,
 }
 
-impl Shared {
+impl Extraction {
     /// Tells the activity, when there is one, how full the writer's queue is. The writer reports
     /// it as it takes a statement, which a long statement leaves stale, so a query that adds one
     /// does too.
@@ -180,7 +183,7 @@ pub async fn extract(
     output: mpsc::Sender<Message>,
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
-    let mut context = Shared::new(plan, source, options, sanitizer, output, board);
+    let mut context = Extraction::new(plan, source, options, sanitizer, output, board);
     if let Some(board) = &context.board {
         board.activity().set_phase(Phase::ReadingKeys);
     }
@@ -222,7 +225,7 @@ pub async fn extract(
 
     while let Some(finished) = running.join_next().await {
         let finished_tables: Vec<&str> = match finished.context("extraction task panicked")?? {
-            Unit::Sampler(index) => {
+            Job::Sampler(index) => {
                 let table = context.plan.sampler(index).table.as_str();
                 let left = samplers_left
                     .get_mut(table)
@@ -233,13 +236,13 @@ pub async fn extract(
                 }
                 vec![table]
             }
-            Unit::Cycle(cycle) => context
+            Job::Cycle(cycle) => context
                 .plan
                 .cycle(cycle)
                 .iter()
                 .map(String::as_str)
                 .collect(),
-            Unit::Checkpoint => continue,
+            Job::Checkpoint => continue,
         };
         for &table in &finished_tables {
             let rows = lock(&context.tables[table]).rows;
@@ -282,7 +285,7 @@ async fn primary_keys(
 
 /// Prints a line of the run's log, or keeps it on the progress board when a display owns the
 /// terminal.
-fn log(context: &Shared, message: &str) {
+fn log(context: &Extraction, message: &str) {
     log_at(context.started, context.board.as_deref(), message);
 }
 

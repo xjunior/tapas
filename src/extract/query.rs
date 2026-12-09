@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use super::batch::Batcher;
 use super::cap::RowCapExceeded;
-use super::{Shared, log};
+use super::{Extraction, log};
 use crate::db::source::Queried;
 use crate::plan::SamplerId;
 use crate::report::{self, Note};
@@ -16,7 +16,7 @@ use crate::sql;
 /// Runs one SELECT of sampler `index`, up to `limit` rows, streaming its rows out as INSERTs.
 /// Returns the number of rows it returned.
 pub(super) async fn run_query(
-    context: &Shared,
+    context: &Extraction,
     index: SamplerId,
     chunk: Chunk,
     mut query: Vec<u8>,
@@ -158,7 +158,7 @@ pub(super) fn query_line(
 
 /// A query of sampler `index` as its errors show it: in full with `debug`, or else as its
 /// outline, which writes each list of values as the column they come from.
-fn shown_query(context: &Shared, index: SamplerId, query: &[u8], limit: Option<u64>) -> String {
+fn shown_query(context: &Extraction, index: SamplerId, query: &[u8], limit: Option<u64>) -> String {
     if context.options.debug {
         return String::from_utf8_lossy(query).into_owned();
     }

@@ -10,7 +10,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
 
 use super::query::{Chunk, run_query};
-use super::{Shared, log};
+use super::{Extraction, log};
 use crate::config::Sampler;
 use crate::lock::lock;
 use crate::output::{Checkpoint, Message, OutputStopped};
@@ -22,8 +22,8 @@ use crate::sql::{self, Allowed, Dep};
 /// starting. The task keeps the checkpoint's turn in the queue, and `extract` waits for it before
 /// it returns.
 pub(super) fn send_checkpoint(
-    context: &Shared,
-    running: &mut JoinSet<Result<Unit>>,
+    context: &Extraction,
+    running: &mut JoinSet<Result<Job>>,
     finished: Vec<String>,
 ) -> Result<()> {
     match context
@@ -49,7 +49,7 @@ pub(super) fn send_checkpoint(
                     activity.commit_queued();
                 }
                 sent.map_err(|_| OutputStopped)?;
-                Ok(Unit::Checkpoint)
+                Ok(Job::Checkpoint)
             });
             Ok(())
         }
@@ -60,7 +60,7 @@ pub(super) fn send_checkpoint(
 /// What a finished task did: extracted one sampler or a whole cycle of tables, or sent a
 /// checkpoint that had to wait for room in the writer's queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Unit {
+pub(super) enum Job {
     /// One sampler.
     Sampler(SamplerId),
     /// Every table of a cycle.
@@ -77,10 +77,10 @@ pub(super) struct Started {
 }
 
 pub(super) fn start_ready(
-    context: &Arc<Shared>,
+    context: &Arc<Extraction>,
     done: &HashSet<&str>,
     started: &mut Started,
-    running: &mut JoinSet<Result<Unit>>,
+    running: &mut JoinSet<Result<Job>>,
 ) {
     let plan = &context.plan;
 
@@ -103,7 +103,7 @@ pub(super) fn start_ready(
             run_sampler(&context, index, deps)
                 .await
                 .with_context(|| context.plan.sampler(index).origin.clone())?;
-            Ok(Unit::Sampler(index))
+            Ok(Job::Sampler(index))
         });
     }
 
@@ -127,7 +127,7 @@ pub(super) fn start_ready(
             run_cycle(&context, cycle)
                 .await
                 .with_context(|| format!("cycle {}", context.plan.cycle(cycle).join(", ")))?;
-            Ok(Unit::Cycle(cycle))
+            Ok(Job::Cycle(cycle))
         });
     }
 }
@@ -135,7 +135,7 @@ pub(super) fn start_ready(
 /// Extracts a group of tables that depend on each other. Samplers with no dep inside the cycle
 /// run once; the rest run in rounds, each round using only the values found since the last one,
 /// until a round writes no new rows.
-async fn run_cycle(context: &Arc<Shared>, cycle: CycleId) -> Result<()> {
+async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
     let plan = &context.plan;
     let members = plan.cycle(cycle);
     let samplers: Vec<SamplerId> = members
@@ -207,7 +207,7 @@ async fn run_cycle(context: &Arc<Shared>, cycle: CycleId) -> Result<()> {
 }
 
 #[must_use]
-fn cycle_rows(context: &Shared, members: &[String]) -> u64 {
+fn cycle_rows(context: &Extraction, members: &[String]) -> u64 {
     members
         .iter()
         .map(|table| lock(&context.tables[table]).rows)
@@ -219,7 +219,7 @@ fn cycle_rows(context: &Shared, members: &[String]) -> u64 {
 /// with several gets them all, since a new row can come from any combination.
 #[must_use]
 fn current_deps(
-    context: &Shared,
+    context: &Extraction,
     index: SamplerId,
     cursors: Option<&mut HashMap<SamplerId, usize>>,
 ) -> Vec<Dep> {
@@ -263,7 +263,7 @@ fn current_deps(
 /// holds only for a sampler that is nothing but `SELECT ... WHERE column IN (values)`: with a
 /// `where`, `limit` or name, an earlier query that asked the same value may have returned
 /// other rows, or none the sampler would have kept.
-fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
+fn skip_requested(context: &Extraction, sampler: &Sampler, deps: &mut [Dep]) {
     let plain = sampler.of.len() == 1
         && sampler.filter.is_none()
         && sampler.order_by.is_none()
@@ -287,7 +287,7 @@ fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
 
 /// Runs sampler `index` with the values its deps allow, and counts it as done unless it is in a
 /// cycle, which runs it again each round and says when it is done.
-async fn run_sampler(context: &Arc<Shared>, index: SamplerId, deps: Vec<Dep>) -> Result<()> {
+async fn run_sampler(context: &Arc<Extraction>, index: SamplerId, deps: Vec<Dep>) -> Result<()> {
     run_queries(context, index, deps).await?;
     if let Some(board) = &context.board {
         let table = &context.plan.sampler(index).table;
@@ -298,7 +298,11 @@ async fn run_sampler(context: &Arc<Shared>, index: SamplerId, deps: Vec<Dep>) ->
     Ok(())
 }
 
-async fn run_queries(context: &Arc<Shared>, index: SamplerId, mut deps: Vec<Dep>) -> Result<()> {
+async fn run_queries(
+    context: &Arc<Extraction>,
+    index: SamplerId,
+    mut deps: Vec<Dep>,
+) -> Result<()> {
     let sampler = context.plan.sampler(index);
     skip_requested(context, sampler, &mut deps);
     let dialect = context.source.dialect();

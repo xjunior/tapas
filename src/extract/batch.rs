@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::mpsc::error::TrySendError;
 use xxhash_rust::xxh3;
 
-use super::Shared;
+use super::Extraction;
 use super::cap::too_many_rows;
 use super::memory::KeySet;
 use super::query::WriterWait;
@@ -23,7 +23,7 @@ use crate::sql::{self, Kind, OnConflict};
 
 /// Gathers one query's rows, as literals, into batches, and writes each batch out once it's full.
 pub(super) struct Batcher<'query> {
-    context: &'query Shared,
+    context: &'query Extraction,
     index: SamplerId,
     table: &'query str,
     names: Vec<String>,
@@ -45,7 +45,7 @@ impl<'query> Batcher<'query> {
     /// on `writer_wait` how long a send waits for the writer. Fails if the query lacks a column
     /// that other samplers or a sanitize rule need.
     pub(super) fn try_new(
-        context: &'query Shared,
+        context: &'query Extraction,
         index: SamplerId,
         names: &[String],
         kinds: &[Kind],
@@ -227,7 +227,7 @@ fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize>
 /// has, remembers the values the table's children need, and replaces the sanitized values. Returns
 /// nothing when no row is left.
 fn build_statement(
-    context: &Shared,
+    context: &Extraction,
     index: SamplerId,
     table: &str,
     names: &[String],
