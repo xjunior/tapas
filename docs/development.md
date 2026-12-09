@@ -116,7 +116,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `advice/sensitive` | Says what a column's name suggests it holds, if it looks sensitive. The lint and `init` both use it. |
 | `fake` | Makes fake values from a seed, and holds the word lists that `sql` also writes as SQL. |
 | `rewrite` | Sanitizes a database in place through a `db::Session`: where each slice of a table ends, and how the work of every table groups into transactions and into a script. |
-| `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. |
+| `extract` | Runs the plan: schedules samplers, batches the rows a source streams, and keeps the values children need. It doesn't know which database it reads. `mod.rs` holds `extract` and the run's state, `Extraction`, which is built once the primary keys are read. `schedule.rs` starts each sampler and cycle once the tables it depends on are done, and spawns and joins every task. `query.rs` runs one query and streams its rows into `batch.rs`, which gathers them into batches and builds each `INSERT` in named steps. `memory.rs` holds the `KeyMemory`: what the run remembers between queries, behind locks it takes itself, so none is held across an `.await`. `cap.rs` counts the rows written against `--max-rows`. |
 | `db` | Everything one database does differently, and nothing else; no other module names a database. `db/mysql/` and `db/postgres/` hold the same files: `connect.rs` (URLs and connections, Postgres over TLS when the server offers it), `syntax.rs` (how it spells SQL, and what its type names mean as a `TypeFamily`), `rows.rs` (the row loop that streams a query's rows as SQL literals), `catalog.rs`, `session.rs` (running statements and writing rows) and `errors.rs` (what its errors mean, and the hints that name its settings), plus Postgres's `pool.rs`. What both share is written once beside them: `Dialect` picks a database's `Syntax`; `Source` opens the source's read-only connections, streams rows and reads the catalog; `Session` is the one connection a target and `tapas sanitize` run statements on; `Endpoint` says which side a database is on, and where it is without the URL's user and password. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
 | `lock` | Locks a mutex. No thread panics while it holds one, so a poisoned mutex is a bug. |
@@ -125,6 +125,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `progress/board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
 | `progress/activity` | Tracks what happens right now: the run's phase, the queries in flight, the writer's queue, and the slowest queries that ended. It belongs to the board. |
 | `progress/heartbeat` | Tracks what is in flight and prints a line about it every minute. |
+| `progress/run_report` | `RunReport`: everything an extraction tells the board, the activity, the heartbeat and the log goes through it, and `QueryReport` does the same for one query. |
 | `tui` | The `--tui` screen: draws a snapshot of the progress and the activity, and handles the keys. `view.rs` draws the header and the tab row, then the current tab's body: `activity_view.rs` or `tables_view.rs`. |
 | `command` | One file per subcommand: `run.rs`, `plan.rs`, `validate.rs`, `sanitize.rs` and `init.rs`. Each command opens its source once with `Source::open`, reads the schema at most once, and returns what it has to say. A `check` at the top of each file refuses what the config and the URLs can tell before anything is read; `run.rs`'s check also refuses a target of another kind, or the source itself, and every caller of `command::run` goes through it. `prepared.rs` reads the configs and the foreign keys the plan follows, and keeps that source open for the command's next steps. `dispatch.rs` runs the subcommand the command line names and prints its report. |
 | `cli` | Defines the subcommands and the options each takes, fills in `run` when none is given, and checks how the flags combine, such as `--explain` without `--source`. |
@@ -227,11 +228,12 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 ### Progress
 
 `board` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
-and the rows it returned and wrote. `extract` adds to them once per query and per batch, never per row, with relaxed
-atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per query and batch.
+and the rows it returned and wrote. `extract` adds to them through its `RunReport`, once per query and per batch, never
+per row, with relaxed atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per
+query and batch.
 
-`activity` adds what the counters can't say: which queries run right now. `run_query` takes a ticket when it starts,
-marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
+`activity` adds what the counters can't say: which queries run right now. `run_query`'s `QueryReport` takes a ticket
+when it starts, marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
 removes the query, however it ends, and keeps it among the slowest if it was one. The writer reports its queue length,
 the statement it is running, the rows it has run for each sampler, and its commits. Each statement carries its sampler
 and row count (`Statement`): 24 bytes per statement and nothing per row. A statement that holds no rows, like the ones
