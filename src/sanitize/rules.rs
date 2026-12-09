@@ -332,3 +332,43 @@ fn origin(rule: &Rule, table: Option<&str>) -> String {
         None => format!("{} sanitize.columns.{}", rule.file, rule.pattern),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ColumnRef;
+
+    fn columns(names: &[&str]) -> Columns {
+        Columns::new(names.iter().map(|name| name.to_string()).collect())
+    }
+
+    #[test]
+    fn follows_both_ends_of_each_reference_and_nothing_else() {
+        let key = ForeignKey {
+            name: "memberships_user".to_string(),
+            table: "memberships".to_string(),
+            columns: columns(&["tenant_id", "user_id"]),
+            parent: ColumnRef {
+                table: "users".to_string(),
+                columns: columns(&["tenant_id", "id"]),
+            },
+        };
+        let login = columns(&["login"]);
+        let one_end = ReferenceEnd {
+            table: "users",
+            columns: &login,
+        };
+        let ends = ReferenceEnd::of_foreign_key(&key)
+            .into_iter()
+            .chain([one_end]);
+        let found = followed_by(ends);
+        let followed = |table: &str| -> Vec<&str> { found[table].iter().copied().collect() };
+        assert_eq!(followed("memberships"), ["tenant_id", "user_id"]);
+        assert_eq!(
+            followed("users"),
+            ["id", "login", "tenant_id"],
+            "ends in one table add up"
+        );
+        assert_eq!(found.len(), 2, "no table without an end: {found:?}");
+    }
+}

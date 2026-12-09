@@ -30,3 +30,19 @@ impl FromStr for Seed {
         Ok(Self(xxh3::xxh3_64(text.as_bytes())))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_seeds() {
+        assert_eq!("a".parse::<Seed>(), "a".parse::<Seed>());
+        assert_ne!("a".parse::<Seed>(), "b".parse::<Seed>());
+        assert_eq!(
+            "".parse::<Seed>(),
+            Err("the seed can't be empty".to_string())
+        );
+        assert_ne!(Seed::random(), Seed::random());
+    }
+}

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
 use tapas::db::Dialect;
-use tapas::fake::Fake;
+use tapas::sanitize::fake::Fake;
 use tapas::sql::fake_expression;
 
 use super::support::{connect, url};

@@ -26,11 +26,6 @@ pub use plan::{Plan, SamplerId};
 pub use schema::ForeignKey;
 pub use since::Since;
 
-/// A bridge to [`sanitize::fake`], until the tests move to it.
-pub use sanitize::fake;
-/// A bridge to [`sanitize::in_place`], until the tests move to it.
-pub use sanitize::in_place as rewrite;
-
 #[cfg(test)]
 mod tests {
     use std::fs;
