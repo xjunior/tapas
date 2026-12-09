@@ -18,7 +18,6 @@ pub mod sanitize;
 pub(crate) mod schema;
 pub(crate) mod since;
 pub mod sql;
-pub(crate) mod target_tables;
 pub(crate) mod tui;
 
 pub use config::Config;

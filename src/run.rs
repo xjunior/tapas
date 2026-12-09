@@ -19,6 +19,7 @@ use crate::db::endpoint::{dialect_of, same_database};
 use crate::db::{Session, Side};
 use crate::extract::{self, Options};
 use crate::interrupt::{CtrlC, Interrupted};
+use crate::output::tables::make_ready;
 use crate::output::{
     self, Create, Encoding, Outcome, Output, OutputStopped, PartialFile, Sink, Transaction,
 };
@@ -31,7 +32,6 @@ use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::schema::ForeignKey;
 use crate::since::Since;
 use crate::sql::{self, Dialect};
-use crate::target_tables;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -308,7 +308,7 @@ async fn run_on(
     let watch = sender.clone();
     // Before the first row, so every table is ready for it.
     let ready = tokio::select! {
-        ready = target_tables::make_ready(
+        ready = make_ready(
             &source, &tables, options.create, options.truncate, output, &sender,
         ) => ready,
         () = interrupt.first() => Err(Interrupted.into()),
