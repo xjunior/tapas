@@ -311,7 +311,8 @@ pub enum Kept {
     /// `--create`, `--force-create` or `--truncate` had already changed stays changed, since
     /// MySQL commits those at once.
     PreparedTables,
-    /// A `tapas sanitize` stopped while it only read the database.
+    /// A `tapas sanitize` stopped before its first `UPDATE`: it changed no row, though it may
+    /// have made the table that notes the finished tables.
     Unchanged,
     /// A `tapas sanitize` stopped while it ran its `UPDATE`s, which kept what it had committed.
     Sanitized(SanitizeProgress),
@@ -334,7 +335,7 @@ impl Display for Kept {
                 "the target rolled back the rows, but a table that --create, --force-create or \
                  --truncate had already changed stays changed, since MySQL commits those at once",
             ),
-            Kept::Unchanged => f.write_str("nothing was changed"),
+            Kept::Unchanged => f.write_str("no row was changed"),
             Kept::Sanitized(progress) => progress.fmt(f),
         }
     }
@@ -391,9 +392,7 @@ impl Display for SanitizeProgress {
             (false, _) => {
                 f.write_str("nothing was changed: --transaction run rolls back every table")
             }
-            (true, []) => f.write_str(
-                "no table was committed: the target rolled back the one it was sanitizing",
-            ),
+            (true, []) => f.write_str("no table was committed"),
             (true, [table]) => {
                 write!(
                     f,
@@ -1717,7 +1716,8 @@ mod tests {
         );
         assert_eq!(
             hint(&[], true),
-            "no table was committed: the target rolled back the one it was sanitizing"
+            "no table was committed",
+            "true whether the target rolled back already or does once it notices tapas is gone"
         );
         assert_eq!(
             hint(&["users"], true),

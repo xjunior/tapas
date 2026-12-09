@@ -793,8 +793,9 @@ sanitized 3 tables in 41.20s
   Error: interrupted by Ctrl+C; accounts was committed and noted in _tapas_sanitized; a re-run skips it
   ```
 
-  A second Ctrl+C stops waiting and exits with `130` too. The database then rolls back on its own, once it notices
-  the closed connection. A Ctrl+C during the last commit comes too late: the command finishes.
+  A second Ctrl+C stops waiting, for the statement or for the rollback, and exits with `130` too. The database then
+  rolls back on its own, once it notices the closed connection. A Ctrl+C during a commit lets it land: after the last
+  one the command finishes, and after a table's with `--transaction table` no other table starts.
 - Losing the connection rolls back what isn't committed too.
 - A failed statement names its table and its slice, but not the rules' expressions, and the hint says what was
   committed, here with `--transaction table`:

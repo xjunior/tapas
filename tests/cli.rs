@@ -1329,6 +1329,6 @@ fn ctrl_c_exits_with_130_at_once_while_a_sanitize_reads_the_database() {
     let stderr = interrupt_once_connected(tapas, &silent);
     assert_eq!(
         stderr.trim_end(),
-        "Error: interrupted by Ctrl+C; nothing was changed"
+        "Error: interrupted by Ctrl+C; no row was changed"
     );
 }

@@ -134,6 +134,13 @@ impl Interrupt {
         self.wait(1).await;
     }
 
+    /// Whether Ctrl+C was pressed, for code that is between two steps and has nothing to wait
+    /// for.
+    #[must_use]
+    pub fn pressed(&self) -> bool {
+        *self.receiver.borrow() >= 1
+    }
+
     /// Returns when Ctrl+C was pressed twice, like `first`.
     pub async fn second(&mut self) {
         self.wait(2).await;
@@ -180,7 +187,9 @@ mod tests {
                 .is_err(),
             "nothing is pressed yet"
         );
+        assert!(!interrupt.pressed(), "nothing is pressed yet");
         presses.press();
+        assert!(interrupt.pressed(), "one press counts at once");
         assert!(
             time::timeout(soon, interrupt.first()).await.is_ok(),
             "one press is the first interrupt"

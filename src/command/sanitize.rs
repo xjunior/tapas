@@ -81,6 +81,10 @@ pub async fn sanitize_command(
                 each_table: commit_each_table,
             };
             for group in groups(&work, commit_each_table) {
+                // Nothing new starts after Ctrl+C, which may have come during the last commit.
+                if interrupt.pressed() {
+                    return Err(interrupted(Kept::Sanitized(progress(committed))));
+                }
                 match session.transaction(dialect, &group, &mut interrupt).await {
                     Ok(TransactionEnd::Committed) => {
                         committed.extend(group.iter().map(|table| table.table.clone()));
@@ -240,8 +244,8 @@ enum TransactionEnd {
     Committed,
     /// Ctrl+C stopped it: the statement it ran ended, and it rolled back.
     RolledBack,
-    /// A second Ctrl+C stopped waiting for its statement. The database rolls it back once it
-    /// notices that the connection, which the caller must drop, is closed.
+    /// A second Ctrl+C stopped waiting for its statement or its rollback. The database rolls it
+    /// back once it notices that the connection, which the caller must drop, is closed.
     Abandoned,
 }
 
@@ -276,9 +280,24 @@ async fn ends_or_stops<T>(
     }
 }
 
+/// Waits for `rollback`, the `ROLLBACK` a first Ctrl+C asked for, and says how the transaction
+/// ended. A failed one counts as done: the connection is gone, and the transaction with it.
+/// A second Ctrl+C on `interrupt` stops waiting for it, as it does for a statement: a rollback
+/// can take as long as what it undoes.
+async fn rolled_back<T>(
+    rollback: impl Future<Output = T>,
+    interrupt: &mut Interrupt,
+) -> TransactionEnd {
+    tokio::select! {
+        _ = rollback => TransactionEnd::RolledBack,
+        () = interrupt.second() => TransactionEnd::Abandoned,
+    }
+}
+
 impl Session {
     /// Runs the statements of `tables` in one transaction, which a failure or a Ctrl+C on
     /// `interrupt` rolls back. A Ctrl+C counts while a statement runs, not during the commit.
+    /// The caller checks for one before it starts the next transaction.
     async fn transaction(
         &mut self,
         dialect: Dialect,
@@ -294,8 +313,7 @@ impl Session {
                     Ok(Ok(())) => continue,
                     Ok(Err(error)) => error,
                     Err(Pressed::Once) => {
-                        self.run(sql::ROLLBACK).await.ok();
-                        return Ok(TransactionEnd::RolledBack);
+                        return Ok(rolled_back(self.run(sql::ROLLBACK), interrupt).await);
                     }
                     Err(Pressed::Twice) => return Ok(TransactionEnd::Abandoned),
                 };
@@ -371,8 +389,37 @@ pub async fn slice_ends(
 
 #[cfg(test)]
 mod tests {
+    use std::future;
+    use std::time::Duration;
+
+    use tokio::time;
+
     use super::*;
     use crate::sql::KeyRange;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_ctrl_c_stops_waiting_for_the_rollback_too() {
+        let ctrl_c = CtrlC::listen();
+        let mut interrupt = ctrl_c.interrupt();
+        let presses = ctrl_c.presses();
+        presses.press();
+        assert_eq!(
+            rolled_back(future::ready(()), &mut interrupt).await,
+            TransactionEnd::RolledBack,
+            "a rollback that ends is waited for"
+        );
+
+        presses.press();
+        // A rollback can take as long as the statements it undoes did.
+        let endless = future::pending::<()>();
+        let ended =
+            time::timeout(Duration::from_secs(1), rolled_back(endless, &mut interrupt)).await;
+        assert_eq!(
+            ended,
+            Ok(TransactionEnd::Abandoned),
+            "a second Ctrl+C left tapas waiting for the rollback"
+        );
+    }
 
     #[test]
     fn a_failed_statement_shows_its_slice_but_not_the_rules_expressions() {
