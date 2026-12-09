@@ -314,6 +314,11 @@ impl Database for Postgres {
         format!("convert_to({text}, 'UTF8')")
     }
 
+    fn bit_value(bits: &str) -> String {
+        // Quoted, so YAML doesn't read the bits as a number.
+        format!("\"{bits}\"")
+    }
+
     fn set_secret(secret: &str) -> String {
         format!("SELECT set_config('tapas.secret', {secret}, false)")
     }

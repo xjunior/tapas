@@ -177,6 +177,38 @@ fn only_text_columns_are_compared_with_an_empty_string() -> Result<()> {
 }
 
 #[test]
+fn writes_the_value_of_a_bit_column_as_a_number() -> Result<()> {
+    let yaml = format!(
+        "{UPDATE_USERS}      flags: {{ value: 7 }}\n      mask: {{ value: \"-1.5e3\" }}\n      \
+         odd: {{ value: nan }}\n"
+    );
+    let bit = |name: &str| typed(Dialect::MySql, name, "bit", None);
+    let columns = vec![bit("flags"), bit("mask"), bit("odd")];
+    let found = assignments(&yaml, Dialect::MySql, columns.clone())?;
+    assert_eq!(
+        found[0].expression, "CASE WHEN `flags` IS NULL THEN `flags` ELSE 7 END",
+        "quoted, the column would store the bytes of the text"
+    );
+    assert!(
+        found[1].expression.ends_with("ELSE -1.5e3 END"),
+        "{found:?}"
+    );
+    assert!(
+        found[2].expression.ends_with("ELSE 'nan' END"),
+        "bare, a number spelled in letters would read as a column: {found:?}"
+    );
+
+    let columns = BTreeMap::from([("users".to_string(), columns)]);
+    let sanitizer = Sanitizer::try_new(&plan(&yaml)?, &columns, Dialect::MySql, seed())?;
+    let names = ["flags".to_string(), "mask".to_string(), "odd".to_string()];
+    let placed = sanitizer.place("users", &names, &[Kind::Binary; 3])?;
+    let mut row = vec![b"X'f0'".to_vec(), b"X'01'".to_vec(), b"NULL".to_vec()];
+    placed.apply(&mut row, &mut Scratch::default());
+    assert_eq!(row, [&b"7"[..], b"-1.5e3", b"NULL"], "as a run writes them");
+    Ok(())
+}
+
+#[test]
 fn assigns_a_template_cut_to_the_column() -> Result<()> {
     let yaml = format!("{UPDATE_USERS}      login: {{ template: \"user_{{id}}\" }}\n");
     let found = assignments(&yaml, Dialect::MySql, vec![number("id"), text("login", 20)])?;
