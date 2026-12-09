@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use self::cap::RowCap;
 use self::memory::KeyMemory;
-use self::schedule::{Job, Started, send_checkpoint, start_ready};
+use self::schedule::{Job, Started, join_next, send_checkpoint, start_ready};
 use crate::db::source::Source;
 use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
@@ -264,8 +264,8 @@ pub async fn extract(
 
     start_ready(&context, &done, &mut started, &mut running);
 
-    while let Some(finished) = running.join_next().await {
-        let finished_tables: Vec<&str> = match finished.context("extraction task panicked")?? {
+    while let Some(job) = join_next(&mut running, "extraction task panicked").await? {
+        let finished_tables: Vec<&str> = match job {
             Job::Sampler(index) => {
                 let table = context.plan.sampler(index).table.as_str();
                 let left = samplers_left

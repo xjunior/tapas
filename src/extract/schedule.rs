@@ -16,12 +16,46 @@ use crate::output::{Checkpoint, Message, OutputStopped};
 use crate::plan::{CycleId, SamplerId};
 use crate::sql::{self, Allowed, Dep};
 
+/// Starts `task` on a task of its own in `running`, with its own handle on the run's state.
+pub(super) fn spawn<T, Task>(
+    running: &mut JoinSet<Result<T>>,
+    context: &Arc<Extraction>,
+    task: impl FnOnce(Arc<Extraction>) -> Task,
+) where
+    T: Send + 'static,
+    Task: Future<Output = Result<T>> + Send + 'static,
+{
+    running.spawn(task(Arc::clone(context)));
+}
+
+/// Waits for the next task of `running` to finish, and returns what it did, or nothing once
+/// every task has finished. Fails if that task failed, or panicked, which `panicked` says.
+pub(super) async fn join_next<T: 'static>(
+    running: &mut JoinSet<Result<T>>,
+    panicked: &'static str,
+) -> Result<Option<T>> {
+    match running.join_next().await {
+        Some(finished) => Ok(Some(finished.context(panicked)??)),
+        None => Ok(None),
+    }
+}
+
+/// Waits for every task of `running` to finish, ignoring what each returns. Fails on the first that fails or panics, which
+/// `panicked` says.
+async fn join_all<T: 'static>(
+    mut running: JoinSet<Result<T>>,
+    panicked: &'static str,
+) -> Result<()> {
+    while join_next(&mut running, panicked).await?.is_some() {}
+    Ok(())
+}
+
 /// Sends a checkpoint for the `finished` tables to the writer. When its queue is full, a task in
 /// `running` waits for room in its place, so a slow writer doesn't stop waiting tables from
 /// starting. The task keeps the checkpoint's turn in the queue, and `extract` waits for it before
 /// it returns.
 pub(super) fn send_checkpoint(
-    context: &Extraction,
+    context: &Arc<Extraction>,
     running: &mut JoinSet<Result<Job>>,
     finished: Vec<String>,
 ) -> Result<()> {
@@ -35,18 +69,13 @@ pub(super) fn send_checkpoint(
             Ok(())
         }
         Err(TrySendError::Full(checkpoint)) => {
-            let output = context.outbox.queue.clone();
-            let activity = context
-                .board
-                .as_ref()
-                .map(|board| Arc::clone(board.activity()));
-            if let Some(activity) = &activity {
-                activity.commit_waiting();
+            if let Some(board) = &context.board {
+                board.activity().commit_waiting();
             }
-            running.spawn(async move {
-                let sent = output.send(checkpoint).await;
-                if let Some(activity) = &activity {
-                    activity.commit_queued();
+            spawn(running, context, |context| async move {
+                let sent = context.outbox.queue.send(checkpoint).await;
+                if let Some(board) = &context.board {
+                    board.activity().commit_queued();
                 }
                 sent.map_err(|_| OutputStopped)?;
                 Ok(Job::Checkpoint)
@@ -97,8 +126,7 @@ pub(super) fn start_ready(
             continue;
         }
         started.samplers[index.index()] = true;
-        let context = Arc::clone(context);
-        running.spawn(async move {
+        spawn(running, context, move |context| async move {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
@@ -119,8 +147,7 @@ pub(super) fn start_ready(
             continue;
         }
         started.cycles[cycle.index()] = true;
-        let context = Arc::clone(context);
-        running.spawn(async move {
+        spawn(running, context, move |context| async move {
             let _running = context
                 .progress
                 .start_unit(format!("cycle {}", context.plan.cycle(cycle).join(", ")));
@@ -147,17 +174,14 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
 
     let mut running = JoinSet::new();
     for index in seeds {
-        let context = Arc::clone(context);
-        running.spawn(async move {
+        spawn(&mut running, context, move |context| async move {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
                 .with_context(|| context.plan.sampler(index).origin.clone())
         });
     }
-    while let Some(finished) = running.join_next().await {
-        finished.context("sampler task panicked")??;
-    }
+    join_all(running, "sampler task panicked").await?;
 
     // Per looping sampler: how many values of its cycle dep it has already used.
     let mut cursors: HashMap<SamplerId, usize> = HashMap::new();
@@ -174,16 +198,13 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
         let mut running = JoinSet::new();
         for &index in &looping {
             let deps = current_deps(context, index, Some(&mut cursors));
-            let context = Arc::clone(context);
-            running.spawn(async move {
+            spawn(&mut running, context, move |context| async move {
                 run_sampler(&context, index, deps)
                     .await
                     .with_context(|| context.plan.sampler(index).origin.clone())
             });
         }
-        while let Some(finished) = running.join_next().await {
-            finished.context("sampler task panicked")??;
-        }
+        join_all(running, "sampler task panicked").await?;
 
         let added = cycle_rows(context, members) - before;
         log(
@@ -342,16 +363,15 @@ async fn run_queries(
     } else {
         let mut running = JoinSet::new();
         for (chunk, query) in queries.into_iter().enumerate() {
-            let context = Arc::clone(context);
             let chunk = Chunk {
                 number: chunk,
                 of: total,
             };
-            running.spawn(async move { run_query(&context, index, chunk, query, None).await });
+            spawn(&mut running, context, move |context| async move {
+                run_query(&context, index, chunk, query, None).await
+            });
         }
-        while let Some(finished) = running.join_next().await {
-            finished.context("query task panicked")??;
-        }
+        join_all(running, "query task panicked").await?;
     }
     Ok(())
 }
