@@ -164,6 +164,14 @@ impl Database for MySql {
         from_url: None,
     };
     const WRONG_PASSWORD: &'static str = "ERROR 1045 (28000)";
+    // A `BIT` holds a number here, and none of these is one it can store.
+    const REFUSED_BIT_VALUES: &'static [(&'static str, &'static str)] = &[
+        ("inf", "holds numbers, but `inf` isn't one"),
+        ("nan", "holds numbers, but `nan` isn't one"),
+        ("infinity", "holds numbers, but `infinity` isn't one"),
+        ("+inf", "holds numbers, but `+inf` isn't one"),
+        ("bits", "holds numbers, but `bits` isn't one"),
+    ];
 
     fn url() -> Option<String> {
         url()

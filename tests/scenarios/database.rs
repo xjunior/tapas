@@ -79,6 +79,9 @@ pub trait Database: Sized {
     /// The session timeout tapas sets on this database for a long run, as `docs/tuning.md` lists
     /// it.
     const LONG_RUN_SETTING: SessionSetting;
+    /// Values a `BIT` column can't hold, as a `value` rule spells them, each with what tapas's
+    /// refusal says of the column.
+    const REFUSED_BIT_VALUES: &'static [(&'static str, &'static str)];
 
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.

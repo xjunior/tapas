@@ -19,6 +19,11 @@ async fn refuses_a_source_with_no_tables() -> Result<()> {
 }
 
 #[tokio::test]
+async fn drafts_null_for_a_bit_column_the_run_then_accepts() -> Result<()> {
+    init::drafts_null_for_a_bit_column_the_run_then_accepts::<Postgres>().await
+}
+
+#[tokio::test]
 async fn drafts_null_for_bit_columns_the_run_then_accepts() -> Result<()> {
     let Some(base) = Postgres::url() else {
         return Ok(());

@@ -218,11 +218,11 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
     let Chosen { column, origin, .. } = chosen;
     let name = &column.name;
     let is_number = match column.family {
-        TypeFamily::WholeNumber
-        | TypeFamily::Decimal
-        | TypeFamily::Float
-        | TypeFamily::Bit
-        | TypeFamily::Year => text.parse::<f64>().is_ok(),
+        TypeFamily::WholeNumber | TypeFamily::Decimal | TypeFamily::Float | TypeFamily::Year => {
+            text.parse::<f64>().is_ok()
+        }
+        // Bits can't hold an infinity or a NaN, which a float column takes.
+        TypeFamily::Bit => text.parse::<f64>().is_ok_and(f64::is_finite),
         TypeFamily::BitString
         | TypeFamily::Text
         | TypeFamily::Binary
@@ -281,16 +281,14 @@ fn fake_of(table: &str, chosen: &Chosen<'_>, fake: Fake) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
     let name = &column.name;
     match column.family {
-        TypeFamily::WholeNumber
-        | TypeFamily::Decimal
-        | TypeFamily::Float
-        | TypeFamily::Bit
-        | TypeFamily::Year => {
+        TypeFamily::WholeNumber | TypeFamily::Decimal | TypeFamily::Float | TypeFamily::Year => {
             if !fake.is_digits() {
                 bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
             }
         }
-        TypeFamily::BitString => {
+        // A fake is written as text, which fills neither a number kept as bits nor a string of
+        // them.
+        TypeFamily::Bit | TypeFamily::BitString => {
             bail!("{origin}: {table}.{name} holds bits, and no fake makes them");
         }
         TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {}

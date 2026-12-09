@@ -20,6 +20,7 @@ mod lint;
 mod make_ready;
 mod rerun;
 mod run_flags;
+mod sanitize_bit_refusals;
 mod sanitize_bit_values;
 mod sanitize_bits;
 mod sanitize_blanks;

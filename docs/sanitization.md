@@ -177,6 +177,7 @@ when any of these happens.
 - A text fake, a template, or a value that isn't a number goes into a numeric column.
 - A fake, a template, or a value that isn't made of `0`s and `1`s goes into a Postgres `bit` or `bit varying` column.
   See [Bit columns](#bit-columns).
+- A fake, or a value that isn't a finite number, goes into a MySQL `bit` column.
 - A `value` is longer than its column.
 - A template uses a column that is missing, or sanitized too. A sanitized column would put its original value back.
 
@@ -200,7 +201,8 @@ sanitize:
 - A `bit(8)` takes exactly eight bits. tapas refuses a value that is too long, and Postgres refuses one that is too
   short as it loads the row.
 
-MySQL's `bit` holds a number, so it follows the rule for numeric columns, and its `value` is that number:
+MySQL's `bit` holds a number, kept as bits. No fake makes one either, not even a fake of digits such as `ssn`, so
+the column takes only `null`, `keep`, or a `value` that is that number:
 
 ```yaml
 sanitize:
@@ -213,6 +215,7 @@ sanitize:
 - Write the decimal number, not its bits: `7`, not `00000111`, which MySQL reads as one hundred and eleven.
 - tapas writes the number as it is, without quotes: MySQL reads a quoted `'7'` as the character's bits, 55.
 - A number that doesn't fit the column is MySQL's to refuse or round, as for any numeric column.
+- The number must be finite. tapas refuses `inf` and `nan`, which a float column takes.
 
 ## Sanitizing in place
 
