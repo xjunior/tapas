@@ -115,12 +115,12 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop --target mysql://r
   again completes the sample. Once the run fails, tapas sends nothing more to the target. [`--transaction run`](#--transaction) commits once instead.
 - A target that has some of the sample already takes a re-run. Rows that clash on a key are skipped or overwritten, as
   [`--on-conflict`](#--on-conflict) says.
-- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with an error that says what was
-  kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
+- Ctrl+C rolls back what isn't committed yet and closes the connection, then exits with status `130` and an error that
+  says what was kept. tapas first lets the statement it's running finish, which can take a while if that statement waits on a lock.
   A second Ctrl+C stops waiting and exits, and the target rolls back once it notices the closed connection.
 - If the target closes the connection during a run (a `KILL`, a restart, a network drop), tapas notices at the next
-  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with an
-  error. It doesn't wait for the source to finish the queries the failure cut off. See
+  statement it sends, fails with `lost the connection to the target (…) while writing <table>`, and exits with
+  status `4`. It doesn't wait for the source to finish the queries the failure cut off. See
   [Lost the connection to the target](tuning.md#lost-the-connection-to-the-target).
 - Foreign-key checks are off for tapas's connection, so rows land in any order.
 - tapas refuses a target that is the source, or a target of another kind.
@@ -817,9 +817,24 @@ tapas tapas.yml --since '2 weeks' -o sample.sql   # writes sample.sql; the targe
 
 | Status | Means |
 | --- | --- |
-| `0` | Success. |
-| `1` | An error. tapas prints where it happened (the source or the target, its host, port and database, and what it was doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a `hint:` when it recognises the cause. See [Troubleshooting](tuning.md#troubleshooting). |
+| `0` | Success, also when a reader closes stdout early, as `tapas plan \| head -1` does. |
+| `1` | An error that isn't a database's, such as a bad config or `--strict` warnings. |
 | `2` | A mistake on the command line, such as an unknown flag or a bad value. tapas prints the usage. |
+| `3` | The source failed: connecting, reading, a URL that doesn't parse, or a database without tables. |
+| `4` | The target failed, or the database `tapas sanitize` changes. |
+| `130` | Ctrl+C stopped the run. A shell reports the same for Ctrl+C before the run starts, which the signal ends. |
+
+On any error, tapas prints where it happened (the source or the target, its host, port and database, and what it was
+doing), its causes, naming the file and sampler when there is one, as in `tapas.yml sampler #2 (orders)`, and a
+`hint:` when it recognises the cause. See [Troubleshooting](tuning.md#troubleshooting).
+
+```sh
+tapas tapas.yml --source "$SOURCE" --target "$TARGET"
+case $? in
+  3) echo "the source failed" ;;
+  4) echo "the target failed" ;;
+esac
+```
 
 ## Upgrading from the mode flags
 
