@@ -14,7 +14,6 @@ use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,
 };
-use crate::output::Transaction;
 use crate::report;
 use crate::rewrite::Mode;
 use crate::{Options, Output};
@@ -177,7 +176,7 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
         &args.configs,
         &args.target,
         &mode,
-        args.transaction == Transaction::Table,
+        args.transaction,
         args.slice_rows.max(1),
     )
     .await?;

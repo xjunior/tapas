@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 
 use crate::config::Config;
 use crate::db::{Session, Side, Source};
-use crate::output::{self, Encoding, Outcome, PartialFile};
+use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
 use crate::report::{self, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
@@ -27,9 +27,10 @@ pub struct SanitizeReport {
 
 /// Sanitizes the database at `target` with the rules of `configs`: every table they cover, whole,
 /// with no sampling. `mode` says whether to run the `UPDATE`s, return them in the report for
-/// printing, or write them to a script. With `commit_each_table` each table commits as it finishes, and a re-run skips the
-/// tables already done; otherwise nothing commits until every table worked. Cuts a table with a
-/// whole-number primary key into slices of `slice_rows` rows.
+/// printing, or write them to a script. With `Transaction::Table` each table commits as it
+/// finishes, and a re-run skips the tables already done; with `Transaction::Run` nothing commits
+/// until every table worked. Cuts a table with a whole-number primary key into slices of
+/// `slice_rows` rows.
 ///
 /// # Errors
 ///
@@ -39,9 +40,10 @@ pub async fn sanitize_command(
     configs: &[String],
     target: &str,
     mode: &Mode,
-    commit_each_table: bool,
+    transaction: Transaction,
     slice_rows: u64,
 ) -> Result<SanitizeReport> {
+    let commit_each_table = transaction == Transaction::Table;
     let config = Config::load_rules(configs)?;
     // Read like a source, but it is the target: its errors say so.
     let source = Source::open(Side::Target, target, 1)?;
