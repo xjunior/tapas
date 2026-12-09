@@ -5,6 +5,7 @@
 //! It has no `main.rs`, so cargo doesn't build it as a test binary of its own.
 
 pub mod board;
+pub mod connections;
 mod database;
 pub mod errors;
 mod finish;

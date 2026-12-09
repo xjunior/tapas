@@ -13,7 +13,7 @@ use crate::sql::{self, Kind};
 
 pub(crate) async fn mysql_rows<S: RowSink>(
     source: &Source,
-    pool: &mysql_async::Pool,
+    pool: &super::Pool,
     table: &str,
     query: &[u8],
     connected: impl FnOnce(),
@@ -23,7 +23,7 @@ pub(crate) async fn mysql_rows<S: RowSink>(
     use mysql_async::prelude::Queryable;
 
     let asked = Instant::now();
-    let mut connection = pool.get_conn().await.at(|| {
+    let mut connection = pool.get().await.at(|| {
         source.at(Step::Connecting(Purpose::Reading {
             table: table.to_string(),
         }))

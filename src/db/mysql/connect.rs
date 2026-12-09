@@ -1,10 +1,16 @@
 //! Reading a MySQL URL, and opening connections to the server it names.
 
+use std::io;
+
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, PoolConstraints};
+use tokio::time;
+
+use super::Pool;
 
 use crate::db::endpoint::Address;
+use crate::db::timeouts::CONNECT_TIMEOUT;
 use crate::db::{Endpoint, Side};
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
 
@@ -26,14 +32,15 @@ pub(in crate::db) fn address(url: &str) -> Option<Address> {
 
 /// Prepares connections to the database at `url`, at most `connections` at once, each only
 /// allowed to read. Nothing connects until the first query.
-pub(crate) fn read_only_pool(url: &str, connections: usize) -> Result<mysql_async::Pool> {
-    Ok(mysql_async::Pool::new(read_only_options(url, connections)?))
+pub(crate) fn read_only_pool(url: &str, connections: usize) -> Result<Pool> {
+    let size = connections.max(1);
+    Ok(Pool::new(read_only_options(url, size)?, size))
 }
 
 /// The options of the connections `read_only_pool` prepares.
 fn read_only_options(url: &str, connections: usize) -> Result<Opts> {
     let connection_options = options(url)?;
-    let constraints = PoolConstraints::new(1, connections.max(1)).context("pool size")?;
+    let constraints = PoolConstraints::new(1, connections).context("pool size")?;
     // Start from the URL's pool options, so the ones it sets stay; only the size is tapas's.
     let pool_options = connection_options
         .pool_opts()
@@ -44,6 +51,17 @@ fn read_only_options(url: &str, connections: usize) -> Result<Opts> {
         // tapas only reads; make sure of it.
         .setup(vec!["SET SESSION TRANSACTION READ ONLY"]);
     Ok(Opts::from(connection_options))
+}
+
+/// Waits for `connecting` at most [`CONNECT_TIMEOUT`], which the driver has no option for, and
+/// fails with an I/O time-out past it, like a connection the system gave up on.
+pub(in crate::db) async fn within_timeout<T>(
+    connecting: impl Future<Output = mysql_async::Result<T>>,
+) -> Result<T> {
+    match time::timeout(CONNECT_TIMEOUT, connecting).await {
+        Ok(connected) => Ok(connected?),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "connection timed out").into()),
+    }
 }
 
 /// Opens one connection to the database at `url`, on `side` at `endpoint`, for `purpose`, and
@@ -60,7 +78,7 @@ pub(crate) async fn connect(
         step,
     };
     let options = options(url).context(ParsingUrl(side))?;
-    let mut connection = Conn::new(options)
+    let mut connection = within_timeout(Conn::new(options))
         .await
         .at(|| at(Step::Connecting(purpose)))?;
     connection

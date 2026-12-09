@@ -688,8 +688,7 @@ impl Display for Hint {
             Hint::TimedOut { address } => write!(
                 f,
                 "the connection to {address} timed out: a firewall, security group or VPN that \
-                 isn't up. tapas has no connect timeout of its own, so this waited for the \
-                 system's"
+                 isn't up"
             ),
             Hint::UnknownHost(side) => write!(
                 f,

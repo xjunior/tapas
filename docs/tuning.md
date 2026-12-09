@@ -695,8 +695,8 @@ hint: nothing accepted the connection at db.internal:3306. Check the host and po
 The hint depends on the cause:
 
 - Nothing listens at the host and port: check them, and that the server is up.
-- The connection timed out: a firewall, security group or VPN that isn't up. tapas has no connect timeout of its own,
-  so this takes as long as the system waits.
+- The connection timed out: a firewall, security group or VPN that isn't up. tapas gives up after 30 seconds; a
+  Postgres URL can change that with `connect_timeout`.
 - The host didn't resolve: check its spelling, and your VPN or DNS.
 - `Access denied` (MySQL 1045) or `password authentication failed` (Postgres): check the user and password, and
   percent-encode special characters in the password: `@` as `%40`, `/` as `%2F`, `#` as `%23`. An unencoded `/` or `@`

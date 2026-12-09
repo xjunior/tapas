@@ -15,6 +15,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::Pool;
 use crate::db::endpoint::Address;
+use crate::db::timeouts::CONNECT_TIMEOUT;
 use crate::db::{Endpoint, Side};
 use crate::lock::lock;
 use crate::report::{At, AtExt, ParsingUrl, Purpose, Step};
@@ -27,9 +28,14 @@ const SOURCE_SETTINGS: &str = "-c default_transaction_read_only=on \
                                -c DateStyle=ISO -c IntervalStyle=postgres \
                                -c extra_float_digits=1";
 
-/// Parses a `postgres://` URL.
+/// Parses a `postgres://` URL, and gives up connecting after [`CONNECT_TIMEOUT`] unless it sets
+/// its own `connect_timeout`.
 fn config(url: &str) -> Result<Config> {
-    Ok(Config::from_str(url)?)
+    let mut config = Config::from_str(url)?;
+    if config.get_connect_timeout().is_none() {
+        config.connect_timeout(CONNECT_TIMEOUT);
+    }
+    Ok(config)
 }
 
 /// Reads where the server at `url` is, or nothing when the URL doesn't parse.
@@ -130,5 +136,27 @@ impl Deref for Connected {
 
     fn deref(&self) -> &Client {
         &self.client
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_up_connecting_after_the_timeout_unless_the_url_sets_one() {
+        let timeout = |url| {
+            config(url)
+                .expect("the URL parses")
+                .get_connect_timeout()
+                .copied()
+        };
+
+        assert_eq!(timeout("postgres://reader@db1/shop"), Some(CONNECT_TIMEOUT));
+        assert_eq!(
+            timeout("postgres://reader@db1/shop?connect_timeout=5"),
+            Some(Duration::from_secs(5)),
+            "the URL's own timeout stays"
+        );
     }
 }

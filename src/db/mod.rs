@@ -7,6 +7,7 @@ pub(crate) mod mysql;
 pub(crate) mod postgres;
 pub(crate) mod session;
 pub mod source;
+pub(crate) mod timeouts;
 
 pub use dialect::{
     Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
