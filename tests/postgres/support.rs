@@ -245,6 +245,8 @@ impl Database for Postgres {
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
+    const ADMIN_DATABASE: &'static str = "postgres";
+    const WRONG_PASSWORD: &'static str = "password authentication failed";
 
     fn url() -> Option<String> {
         url()
@@ -329,8 +331,41 @@ impl Database for Postgres {
         format!("generate_series(1, {count}) AS n (i)")
     }
 
-    fn sleep(seconds: u32) -> String {
+    fn sleep(seconds: f64) -> String {
         // pg_sleep returns void, which is not NULL.
         format!("pg_sleep({seconds}) IS NOT NULL")
     }
+
+    fn literal(number: i64) -> String {
+        // tapas sends every value as text, which Postgres casts to the column's type.
+        format!("'{number}'")
+    }
+
+    fn unknown_column(column: &str) -> String {
+        format!("column \"{column}\" does not exist")
+    }
+
+    fn sessions(name: &str, running: Option<&str>) -> String {
+        format!("SELECT count(*) {}", sessions(name, running))
+    }
+
+    async fn end_sessions(&mut self, name: &str, running: Option<&str>) -> Result<u64> {
+        let ended = self
+            .scalar(&format!(
+                "SELECT count(pg_terminate_backend(pid)) {}",
+                sessions(name, running)
+            ))
+            .await?;
+        Ok(ended.parse()?)
+    }
+}
+
+/// The `FROM` and `WHERE` of a query of the other sessions connected to the database `name`, only
+/// those running a statement `LIKE` `running` when it is given.
+fn sessions(name: &str, running: Option<&str>) -> String {
+    // `query` keeps an idle session's last statement, so `state` says whether it still runs.
+    let running = running
+        .map(|pattern| format!(" AND state = 'active' AND query LIKE '{pattern}'"))
+        .unwrap_or_default();
+    format!("FROM pg_stat_activity WHERE datname = '{name}' AND pid <> pg_backend_pid(){running}")
 }

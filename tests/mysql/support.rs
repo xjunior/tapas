@@ -151,6 +151,8 @@ impl Database for MySql {
     const BEGIN: &'static str = "START TRANSACTION";
     const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
     const NO_TABLES_HINT: &'static str = "";
+    const ADMIN_DATABASE: &'static str = "mysql";
+    const WRONG_PASSWORD: &'static str = "ERROR 1045 (28000)";
 
     fn url() -> Option<String> {
         url()
@@ -255,8 +257,43 @@ impl Database for MySql {
         )
     }
 
-    fn sleep(seconds: u32) -> String {
+    fn sleep(seconds: f64) -> String {
         // SLEEP returns 0 once it has waited.
         format!("SLEEP({seconds}) = 0")
     }
+
+    fn literal(number: i64) -> String {
+        number.to_string()
+    }
+
+    fn unknown_column(column: &str) -> String {
+        format!("Unknown column '{column}'")
+    }
+
+    fn sessions(name: &str, running: Option<&str>) -> String {
+        format!("SELECT COUNT(*) {}", sessions(name, running))
+    }
+
+    async fn end_sessions(&mut self, name: &str, running: Option<&str>) -> Result<u64> {
+        let ids: Vec<u64> = self
+            .0
+            .query(format!("SELECT id {}", sessions(name, running)))
+            .await?;
+        for id in &ids {
+            self.0.query_drop(format!("KILL {id}")).await?;
+        }
+        Ok(ids.len() as u64)
+    }
+}
+
+/// The `FROM` and `WHERE` of a query of the other sessions connected to the database `name`, only
+/// those running a statement `LIKE` `running` when it is given.
+fn sessions(name: &str, running: Option<&str>) -> String {
+    // A session that runs nothing has no `info`.
+    let running = running
+        .map(|pattern| format!(" AND info LIKE '{pattern}'"))
+        .unwrap_or_default();
+    format!(
+        "FROM information_schema.processlist WHERE db = '{name}' AND id <> CONNECTION_ID(){running}"
+    )
 }

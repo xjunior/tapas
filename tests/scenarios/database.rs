@@ -50,6 +50,10 @@ pub trait Database: Sized {
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
+    /// The database every server has, for a URL that must name one.
+    const ADMIN_DATABASE: &'static str;
+    /// What the database's error says when it refuses a user's password.
+    const WRONG_PASSWORD: &'static str;
 
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.
@@ -106,5 +110,19 @@ pub trait Database: Sized {
     fn series(count: u32) -> String;
 
     /// A `where` condition that holds once the database has waited `seconds`.
-    fn sleep(seconds: u32) -> String;
+    fn sleep(seconds: f64) -> String;
+
+    /// How tapas writes the whole number `number` in the SQL it sends the database.
+    fn literal(number: i64) -> String;
+
+    /// What the database's error says when a query names a column its table lacks.
+    fn unknown_column(column: &str) -> String;
+
+    /// A query that counts the other sessions connected to the database `name`, only those
+    /// running a statement `LIKE` `running` when it is given.
+    fn sessions(name: &str, running: Option<&str>) -> String;
+
+    /// Ends the sessions [`Database::sessions`] counts, from the server's side, and returns how
+    /// many it ended.
+    async fn end_sessions(&mut self, name: &str, running: Option<&str>) -> Result<u64>;
 }

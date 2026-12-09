@@ -182,7 +182,7 @@ pub async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_
     // The row still comes back, after the source held the query for 2 seconds.
     let samplers = format!(
         "samplers:\n  - table: users\n    limit: all\n    where: {}\n",
-        D::sleep(2)
+        D::sleep(2.0)
     );
     let plan = Plan::try_new(samplers.parse::<Config>()?, None)?;
     let board = Arc::new(Board::new_with_samplers(plan.samplers.len()));
