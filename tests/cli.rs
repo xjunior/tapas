@@ -1260,12 +1260,12 @@ fn a_failed_target_exits_with_4() {
 }
 
 /// Sends Ctrl+C to `tapas` once it connects to `silent`, and checks that it exits with 130
-/// within a second.
+/// within a second. Returns what it printed to stderr.
 #[cfg(unix)]
-fn interrupt_once_connected(tapas: std::process::Child, silent: &TcpListener) {
+fn interrupt_once_connected(tapas: std::process::Child, silent: &TcpListener) -> String {
     // By now tapas catches the signal: `CtrlC::listen` registers for it before it returns, and
     // the run calls it before it opens the output or reads a row, which is when these runs, with
-    // no sanitize rules, first connect to either side.
+    // no sanitize rules, first connect to either side. A sanitize calls it before anything else.
     let (_connection, _) = silent.accept().expect("tapas connects");
     let signalled = Command::new("kill")
         .args(["-INT", &tapas.id().to_string()])
@@ -1281,6 +1281,7 @@ fn interrupt_once_connected(tapas: std::process::Child, silent: &TcpListener) {
         "took {:?} to exit: {stderr}",
         interrupted.elapsed()
     );
+    stderr.into_owned()
 }
 
 /// A port that takes a connection and never answers, as a host that drops packets would hang.
@@ -1298,7 +1299,7 @@ fn ctrl_c_exits_with_130_at_once_while_the_source_hangs() {
         "exit-interrupted",
         &format!("mysql://127.0.0.1:{port}/shop"),
     );
-    interrupt_once_connected(tapas, &silent);
+    let _stderr = interrupt_once_connected(tapas, &silent);
 }
 
 #[cfg(unix)]
@@ -1307,5 +1308,27 @@ fn ctrl_c_exits_with_130_at_once_while_the_target_connects() {
     let (silent, port) = silent_port();
     let target = format!("mysql://127.0.0.1:{port}/copy");
     let tapas = start_run("exit-interrupted-target", NOWHERE, &["--target", &target]);
-    interrupt_once_connected(tapas, &silent);
+    let _stderr = interrupt_once_connected(tapas, &silent);
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_exits_with_130_at_once_while_a_sanitize_reads_the_database() {
+    let (silent, port) = silent_port();
+    let rules = scratch().join("exit-interrupted-sanitize.yml");
+    fs::write(&rules, "sanitize:\n  columns:\n    email: null\n").expect("writes the rules");
+    let tapas = tapas_command()
+        .arg("sanitize")
+        .arg(&rules)
+        .args(["--yes", "--secret", "k"])
+        .args(["--target", &format!("mysql://127.0.0.1:{port}/shop")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tapas binary runs");
+    let stderr = interrupt_once_connected(tapas, &silent);
+    assert_eq!(
+        stderr.trim_end(),
+        "Error: interrupted by Ctrl+C; no row was changed"
+    );
 }

@@ -20,6 +20,8 @@ pub mod sanitize_bit_values;
 pub mod sanitize_blanks;
 pub mod sanitize_command;
 pub mod sanitize_fakes;
+#[cfg(unix)]
+pub mod sanitize_interrupt;
 pub mod sanitize_references;
 mod tapas_command;
 pub mod target;

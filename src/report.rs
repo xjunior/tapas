@@ -296,7 +296,8 @@ impl At {
     }
 }
 
-/// What a run kept of what it wrote to its output when it failed or Ctrl+C stopped it.
+/// What a command kept of what it wrote when it failed or Ctrl+C stopped it: a run to its
+/// output, a `tapas sanitize` to the database it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kept {
     /// A SQL file, at this path, which isn't written unless the whole run works.
@@ -310,6 +311,11 @@ pub enum Kept {
     /// `--create`, `--force-create` or `--truncate` had already changed stays changed, since
     /// MySQL commits those at once.
     PreparedTables,
+    /// A `tapas sanitize` stopped before its first `UPDATE`: it changed no row, though it may
+    /// have made the table that notes the finished tables.
+    Unchanged,
+    /// A `tapas sanitize` stopped while it ran its `UPDATE`s, which kept what it had committed.
+    Sanitized(SanitizeProgress),
 }
 
 impl Display for Kept {
@@ -329,6 +335,8 @@ impl Display for Kept {
                 "the target rolled back the rows, but a table that --create, --force-create or \
                  --truncate had already changed stays changed, since MySQL commits those at once",
             ),
+            Kept::Unchanged => f.write_str("no row was changed"),
+            Kept::Sanitized(progress) => progress.fmt(f),
         }
     }
 }
@@ -368,7 +376,7 @@ pub enum Note {
     Sanitize(SanitizeProgress),
 }
 
-/// What a `tapas sanitize` that failed had committed.
+/// What a `tapas sanitize` that failed, or that Ctrl+C stopped, had committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SanitizeProgress {
     /// The tables it committed, in order.
@@ -384,9 +392,7 @@ impl Display for SanitizeProgress {
             (false, _) => {
                 f.write_str("nothing was changed: --transaction run rolls back every table")
             }
-            (true, []) => f.write_str(
-                "no table was committed: the target rolled back the one it was sanitizing",
-            ),
+            (true, []) => f.write_str("no table was committed"),
             (true, [table]) => {
                 write!(
                     f,
@@ -1710,7 +1716,8 @@ mod tests {
         );
         assert_eq!(
             hint(&[], true),
-            "no table was committed: the target rolled back the one it was sanitizing"
+            "no table was committed",
+            "true whether the target rolled back already or does once it notices tapas is gone"
         );
         assert_eq!(
             hint(&["users"], true),

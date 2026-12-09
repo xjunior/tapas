@@ -1,4 +1,4 @@
-//! Ctrl+C handling: counts the interrupts a run gets, and lets tasks wait for them.
+//! Ctrl+C handling: counts the interrupts a command gets, and lets tasks wait for them.
 
 use std::fmt;
 use std::io;
@@ -97,11 +97,11 @@ impl Presses {
     }
 }
 
-/// The error of a run Ctrl+C stopped.
+/// The error of a run or a sanitize Ctrl+C stopped.
 #[must_use]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Interrupted {
-    /// What the output kept, once it said.
+    /// What the output, or the sanitized database, kept, once it said.
     pub kept: Option<Kept>,
 }
 
@@ -116,8 +116,12 @@ impl fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-/// Waits for Ctrl+C. The first one asks a run to roll back and stop; a second one gives up
-/// waiting for that.
+/// What the error says when a second Ctrl+C stopped tapas from waiting for the rollback.
+pub const STOPPED_WAITING: &str =
+    "interrupted again, so the target rolls back once it notices the closed connection";
+
+/// Waits for Ctrl+C. The first one asks a run or a sanitize to roll back and stop; a second one
+/// gives up waiting for that.
 #[derive(Debug, Clone)]
 pub struct Interrupt {
     receiver: watch::Receiver<u8>,
@@ -128,6 +132,13 @@ impl Interrupt {
     /// nothing listens for Ctrl+C any more.
     pub async fn first(&mut self) {
         self.wait(1).await;
+    }
+
+    /// Whether Ctrl+C was pressed, for code that is between two steps and has nothing to wait
+    /// for.
+    #[must_use]
+    pub fn pressed(&self) -> bool {
+        *self.receiver.borrow() >= 1
     }
 
     /// Returns when Ctrl+C was pressed twice, like `first`.
@@ -176,7 +187,9 @@ mod tests {
                 .is_err(),
             "nothing is pressed yet"
         );
+        assert!(!interrupt.pressed(), "nothing is pressed yet");
         presses.press();
+        assert!(interrupt.pressed(), "one press counts at once");
         assert!(
             time::timeout(soon, interrupt.first()).await.is_ok(),
             "one press is the first interrupt"
