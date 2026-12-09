@@ -8,7 +8,8 @@ pub mod board;
 mod database;
 pub mod forecast;
 pub mod init;
+pub mod lint;
 mod tapas_command;
 
-pub use database::Database;
+pub use database::{Database, Rows};
 pub use tapas_command::tapas_command;

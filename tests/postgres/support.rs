@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use tapas::{Config, Options, Output, Plan};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
-use super::scenarios::Database;
+use super::scenarios::{Database, Rows};
 
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');
@@ -212,12 +212,18 @@ impl Database for Postgres {
     const DATETIME: &'static str = "timestamp";
     const DATETIME_WITH_ZONE: &'static str = "timestamptz";
     const ANALYZE: &'static str = "ANALYZE";
+    const VARCHAR: &'static str = "character varying";
+    const PERMISSION_DENIED: &'static str = "permission denied";
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
 
     fn url() -> Option<String> {
         url()
+    }
+
+    async fn connect(url: &str) -> Result<Self> {
+        Ok(Self(connect(url).await?))
     }
 
     async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
@@ -245,6 +251,30 @@ impl Database for Postgres {
 
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.batch_execute(sql).await?;
+        Ok(())
+    }
+
+    async fn rows(&mut self, query: &str) -> Result<Rows> {
+        rows(&self.0, query).await
+    }
+
+    async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String> {
+        // A role sees the catalogs of every database, and reads no table it wasn't granted.
+        connect(&format!("{base}/postgres"))
+            .await?
+            .batch_execute(&format!(
+                "DROP ROLE IF EXISTS {user}; CREATE ROLE {user} LOGIN PASSWORD 'pw'"
+            ))
+            .await?;
+        let (_, host) = base.split_once('@').context("the test URL has a user")?;
+        Ok(format!("postgres://{user}:pw@{host}/{name}"))
+    }
+
+    async fn drop_user(base: &str, user: &str) -> Result<()> {
+        connect(&format!("{base}/postgres"))
+            .await?
+            .batch_execute(&format!("DROP ROLE {user}"))
+            .await?;
         Ok(())
     }
 

@@ -6,10 +6,10 @@ use std::{env, fs, process};
 
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts};
+use mysql_async::{Conn, Opts, Row, Value};
 use tapas::{Config, Options, Output, Plan, Since};
 
-use super::scenarios::Database;
+use super::scenarios::{Database, Rows};
 
 const URL: &str = "TAPAS_TEST_DATABASE_URL";
 
@@ -138,10 +138,16 @@ impl Database for MySql {
     const DATETIME: &'static str = "DATETIME";
     const DATETIME_WITH_ZONE: &'static str = "TIMESTAMP";
     const ANALYZE: &'static str = "ANALYZE TABLE";
+    const VARCHAR: &'static str = "varchar";
+    const PERMISSION_DENIED: &'static str = "SELECT command denied";
     const NO_TABLES_HINT: &'static str = "";
 
     fn url() -> Option<String> {
         url()
+    }
+
+    async fn connect(url: &str) -> Result<Self> {
+        Ok(Self(connect(url).await?))
     }
 
     async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
@@ -167,6 +173,46 @@ impl Database for MySql {
 
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.query_drop(sql).await?;
+        Ok(())
+    }
+
+    async fn rows(&mut self, query: &str) -> Result<Rows> {
+        let rows: Vec<Row> = self.0.query(query).await?;
+        let mut texts = Vec::with_capacity(rows.len());
+        for row in rows {
+            let values: Vec<Option<String>> = row
+                .unwrap()
+                .into_iter()
+                .map(|value| match value {
+                    Value::NULL => None,
+                    Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    other => Some(other.as_sql(true)),
+                })
+                .collect();
+            texts.push(values);
+        }
+        Ok(texts)
+    }
+
+    async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!(
+                "DROP USER IF EXISTS '{user}'@'%'; CREATE USER '{user}'@'%' IDENTIFIED BY 'pw'; \
+                 GRANT INSERT ON {name}.* TO '{user}'@'%'"
+            ))
+            .await?;
+        connection.disconnect().await?;
+        let (_, host) = base.split_once('@').context("the test URL has a user")?;
+        Ok(format!("mysql://{user}:pw@{host}/{name}"))
+    }
+
+    async fn drop_user(base: &str, user: &str) -> Result<()> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!("DROP USER '{user}'@'%'"))
+            .await?;
+        connection.disconnect().await?;
         Ok(())
     }
 

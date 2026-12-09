@@ -4,6 +4,9 @@ use std::ops::RangeInclusive;
 
 use anyhow::Result;
 
+/// The rows a query returned, each value as text, or `None` for NULL.
+pub type Rows = Vec<Vec<Option<String>>>;
+
 /// A kind of database server, and a connection to one of its databases. `tests/mysql/` and
 /// `tests/postgres/` each implement it in their `support.rs`, and run every scenario through it.
 ///
@@ -24,6 +27,10 @@ pub trait Database: Sized {
     const DATETIME_WITH_ZONE: &'static str;
     /// The statement that updates the statistics of the tables named after it.
     const ANALYZE: &'static str;
+    /// The name the catalogs give a `VARCHAR` column's type.
+    const VARCHAR: &'static str;
+    /// What the database's error says when a user lacks the privilege to read a table.
+    const PERMISSION_DENIED: &'static str;
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
@@ -31,6 +38,9 @@ pub trait Database: Sized {
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.
     fn url() -> Option<String>;
+
+    /// Connects to the database at `url`.
+    async fn connect(url: &str) -> Result<Self>;
 
     /// Drops the database `name` on the server at `base` if it exists, creates it afresh, runs
     /// `sql` in it, and returns a connection to it.
@@ -42,6 +52,16 @@ pub trait Database: Sized {
 
     /// Runs `sql`, one statement or several, in this connection's database.
     async fn execute(&mut self, sql: &str) -> Result<()>;
+
+    /// The rows `query` returns.
+    async fn rows(&mut self, query: &str) -> Result<Rows>;
+
+    /// Creates `user`, with the password `pw`, who sees the tables of the database `name` but can
+    /// read no row of them, and returns the URL of the database as that user.
+    async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;
+
+    /// Drops `user`.
+    async fn drop_user(base: &str, user: &str) -> Result<()>;
 
     /// The estimates the catalogs may give of a table of `rows` rows, just analyzed.
     fn estimates(rows: u64) -> RangeInclusive<u64>;
