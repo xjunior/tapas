@@ -1,5 +1,6 @@
 //! Runs the subcommand the command line names, and prints what it says.
 
+use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -67,9 +68,7 @@ async fn init(args: InitArgs) -> Result<()> {
             drafted.tables,
             path.display()
         ),
-        None => io::stdout()
-            .write_all(drafted.config.as_bytes())
-            .context("writing the config")?,
+        None => print_stdout(&drafted.config)?,
     }
     Ok(())
 }
@@ -97,12 +96,13 @@ async fn plan(args: PlanArgs) -> Result<()> {
     .await;
     match planned {
         Ok(planned) => {
-            print!("{planned}");
+            print_stdout(&planned)?;
             print_warnings(&planned.warnings);
             Ok(())
         }
         Err(unfinished) => {
-            print!("{}", unfinished.said);
+            // What stopped the plan matters more than a failure to print what it said before.
+            let _ = print_stdout(&unfinished.said);
             Err(unfinished.error)
         }
     }
@@ -124,8 +124,7 @@ async fn validate(args: ValidateArgs) -> Result<()> {
     if args.strict {
         validated.check_strict()?;
     }
-    println!("{validated}");
-    Ok(())
+    print_stdout(&format_args!("{validated}\n"))
 }
 
 /// Extracts the sample.
@@ -199,7 +198,7 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
     )
     .await?;
     if let Some(script) = &sanitized.script {
-        print!("{script}");
+        print_stdout(script)?;
     }
     for table in &sanitized.already_done {
         eprintln!("skipped {table}: a past run already sanitized it");
@@ -214,6 +213,17 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Writes `text` to stdout. A reader that closed it early, as `tapas plan | head -1` does, has
+/// all it wanted, so a broken pipe counts as done.
+fn print_stdout(text: &dyn Display) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    let written = write!(stdout, "{text}").and_then(|()| stdout.flush());
+    match written {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.context("writing to stdout"),
+    }
 }
 
 /// Prints each of `warnings` to stderr.

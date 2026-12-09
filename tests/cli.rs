@@ -1,9 +1,8 @@
 //! What the command line refuses before it reads a config or connects to anything.
 
-use std::env;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::{env, fs, io};
 
 /// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
 /// so a developer's shell can't change what a test sees. A test that needs one sets it.
@@ -236,6 +235,30 @@ fn plan_without_a_source_prints_no_forecast_and_says_it_read_no_foreign_keys() {
         !stdout.contains(note),
         "the config turns it off too: {stdout}"
     );
+}
+
+#[test]
+fn a_reader_that_closes_stdout_early_ends_the_command_quietly() {
+    let config = env::temp_dir().join(format!("tapas-cli-closed-{}.yml", std::process::id()));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: 10\n").expect("writes a config");
+    for command in ["plan", "validate"] {
+        // As `tapas plan | head -1` leaves it once head has its line.
+        let (reader, writer) = io::pipe().expect("opens a pipe");
+        drop(reader);
+        let output = tapas_command()
+            .arg(command)
+            .arg(&config)
+            .stdout(writer)
+            .output()
+            .expect("the tapas binary runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && !stderr.contains("panicked"),
+            "{command} stops quietly once nobody reads: {:?} {stderr}",
+            output.status
+        );
+    }
+    fs::remove_file(&config).expect("removes the config");
 }
 
 #[test]
