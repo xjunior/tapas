@@ -59,7 +59,12 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, show
         let summary = Summary::of(report.progress, &table.samplers);
         let status = Status::of(table, &summary);
         let name = match table.cycle {
-            Some(cycle) => format!("{} {} (cycle {})", status.glyph(), table.name, cycle + 1),
+            Some(cycle) => format!(
+                "{} {} (cycle {})",
+                status.glyph(),
+                table.name,
+                cycle.index() + 1
+            ),
             None => format!("{} {}", status.glyph(), table.name),
         };
         let fraction = summary.fraction.unwrap_or(0.0);
@@ -96,7 +101,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &mut App, report: &Report, show
 fn round_of(report: &Report, table: &TableInfo) -> u32 {
     let mut round = 0;
     for &index in &table.samplers {
-        round = round.max(report.progress[index].round);
+        round = round.max(report.progress[index.index()].round);
     }
     round
 }
@@ -133,14 +138,14 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, report: &Report, table: &TableInf
     if let Some(cycle) = table.cycle {
         lines.push(Line::from(format!(
             "cycle {}: {}",
-            cycle + 1,
-            relatives(report, &report.model.cycles[cycle])
+            cycle.index() + 1,
+            relatives(report, &report.model.cycles[cycle.index()])
         )));
     }
     lines.push(Line::from(""));
     for &index in &table.samplers {
-        let progress = &report.progress[index];
-        let info = &report.model.samplers[index];
+        let progress = &report.progress[index.index()];
+        let info = &report.model.samplers[index.index()];
         let color = match progress.state {
             State::Done => Color::Green,
             State::Running => Color::Yellow,

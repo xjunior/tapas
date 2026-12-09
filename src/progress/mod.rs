@@ -4,3 +4,4 @@
 pub mod activity;
 pub mod board;
 pub(crate) mod heartbeat;
+pub(crate) mod run_report;

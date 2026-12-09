@@ -5,6 +5,7 @@ use std::fmt::Display;
 
 use super::build::Plan;
 use super::cycles::summarize_cycles;
+use super::sampler_id::SamplerId;
 use crate::db::Dialect;
 use crate::since::Since;
 use crate::sql::{self, Allowed, Dep};
@@ -13,7 +14,7 @@ impl Plan {
     /// The SELECT that sampler `index` runs, without its LIMIT, with each list of values written
     /// as the column they come from, as in `IN (<users.id>)`.
     #[must_use]
-    pub fn query_outline(&self, index: usize, dialect: Dialect) -> Vec<u8> {
+    pub fn query_outline(&self, index: SamplerId, dialect: Dialect) -> Vec<u8> {
         self.outline(index, dialect, None)
     }
 
@@ -28,7 +29,7 @@ impl Plan {
         };
         for name in &self.order {
             for &index in &self.tables[name].samplers {
-                let sampler = &self.samplers[index];
+                let sampler = self.sampler(index);
                 if !self.takes_rows(index) {
                     continue;
                 }
@@ -94,7 +95,7 @@ impl Plan {
             let table = &self.tables[name];
             let mut notes: Vec<String> = Vec::new();
             if let Some(cycle) = table.cycle {
-                notes.push(format!("cycle: {}", self.cycles[cycle].join(", ")));
+                notes.push(format!("cycle: {}", self.cycle(cycle).join(", ")));
             }
             if !table.parents.is_empty() {
                 notes.push(format!("after {}", join(&table.parents)));
@@ -122,7 +123,7 @@ impl Plan {
             out.push('\n');
 
             for &index in &table.samplers {
-                let sampler = &self.samplers[index];
+                let sampler = self.sampler(index);
                 let query = self.outline(index, dialect, sampler.row_cap());
                 let rounds = if self.loops(index) {
                     "  (in rounds)"
@@ -141,8 +142,8 @@ impl Plan {
 
     /// The SELECT that sampler `index` runs, with ` LIMIT {limit}` when there is a limit, and
     /// with each list of values written as the column they come from.
-    fn outline(&self, index: usize, dialect: Dialect, limit: Option<u64>) -> Vec<u8> {
-        let sampler = &self.samplers[index];
+    fn outline(&self, index: SamplerId, dialect: Dialect, limit: Option<u64>) -> Vec<u8> {
+        let sampler = self.sampler(index);
         let deps: Vec<Dep> = sampler
             .of
             .iter()

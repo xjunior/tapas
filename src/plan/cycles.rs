@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::build::{Plan, TablePlan};
+use super::sampler_id::SamplerId;
 use crate::config::Columns;
 
 impl Plan {
@@ -13,8 +14,8 @@ impl Plan {
     ///
     /// Panics if `index` isn't a sampler of this plan.
     #[must_use]
-    pub fn cycle_deps(&self, index: usize) -> Vec<&Columns> {
-        let sampler = &self.samplers[index];
+    pub fn cycle_deps(&self, index: SamplerId) -> Vec<&Columns> {
+        let sampler = self.sampler(index);
         let Some(cycle) = self.tables[&sampler.table].cycle else {
             return Vec::new();
         };
@@ -35,7 +36,7 @@ impl Plan {
     ///
     /// Panics if `index` isn't a sampler of this plan.
     #[must_use]
-    pub fn loops(&self, index: usize) -> bool {
+    pub fn loops(&self, index: SamplerId) -> bool {
         !self.cycle_deps(index).is_empty()
     }
 }

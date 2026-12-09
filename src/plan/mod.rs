@@ -5,9 +5,11 @@ mod build;
 mod cycles;
 mod describe;
 mod references;
+mod sampler_id;
 #[cfg(test)]
 mod tests;
 mod warnings;
 
 pub use build::Plan;
 pub use cycles::summarize_cycles;
+pub use sampler_id::{CycleId, SamplerId};

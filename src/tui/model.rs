@@ -1,7 +1,7 @@
 //! What the display knows about a plan before the run starts: which tables it has, in what order,
 //! and what each sampler waits on.
 
-use crate::plan::Plan;
+use crate::plan::{CycleId, Plan, SamplerId};
 
 /// The tables and samplers of a plan, ready to show.
 #[derive(Debug, Clone, Default)]
@@ -17,12 +17,12 @@ pub struct Model {
 #[derive(Debug, Clone, Default)]
 pub struct TableInfo {
     pub name: String,
-    /// Its samplers that take rows, as indexes into `Model::samplers`.
-    pub samplers: Vec<usize>,
+    /// Its samplers that take rows, which also index `Model::samplers`.
+    pub samplers: Vec<SamplerId>,
     pub parents: Vec<String>,
     pub children: Vec<String>,
-    /// The index into `Model::cycles` of the group this table depends on itself through.
-    pub cycle: Option<usize>,
+    /// The group this table depends on itself through, which also indexes `Model::cycles`.
+    pub cycle: Option<CycleId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,9 +78,9 @@ impl Model {
         }
     }
 
-    /// Returns the indexes of the samplers that take rows, which is what progress counts.
+    /// Returns the samplers that take rows, which is what progress counts.
     #[must_use]
-    pub fn extracting(&self) -> Vec<usize> {
+    pub fn extracting(&self) -> Vec<SamplerId> {
         self.tables
             .iter()
             .flat_map(|table| table.samplers.iter().copied())
@@ -118,7 +118,7 @@ samplers:
         assert_eq!(orders.parents, ["users"]);
         assert_eq!(model.tables[0].children, ["orders"]);
         assert_eq!(orders.samplers.len(), 1);
-        let sampler = &model.samplers[orders.samplers[0]];
+        let sampler = &model.samplers[orders.samplers[0].index()];
         assert_eq!(sampler.waits_on, ["users"]);
         assert!(
             sampler.origin.contains("orders"),
@@ -155,7 +155,7 @@ samplers:
                 .find(|table| table.name == name)
                 .map(|table| table.cycle)
         };
-        assert_eq!(cycle_of("employees"), Some(Some(0)));
+        assert_eq!(cycle_of("employees"), Some(Some(CycleId::new(0))));
         assert_eq!(cycle_of("users"), Some(None));
         Ok(())
     }

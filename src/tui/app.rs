@@ -153,6 +153,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::{CycleId, SamplerId};
     use crate::progress::board::State;
     use crate::tui::model::TableInfo;
 
@@ -176,7 +177,7 @@ mod tests {
         let states = [State::Done, State::Running, State::Waiting, State::Running];
         let mut progress = Vec::new();
         for (index, state) in states.into_iter().enumerate() {
-            model.tables[index].samplers = vec![index];
+            model.tables[index].samplers = vec![SamplerId::new(index)];
             progress.push(SamplerProgress {
                 state,
                 queries: 2,
@@ -187,7 +188,7 @@ mod tests {
                 written: 0,
             });
         }
-        model.tables[3].cycle = Some(0);
+        model.tables[3].cycle = Some(CycleId::new(0));
         model.cycles = vec![vec!["loop".to_string()]];
         (model, progress)
     }

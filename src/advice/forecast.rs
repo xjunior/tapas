@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use crate::config::{ColumnRef, Sampler};
-use crate::plan::Plan;
+use crate::plan::{Plan, SamplerId};
 use crate::schema::Schema;
 
 /// A row count that is only a guess.
@@ -50,17 +50,17 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
         samplers: vec![None; plan.samplers.len()],
         tables: BTreeMap::new(),
     };
-    let mut waiting: Vec<(&str, usize)> = Vec::new();
+    let mut waiting: Vec<(&str, SamplerId)> = Vec::new();
     for name in &plan.order {
         let Some(stats) = forecaster.table_rows(name) else {
             continue;
         };
         for &index in &plan.tables[name].samplers {
-            let sampler = &plan.samplers[index];
+            let sampler = plan.sampler(index);
             if forecaster.waits_for_a_parent(sampler) {
                 waiting.push((name, index));
             } else {
-                forecaster.samplers[index] = Some(forecaster.sampler_rows(index, stats));
+                forecaster.samplers[index.index()] = Some(forecaster.sampler_rows(index, stats));
             }
         }
         forecaster.settle(name, stats);
@@ -70,8 +70,8 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
         let stats = forecaster.table_rows(name).expect("only known tables wait");
         let rows = forecaster.sampler_rows(index, stats);
         // Rows pulled in may be rows the table took on its own already.
-        forecaster.samplers[index] = Some(Estimate {
-            upper_bound: rows.upper_bound || plan.notes[index].pulled_in,
+        forecaster.samplers[index.index()] = Some(Estimate {
+            upper_bound: rows.upper_bound || plan.notes[index.index()].pulled_in,
             ..rows
         });
         forecaster.settle(name, stats);
@@ -88,7 +88,7 @@ pub fn estimate(plan: &Plan, schema: &Schema, optimizer: &BTreeMap<String, u64>)
                 let (total, origin) = forecaster.total(indexes, stats);
                 (Some(total), origin)
             }
-            None => (None, plan.samplers[first].origin.as_str()),
+            None => (None, plan.sampler(first).origin.as_str()),
         };
         tables.push(TableForecast {
             table: name.clone(),
@@ -196,9 +196,9 @@ impl<'a> Forecaster<'a> {
     }
 
     /// Returns the rows sampler `index` adds to its table, which has `stats` rows.
-    fn sampler_rows(&self, index: usize, stats: u64) -> Estimate {
-        let sampler = &self.plan.samplers[index];
-        let reach = if self.plan.notes[index].pulled_in {
+    fn sampler_rows(&self, index: SamplerId, stats: u64) -> Estimate {
+        let sampler = self.plan.sampler(index);
+        let reach = if self.plan.notes[index.index()].pulled_in {
             self.pulled_in(sampler, stats)
         } else if sampler.of.is_empty() {
             self.unreferenced(sampler, stats)
@@ -222,27 +222,30 @@ impl<'a> Forecaster<'a> {
 
     /// Adds up the rows of the samplers `indexes` that have them, which add to no more than the
     /// table's `stats`, and names the sampler that adds the most, the first on a tie.
-    fn total(&self, indexes: &[usize], stats: u64) -> (Estimate, &str) {
+    fn total(&self, indexes: &[SamplerId], stats: u64) -> (Estimate, &str) {
         let mut total = Estimate::estimated(0);
         let mut largest: Option<(u64, &str)> = None;
         for &index in indexes {
-            let Some(rows) = self.samplers[index] else {
+            let Some(rows) = self.samplers[index.index()] else {
                 continue;
             };
             total.rows = total.rows.saturating_add(rows.rows);
             total.upper_bound |= rows.upper_bound;
             if largest.is_none_or(|(most, _)| rows.rows > most) {
-                largest = Some((rows.rows, &self.plan.samplers[index].origin));
+                largest = Some((rows.rows, &self.plan.sampler(index).origin));
             }
         }
-        let origin = largest.map_or(self.plan.samplers[indexes[0]].origin.as_str(), |(_, o)| o);
+        let origin = largest.map_or(self.plan.sampler(indexes[0]).origin.as_str(), |(_, o)| o);
         (total.capped(stats), origin)
     }
 
     /// Remembers the rows `table`'s samplers have so far, for the samplers of its children.
     fn settle(&mut self, table: &'a str, stats: u64) {
         let indexes = &self.plan.tables[table].samplers;
-        if indexes.iter().any(|&index| self.samplers[index].is_some()) {
+        if indexes
+            .iter()
+            .any(|&index| self.samplers[index.index()].is_some())
+        {
             let (total, _) = self.total(indexes, stats);
             self.tables.insert(table, total);
         }
@@ -251,7 +254,7 @@ impl<'a> Forecaster<'a> {
     /// Returns the rows of the sample `parent` names: a named sampler's, or a table's.
     fn sample_of(&self, parent: &ColumnRef) -> Option<Estimate> {
         match self.plan.named.get(&parent.table) {
-            Some(&index) => self.samplers[index],
+            Some(&index) => self.samplers[index.index()],
             None => self.tables.get(parent.table.as_str()).copied(),
         }
     }

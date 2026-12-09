@@ -11,6 +11,7 @@ use ratatui::widgets::{Paragraph, Row, Table};
 use super::app::App;
 use super::format::thousands;
 use super::view::Report;
+use crate::plan::SamplerId;
 use crate::progress::activity::{Busy, Commits, InFlight, Phase, QueryState, Work, Writer};
 use crate::progress::heartbeat::format_duration;
 
@@ -50,11 +51,11 @@ fn matches(name: &str, needle: &str) -> bool {
 
 /// Returns the name of the table sampler `sampler` reads.
 #[must_use]
-fn table_of<'report>(report: &'report Report, sampler: usize) -> &'report str {
+fn table_of<'report>(report: &'report Report, sampler: SamplerId) -> &'report str {
     report
         .model
         .samplers
-        .get(sampler)
+        .get(sampler.index())
         .map_or("?", |info| info.table.as_str())
 }
 
@@ -307,8 +308,8 @@ fn backlog<'report>(app: &App, report: &'report Report) -> Vec<Backlog<'report>>
         let mut written = 0;
         for &sampler in &table.samplers {
             let (Some(progress), Some(landed)) = (
-                report.progress.get(sampler),
-                report.activity.landed.get(sampler),
+                report.progress.get(sampler.index()),
+                report.activity.landed.get(sampler.index()),
             ) else {
                 continue;
             };

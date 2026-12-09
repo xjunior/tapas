@@ -4,8 +4,8 @@ tapas streams millions of rows through a few hot paths. Be conservative: a chang
 
 ## Hot paths
 Anything that runs per row or per value. Today that's:
-- reading: the row loops `mysql_rows` and `postgres_rows`, in each database's `db/<db>/rows.rs`, and `extract::run_query`;
-- batching: `Batcher::push_row`, `Batcher::write`, `build_statement`, `remember`, `identity_hash`, `row_hash` and `KeySet::insert`;
+- reading: the row loops `mysql_rows` and `postgres_rows`, in each database's `db/<db>/rows.rs`, and `run_query` in `extract/query.rs`;
+- batching: `Batcher::push_row`, `Batcher::write` and `Batcher::build_statement` in `extract/batch.rs`, and in `extract/memory.rs` the key memory's `KeyMemory::remember_named` and `KeyMemory::keep_new`, with the `remember`, `identity_hash`, `row_hash` and `KeySet::insert` they call;
 - values: `sql::literal`, `sql::insert` and the sanitizer's `Placed::apply`;
 - writing: `write_statements` in `output/file.rs`, the target's writer loop in `output/target.rs`, and the `write` it calls in each database's `db/<db>/session.rs`.
 

@@ -14,6 +14,7 @@ use super::file::SqlFile;
 use super::target::{Target, TargetPlace};
 use crate::db::{Dialect, Endpoint};
 use crate::interrupt::Interrupt;
+use crate::plan::SamplerId;
 use crate::progress::activity::{Activity, Commits};
 
 /// Where the sample goes.
@@ -93,9 +94,9 @@ impl std::error::Error for OutputStopped {}
 pub struct Statement {
     /// The statement, ready to run.
     pub sql: Vec<u8>,
-    /// The sampler whose rows it holds, as an index into `Plan::samplers`. Nothing for a statement
-    /// that holds no rows, like the ones that make the tables ready.
-    pub sampler: Option<usize>,
+    /// The sampler whose rows it holds. Nothing for a statement that holds no rows, like the ones
+    /// that make the tables ready.
+    pub sampler: Option<SamplerId>,
     /// How many rows it holds.
     pub rows: usize,
 }
