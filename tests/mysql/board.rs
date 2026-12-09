@@ -27,3 +27,8 @@ async fn the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_comm
     board::the_activity_counts_the_rows_the_writer_ran_and_says_when_a_target_commits::<MySql>()
         .await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_heartbeat_names_the_writer_until_the_output_finishes() -> Result<()> {
+    board::the_heartbeat_names_the_writer_until_the_output_finishes::<MySql>().await
+}

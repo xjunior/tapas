@@ -182,7 +182,8 @@ and removes it when it ends, however it ends. Rows are added once per batch, nev
 never held across an `.await`. The writer's state is one atomic word that packs its task (a statement or a commit), its
 queue length and when it began; the writer's `WriterReport` stores it as each statement or commit begins and clears it
 as it ends. `run` makes the `Progress`, so the writer, which opens before the extraction, reports to the same one. The
-task is dropped, and so stops, when the extraction ends.
+task is dropped, and so stops, once the output finishes: `run` starts it with the extraction and keeps it through
+the writer's last statements and final commit, which is when a slow target most often looks stuck.
 
 Duplicates are found by hashing the primary key's values with 128-bit xxh3, or the whole row when the table has no
 key. A row that changed between two reads, such as one in a busy table, is still one row, and the first read is the

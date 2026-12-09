@@ -546,7 +546,7 @@ prints what is still running, longest first, the queries in flight and the rows 
 ```
 
 It names the five that have run longest, and counts the rest, as in `, and 2 more`. A duration reads `45s`, `5m07s` or
-`1h02m`. The line stops when the extraction ends.
+`1h02m`. The line goes on until the output finishes, so it covers the writer's last statements and commit too.
 
 While the writer runs a statement or a commit, the line also says for how long, and how many statements wait behind it.
 A run held up by a slow target or disk shows it there instead of looking idle:

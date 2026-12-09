@@ -8,6 +8,7 @@ mod schedule;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use tokio::sync::mpsc;
@@ -20,7 +21,7 @@ use crate::output::{Conflict, Create, Message, Transaction};
 use crate::plan::Plan;
 use crate::progress::activity::Phase;
 use crate::progress::board::Board;
-use crate::progress::heartbeat::{self, Heartbeat};
+use crate::progress::heartbeat;
 use crate::progress::run_report::RunReport;
 use crate::sanitize::{Sanitizer, Seed};
 
@@ -52,6 +53,8 @@ pub struct Options {
     /// Empties each table of the output before the rows. Tables just created are empty
     /// already.
     pub truncate: bool,
+    /// How often the log's heartbeat says what still runs. A minute by default.
+    pub heartbeat: Duration,
 }
 
 impl Default for Options {
@@ -67,6 +70,7 @@ impl Default for Options {
             transaction: Transaction::Table,
             create: Create::Never,
             truncate: false,
+            heartbeat: heartbeat::INTERVAL,
         }
     }
 }
@@ -163,10 +167,13 @@ pub async fn extract(
     board: Option<Arc<Board>>,
 ) -> Result<BTreeMap<String, u64>> {
     let report = RunReport::new(board);
+    // Dropped when the extraction ends, however it ends.
+    let _heartbeat = report.heartbeat(options.heartbeat);
     extract_reporting(plan, source, options, sanitizer, output, report).await
 }
 
-/// Like [`extract`], and tells `report` how it goes.
+/// Like [`extract`], and tells `report` how it goes. It starts no heartbeat: the caller runs it
+/// for as long as it wants the log to hear what still runs.
 pub(crate) async fn extract_reporting(
     plan: Plan,
     source: Source,
@@ -177,12 +184,6 @@ pub(crate) async fn extract_reporting(
 ) -> Result<BTreeMap<String, u64>> {
     let context = Extraction::start(plan, source, options, sanitizer, output, report).await?;
     let context = Arc::new(context);
-    let progress = Arc::clone(context.report.progress());
-    let report = context.report.clone();
-    // Dropped when the extraction ends, however it ends.
-    let _heartbeat = Heartbeat::start(progress, heartbeat::INTERVAL, move |message| {
-        report.log(&message);
-    });
 
     let mut samplers_left: HashMap<&str, usize> = context
         .plan

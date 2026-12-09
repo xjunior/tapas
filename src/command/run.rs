@@ -206,6 +206,10 @@ async fn run_on(
         () = interrupt.first() => Err(Interrupted::default().into()),
         () = watch.closed() => Err(OutputStopped.into()),
     };
+    let report = RunReport::new_with_progress(board.clone(), counters);
+    // Runs until the output finishes, so a writer still draining its queue or committing after
+    // the extraction ended shows in the log.
+    let heartbeat = report.heartbeat(options.heartbeat);
     let extracted = match ready {
         Ok(()) => tokio::select! {
             extracted = extract::extract_reporting(
@@ -214,7 +218,7 @@ async fn run_on(
                 options,
                 sanitizer,
                 sender,
-                RunReport::new_with_progress(board.clone(), counters),
+                report,
             ) => extracted,
             () = interrupt.first() => Err(Interrupted::default().into()),
             () = watch.closed() => Err(OutputStopped.into()),
@@ -230,6 +234,7 @@ async fn run_on(
         board.activity().set_phase(Phase::Finishing);
     }
     let (written, committed) = finish_output(sink, extracted.is_ok(), &mut interrupt).await;
+    drop(heartbeat);
     close_source(source, extracted.is_ok()).await;
     close_display(
         display,

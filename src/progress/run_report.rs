@@ -2,13 +2,13 @@
 //! log, through one value.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
 use super::activity::{Phase, QueryTicket};
 use super::board::Board;
-use super::heartbeat::{Progress, QueryGuard, UnitGuard};
+use super::heartbeat::{Heartbeat, Progress, QueryGuard, UnitGuard};
 use crate::plan::SamplerId;
 
 /// What an extraction tells whoever is watching. The heartbeat's counters always exist; the
@@ -39,10 +39,13 @@ impl RunReport {
         }
     }
 
-    /// Returns the counters the heartbeat describes.
+    /// Starts the heartbeat, which logs what still runs every `period` until it is dropped.
     #[must_use]
-    pub(crate) fn progress(&self) -> &Arc<Progress> {
-        &self.progress
+    pub(crate) fn heartbeat(&self, period: Duration) -> Heartbeat {
+        let report = self.clone();
+        Heartbeat::start(Arc::clone(&self.progress), period, move |line| {
+            report.log(&line);
+        })
     }
 
     /// Says what the run as a whole is doing.
