@@ -418,8 +418,8 @@ pub async fn ctrl_c_rolls_back_the_target_and_closes_its_connection<D: Database>
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "tapas exits with an error instead of dying to the signal: {stderr}"
+        Some(130),
+        "tapas exits with Ctrl+C's code instead of dying to the signal: {stderr}"
     );
     assert!(
         stderr.contains(

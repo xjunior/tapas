@@ -17,6 +17,8 @@ use crate::cli::{
     Command, DebugLevel, InitArgs, PlanArgs, RunArgs, SanitizeArgs, ValidateArgs, check_explain,
     check_terminal,
 };
+use crate::db::Side;
+use crate::interrupt::Interrupted;
 use crate::report::{self, Values};
 use crate::sanitize::in_place::Mode;
 use crate::{Options, Output};
@@ -37,8 +39,22 @@ pub async fn dispatch(command: Command, started: Instant) -> ExitCode {
         Err(error) => {
             // A run has given the terminal back by now, so this is the last thing it prints.
             eprintln!("{}", report::render(&error, values));
-            ExitCode::FAILURE
+            exit_code(&error)
         }
+    }
+}
+
+/// The exit code of a command that failed with `error`: 130 for Ctrl+C, as a shell gives a
+/// process the signal stopped, 3 when the source failed, 4 when the target did, and 1 for
+/// anything else. clap exits with 2 for a usage error before a command runs.
+fn exit_code(error: &anyhow::Error) -> ExitCode {
+    if report::has::<Interrupted>(error) {
+        return ExitCode::from(130);
+    }
+    match report::side(error) {
+        Some(Side::Source) => ExitCode::from(3),
+        Some(Side::Target) => ExitCode::from(4),
+        None => ExitCode::FAILURE,
     }
 }
 

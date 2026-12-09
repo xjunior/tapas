@@ -1,7 +1,9 @@
 //! What the command line refuses before it reads a config or connects to anything.
 
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
 /// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
@@ -1084,4 +1086,91 @@ fn cli_md_lists_each_environment_variable_with_its_flag_and_subcommands() {
     documented.sort();
     from_help.sort();
     assert_eq!(documented, from_help, "docs/cli.md's Environment variables");
+}
+
+/// Starts `tapas run` on a config of one table, from `source` into `-o` a file in a scratch
+/// directory, with no foreign keys to read, and `args` after it.
+fn start_run(name: &str, source: &str, args: &[&str]) -> std::process::Child {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join(format!("{name}.yml"));
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    tapas_command()
+        .arg("run")
+        .arg(&config)
+        .args(["--disable-foreign-keys", "--source", source])
+        .arg("-o")
+        .arg(dir.join(format!("{name}.sql")))
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tapas binary runs")
+}
+
+#[test]
+fn a_failed_source_exits_with_3() {
+    // Nothing listens on port 1.
+    let nowhere = "mysql://127.0.0.1:1/shop";
+    let source = start_run("exit-source", nowhere, &[])
+        .wait_with_output()
+        .expect("the run ends");
+    assert_eq!(
+        source.status.code(),
+        Some(3),
+        "the source failed: {}",
+        String::from_utf8_lossy(&source.stderr)
+    );
+}
+
+#[test]
+fn a_failed_target_exits_with_4() {
+    let dir = env::temp_dir().join("tapas-cli-tests");
+    fs::create_dir_all(&dir).expect("the scratch directory is made");
+    let config = dir.join("exit-target.yml");
+    fs::write(&config, "samplers:\n  - table: users\n    limit: all\n").expect("writes a config");
+    // A target is reached before the source; nothing listens on port 1.
+    let output = tapas_command()
+        .arg("run")
+        .arg(&config)
+        .args([
+            "--disable-foreign-keys",
+            "--source",
+            "mysql://127.0.0.1:1/shop",
+        ])
+        .args(["--target", "mysql://127.0.0.1:1/copy"])
+        .output()
+        .expect("the tapas binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("the target"), "the target failed: {stderr}");
+    assert_eq!(output.status.code(), Some(4), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_exits_with_130_at_once_while_the_source_hangs() {
+    // Takes the connection and never answers, as a host that drops packets would hang.
+    let silent = TcpListener::bind("127.0.0.1:0").expect("binds a port");
+    let port = silent.local_addr().expect("has an address").port();
+    let tapas = start_run(
+        "exit-interrupted",
+        &format!("mysql://127.0.0.1:{port}/shop"),
+        &[],
+    );
+    // tapas connects to the source only once it listens for Ctrl+C.
+    let (_connection, _) = silent.accept().expect("tapas connects");
+    let signalled = Command::new("kill")
+        .args(["-INT", &tapas.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(signalled.success(), "kill sends the signal");
+    let interrupted = Instant::now();
+    let output = tapas.wait_with_output().expect("the run ends");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert!(
+        interrupted.elapsed() < Duration::from_secs(1),
+        "took {:?} to exit: {stderr}",
+        interrupted.elapsed()
+    );
 }

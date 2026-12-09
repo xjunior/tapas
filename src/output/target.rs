@@ -133,7 +133,7 @@ impl Target {
                         let message = tokio::select! {
                             biased;
                             () = interrupt.first() => {
-                                return Err(abandon(session, Interrupted.into()).await);
+                                return Err(abandon(session, Interrupted::default().into()).await);
                             }
                             message = receiver.recv() => message,
                         };

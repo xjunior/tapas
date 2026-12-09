@@ -493,6 +493,23 @@ pub fn has<E: StdError + 'static>(error: &anyhow::Error) -> bool {
     links_of(error).links.iter().any(|link| link.is::<E>())
 }
 
+/// The side of the run whose database `error` happened on, if it says: where it happened, or
+/// the side whose URL didn't parse or whose database has no tables. Of two failures, only the
+/// first counts.
+#[must_use]
+pub fn side(error: &anyhow::Error) -> Option<Side> {
+    if let Some(ParsingUrl(side)) = error.downcast_ref::<ParsingUrl>() {
+        return Some(*side);
+    }
+    links_of(error).links.iter().find_map(|link| {
+        if let Some(located) = link.downcast_ref::<Located>() {
+            return Some(located.at.side);
+        }
+        link.downcast_ref::<NoTables>()
+            .map(|no_tables| no_tables.side)
+    })
+}
+
 /// What tapas recognises as the reason for a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
@@ -1604,6 +1621,27 @@ mod tests {
         assert!(
             shown.ends_with("\nhint: the target rolled back the whole run"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_side_comes_from_the_place_a_bad_url_or_a_database_without_tables() {
+        let reading = at(reading()).wrap(reset());
+        assert_eq!(side(&reading), Some(Side::Source));
+        let url = anyhow!("invalid port number").context(ParsingUrl(Side::Target));
+        assert_eq!(side(&url), Some(Side::Target));
+        let empty = anyhow::Error::new(NoTables {
+            side: Side::Target,
+            endpoint: endpoint(),
+            task: "write",
+        });
+        assert_eq!(side(&empty), Some(Side::Target));
+        assert_eq!(side(&anyhow!("no samplers")), None, "no database failed");
+        let both = TwoFailures::new(reading, anyhow!("then the target"));
+        assert_eq!(
+            side(&anyhow::Error::new(both)),
+            Some(Side::Source),
+            "the first counts"
         );
     }
 

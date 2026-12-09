@@ -189,13 +189,13 @@ async fn run_on(
         ready = make_ready(
             &source, &tables, options.create, options.truncate, output, &sender,
         ) => ready,
-        () = interrupt.first() => Err(Interrupted.into()),
+        () = interrupt.first() => Err(Interrupted::default().into()),
         () = watch.closed() => Err(OutputStopped.into()),
     };
     let extracted = match ready {
         Ok(()) => tokio::select! {
             extracted = extract::extract(plan, source.clone(), options, sanitizer, sender, board.clone()) => extracted,
-            () = interrupt.first() => Err(Interrupted.into()),
+            () = interrupt.first() => Err(Interrupted::default().into()),
             () = watch.closed() => Err(OutputStopped.into()),
         },
         Err(error) => {
@@ -352,9 +352,7 @@ fn with_what_was_kept(
     };
     let kept = kept(output, dialect, options, committed);
     match (error.downcast_ref::<Interrupted>(), output) {
-        (Some(Interrupted), Output::File(_) | Output::Database(_)) => {
-            anyhow!("interrupted by Ctrl+C; {kept}")
-        }
+        (Some(_), Output::File(_) | Output::Database(_)) => Interrupted { kept: Some(kept) }.into(),
         (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
         (None, Output::File(_)) => error,
     }
@@ -548,12 +546,12 @@ mod tests {
             "a writer that stopped says why itself"
         );
         assert_eq!(
-            both(anyhow!("the target said no"), Interrupted.into()),
+            both(anyhow!("the target said no"), Interrupted::default().into()),
             "Error: the target said no",
             "the writer failed while it rolled back after Ctrl+C"
         );
         assert_eq!(
-            both(Interrupted.into(), anyhow!("the source said no")),
+            both(Interrupted::default().into(), anyhow!("the source said no")),
             "Error: the source said no",
             "Ctrl+C while the writer rolled back doesn't hide why"
         );
