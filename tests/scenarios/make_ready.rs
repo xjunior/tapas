@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
-use super::Database;
+use super::{Database, finish};
 
 /// The source's tables, and the tables of a target that has them all.
 fn schema<D: Database>() -> String {
@@ -81,20 +81,6 @@ pub async fn run(base: &str, name: &str, options: Options) -> Result<()> {
     Ok(())
 }
 
-/// The number of rows of `table`.
-pub async fn count<D: Database>(target: &mut D, table: &str) -> Result<u64> {
-    let count = target
-        .scalar(&format!("SELECT COUNT(*) FROM {table}"))
-        .await?;
-    Ok(count.parse()?)
-}
-
-/// Drops `tapas_{name}_source` and `_target`.
-pub async fn finish<D: Database>(base: &str, name: &str) -> Result<()> {
-    D::drop_database(base, &format!("tapas_{name}_source")).await?;
-    D::drop_database(base, &format!("tapas_{name}_target")).await
-}
-
 /// The columns of `table`, in order.
 async fn columns<D: Database>(target: &mut D, table: &str) -> Result<Vec<String>> {
     let rows = target
@@ -126,8 +112,8 @@ pub async fn truncate_empties_the_tables_first_even_with_foreign_keys<D: Databas
     };
     run(&base, name, options).await?;
 
-    assert_eq!(count(&mut target, "users").await?, 2, "no user 99");
-    assert_eq!(count(&mut target, "orders").await?, 2, "no order 98");
+    assert_eq!(target.count("users").await?, 2, "no user 99");
+    assert_eq!(target.count("orders").await?, 2, "no order 98");
     assert_eq!(
         target.scalar("SELECT name FROM users WHERE id = 1").await?,
         "ana",
@@ -148,7 +134,7 @@ pub async fn without_truncate_the_targets_rows_stay<D: Database>() -> Result<()>
 
     run(&base, name, Options::default()).await?;
 
-    assert_eq!(count(&mut target, "users").await?, 3);
+    assert_eq!(target.count("users").await?, 3);
     finish::<D>(&base, name).await
 }
 
@@ -168,8 +154,8 @@ pub async fn create_makes_the_missing_tables_and_keeps_the_existing_ones<D: Data
     // A second run finds both tables and carries on.
     run(&base, name, options).await?;
 
-    assert_eq!(count(&mut target, "users").await?, 3, "users kept its row");
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 3, "users kept its row");
+    assert_eq!(target.count("orders").await?, 2);
     let keys = target
         .rows(&format!(
             "SELECT constraint_name FROM information_schema.table_constraints \
@@ -207,13 +193,9 @@ pub async fn force_create_replaces_the_tables_and_leaves_the_others_alone<D: Dat
         ["id", "name"],
         "users has the source's shape"
     );
-    assert_eq!(
-        count(&mut target, "users").await?,
-        2,
-        "the stale row is gone"
-    );
-    assert_eq!(count(&mut target, "orders").await?, 2);
-    assert_eq!(count(&mut target, "unrelated").await?, 1, "not in the plan");
+    assert_eq!(target.count("users").await?, 2, "the stale row is gone");
+    assert_eq!(target.count("orders").await?, 2);
+    assert_eq!(target.count("unrelated").await?, 1, "not in the plan");
     finish::<D>(&base, name).await
 }
 
@@ -232,8 +214,8 @@ pub async fn create_and_truncate_together_make_what_is_missing_and_empty_the_res
     };
     run(&base, name, options).await?;
 
-    assert_eq!(count(&mut target, "users").await?, 2);
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 2);
+    assert_eq!(target.count("orders").await?, 2);
     finish::<D>(&base, name).await
 }
 
@@ -278,7 +260,7 @@ async fn rows_if_created<D: Database>(target: &mut D, table: &str) -> Result<u64
         .await?;
     match exists.as_str() {
         "0" => Ok(0),
-        _ => count(target, table).await,
+        _ => target.count(table).await,
     }
 }
 
@@ -325,8 +307,8 @@ pub async fn a_file_with_truncate_loads_into_empty_tables_and_into_ones_with_sta
     assert!(!sql.contains(&format!("{};", D::BEGIN)), "{sql}");
 
     load(&mut target, &sql).await?;
-    assert_eq!(count(&mut target, "users").await?, 2);
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 2);
+    assert_eq!(target.count("orders").await?, 2);
 
     // Stale rows, among them one that clashes with the sample: loading the file again empties
     // the tables first.
@@ -337,8 +319,8 @@ pub async fn a_file_with_truncate_loads_into_empty_tables_and_into_ones_with_sta
         )
         .await?;
     load(&mut target, &sql).await?;
-    assert_eq!(count(&mut target, "users").await?, 2, "no user 99");
-    assert_eq!(count(&mut target, "orders").await?, 2, "no order 98");
+    assert_eq!(target.count("users").await?, 2, "no user 99");
+    assert_eq!(target.count("orders").await?, 2, "no order 98");
     finish::<D>(&base, name).await
 }
 
@@ -363,8 +345,8 @@ pub async fn a_file_with_create_makes_the_missing_tables_and_keeps_the_existing_
         "{sql}"
     );
     load(&mut target, &sql).await?;
-    assert_eq!(count(&mut target, "users").await?, 2);
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 2);
+    assert_eq!(target.count("orders").await?, 2);
     target
         .execute("INSERT INTO orders (user_id, total) VALUES (1, 1)")
         .await
@@ -373,8 +355,8 @@ pub async fn a_file_with_create_makes_the_missing_tables_and_keeps_the_existing_
     // A database with users and a row the sample lacks, and no orders: users keeps its row.
     let mut target = databases::<D>(&base, name, USERS_ONLY).await?;
     load(&mut target, &sql).await?;
-    assert_eq!(count(&mut target, "users").await?, 3);
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 3);
+    assert_eq!(target.count("orders").await?, 2);
 
     // Without --truncate the file ends in plain INSERTs, so rows the target holds clash.
     let error = load(&mut target, &sql)
@@ -410,7 +392,7 @@ pub async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_
         "{sql}"
     );
     load(&mut target, &sql).await?;
-    assert_eq!(count(&mut target, "users").await?, 2);
+    assert_eq!(target.count("users").await?, 2);
 
     // Tables of other shapes, one with a row that clashes with the sample, and a table the plan
     // lacks.
@@ -424,8 +406,8 @@ pub async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_
         ["id", "name"],
         "users has the source's shape"
     );
-    assert_eq!(count(&mut target, "users").await?, 2);
-    assert_eq!(count(&mut target, "orders").await?, 2);
-    assert_eq!(count(&mut target, "unrelated").await?, 1);
+    assert_eq!(target.count("users").await?, 2);
+    assert_eq!(target.count("orders").await?, 2);
+    assert_eq!(target.count("unrelated").await?, 1);
     finish::<D>(&base, name).await
 }

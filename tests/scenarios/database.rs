@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use anyhow::{Context, Result};
 use tapas::db::Dialect;
+use tapas::output::Conflict;
 
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
@@ -50,6 +51,15 @@ pub trait Database: Sized {
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
+    /// The words between an INSERT's columns and its rows.
+    const VALUES: &'static str;
+    /// The words that start the clause of an INSERT that says what to do with a row whose key
+    /// the table holds already.
+    const ON_CONFLICT: &'static str;
+    /// The database every server has, for a URL that must name one.
+    const ADMIN_DATABASE: &'static str;
+    /// What the database's error says when it refuses a user's password.
+    const WRONG_PASSWORD: &'static str;
 
     /// The URL of the test server, with a user that can create databases and no database in the
     /// path; or nothing, when the tests should skip. A missing URL fails under CI.
@@ -82,6 +92,14 @@ pub trait Database: Sized {
             .with_context(|| format!("`{query}` returned no value"))
     }
 
+    /// The number of rows of `table`.
+    async fn count(&mut self, table: &str) -> Result<u64> {
+        let count = self
+            .scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .await?;
+        Ok(count.parse()?)
+    }
+
     /// Creates `user`, with the password `pw`, who sees the tables of the database `name` but can
     /// read no row of them, and returns the URL of the database as that user.
     async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;
@@ -106,5 +124,36 @@ pub trait Database: Sized {
     fn series(count: u32) -> String;
 
     /// A `where` condition that holds once the database has waited `seconds`.
-    fn sleep(seconds: u32) -> String;
+    fn sleep(seconds: f64) -> String;
+
+    /// How tapas writes the whole number `number` in the SQL it sends the database.
+    fn literal(number: i64) -> String;
+
+    /// What follows the rows of an INSERT that tapas writes with `on_conflict` into a table of
+    /// `columns`, the first of them its key, up to its semicolon.
+    fn conflict_clause(on_conflict: Conflict, columns: &[&str]) -> String;
+
+    /// What the database's error says when a value is too long for `column`, a
+    /// `VARCHAR(length)`.
+    fn too_long(column: &str, length: u32) -> String;
+
+    /// What the database's error says when a row breaks the check constraint `name`.
+    fn check_violated(name: &str) -> String;
+
+    /// What the database's error says when an INSERT names a column `table` lacks.
+    fn unknown_target_column(table: &str, column: &str) -> String;
+
+    /// A query that counts the sessions waiting for a lock in the database `name`.
+    fn lock_waits(name: &str) -> String;
+
+    /// What the database's error says when a query names a column its table lacks.
+    fn unknown_column(column: &str) -> String;
+
+    /// A query that counts the other sessions connected to the database `name`, only those
+    /// running a statement `LIKE` `running` when it is given.
+    fn sessions(name: &str, running: Option<&str>) -> String;
+
+    /// Ends the sessions [`Database::sessions`] counts, from the server's side, and returns how
+    /// many it ended.
+    async fn end_sessions(&mut self, name: &str, running: Option<&str>) -> Result<u64>;
 }
