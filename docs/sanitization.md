@@ -243,7 +243,7 @@ UPDATE `users` SET
 WHERE `id` > 50000 AND `id` <= 100000;
 ```
 
-- `null`, `value`, `template` and `keep` mean what they do in a sample. `NULL` and empty text stay as they are.
+- `null`, `value`, `template` and `keep` mean what they do in a sample. `NULL` and empty values stay as they are.
 - A fake is a SHA-256 of the secret, the fake's name and the lowercased value, which picks from the same lists and
   ranges as [Fake values](#fake-values). There is no `RAND()`. The same value and secret give the same fake in every
   row, table and run, so joins on a sanitized column still match, and `--secret` is what keeps it secret. Without

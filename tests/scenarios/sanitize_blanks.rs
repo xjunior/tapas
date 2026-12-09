@@ -46,6 +46,22 @@ const SANITIZED: [&str; 4] = [
     "4: token null, label replaced",
 ];
 
+const NULL_RULES: &str = "
+sanitize:
+  tables:
+    files:
+      token: null
+      label: null
+";
+
+/// What a `null` rule makes of the seed: every value becomes NULL, and an empty one stays empty.
+const NULLED: [&str; 4] = [
+    "1: token null, label null",
+    "2: token empty, label empty",
+    "3: token null, label null",
+    "4: token null, label null",
+];
+
 /// Each file of `database`, with what its token and its label hold: `null`, `empty`, `replaced`,
 /// or `original` for anything else.
 async fn files<D: Database>(database: &mut D) -> Result<Vec<String>> {
@@ -79,19 +95,27 @@ async fn databases<D: Database>(base: &str, name: &str) -> Result<(String, D)> {
     Ok((format!("{base}/tapas_{name}_source"), target))
 }
 
-fn plan() -> Result<Plan> {
-    let config: Config = format!("{SAMPLERS}{RULES}").parse()?;
+fn plan(rules: &str) -> Result<Plan> {
+    let config: Config = format!("{SAMPLERS}{rules}").parse()?;
     Plan::try_new(config, None)
 }
 
 pub async fn a_run_to_a_file_keeps_null_and_empty_values<D: Database>() -> Result<()> {
+    a_run_to_a_file::<D>("blanks_file", RULES, SANITIZED).await
+}
+
+pub async fn a_run_to_a_file_keeps_empty_values_under_a_null_rule<D: Database>() -> Result<()> {
+    a_run_to_a_file::<D>("blanks_null_file", NULL_RULES, NULLED).await
+}
+
+/// Runs `rules` from a seeded source to a file, loads it, and checks the files it made.
+async fn a_run_to_a_file<D: Database>(name: &str, rules: &str, expected: [&str; 4]) -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
-    let name = "blanks_file";
     let (source, mut target) = databases::<D>(&base, name).await?;
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
 
     tapas::command::run(
-        plan()?,
+        plan(rules)?,
         &source,
         2,
         &Output::File(output.clone()),
@@ -105,17 +129,29 @@ pub async fn a_run_to_a_file_keeps_null_and_empty_values<D: Database>() -> Resul
         .await
         .context("loading the SQL file")?;
 
-    assert_eq!(files(&mut target).await?, SANITIZED, "{sample}");
+    assert_eq!(files(&mut target).await?, expected, "{sample}");
     finish::<D>(&base, name).await
 }
 
 pub async fn a_run_into_a_target_keeps_null_and_empty_values<D: Database>() -> Result<()> {
+    a_run_into_a_target::<D>("blanks_target", RULES, SANITIZED).await
+}
+
+pub async fn a_run_into_a_target_keeps_empty_values_under_a_null_rule<D: Database>() -> Result<()> {
+    a_run_into_a_target::<D>("blanks_null_target", NULL_RULES, NULLED).await
+}
+
+/// Runs `rules` from a seeded source into a target, and checks the files it holds.
+async fn a_run_into_a_target<D: Database>(
+    name: &str,
+    rules: &str,
+    expected: [&str; 4],
+) -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
-    let name = "blanks_target";
     let (source, mut target) = databases::<D>(&base, name).await?;
 
     tapas::command::run(
-        plan()?,
+        plan(rules)?,
         &source,
         2,
         &Output::Database(format!("{base}/tapas_{name}_target")),
@@ -123,20 +159,32 @@ pub async fn a_run_into_a_target_keeps_null_and_empty_values<D: Database>() -> R
     )
     .await?;
 
-    assert_eq!(files(&mut target).await?, SANITIZED);
+    assert_eq!(files(&mut target).await?, expected);
     finish::<D>(&base, name).await
 }
 
 pub async fn sanitize_in_place_keeps_null_and_empty_values<D: Database>() -> Result<()> {
+    sanitize_in_place::<D>("tapas_blanks_place", RULES, SANITIZED).await
+}
+
+pub async fn sanitize_in_place_keeps_empty_values_under_a_null_rule<D: Database>() -> Result<()> {
+    sanitize_in_place::<D>("tapas_blanks_null_place", NULL_RULES, NULLED).await
+}
+
+/// Runs `tapas sanitize` with `rules` on a seeded database, and checks the files it holds.
+async fn sanitize_in_place<D: Database>(
+    name: &str,
+    rules: &str,
+    expected: [&str; 4],
+) -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
-    let name = "tapas_blanks_place";
     let mut database = D::create(&base, name, &schema::<D>()).await?;
     database.execute(&seed::<D>()).await?;
-    let rules = env::temp_dir().join(format!("tapas-blanks-place-{}.yml", process::id()));
-    fs::write(&rules, RULES)?;
+    let path = env::temp_dir().join(format!("{name}-{}.yml", process::id()));
+    fs::write(&path, rules)?;
 
     let done = tapas::command::sanitize_command(
-        &[rules.display().to_string()],
+        &[path.display().to_string()],
         &format!("{base}/{name}"),
         &Mode::Apply {
             secret: "s3cret".to_string(),
@@ -145,9 +193,9 @@ pub async fn sanitize_in_place_keeps_null_and_empty_values<D: Database>() -> Res
         50_000,
     )
     .await?;
-    fs::remove_file(&rules)?;
+    fs::remove_file(&path)?;
 
     assert_eq!(done.tables, ["files"]);
-    assert_eq!(files(&mut database).await?, SANITIZED);
+    assert_eq!(files(&mut database).await?, expected);
     D::drop_database(&base, name).await
 }

@@ -145,14 +145,26 @@ fn assigns_a_fake_unless_the_value_is_blank() -> Result<()> {
 }
 
 #[test]
-fn assigns_null_without_a_guard() -> Result<()> {
-    let yaml = format!("{UPDATE_USERS}      birthday: null\n");
-    let found = assignments(
-        &yaml,
-        Dialect::MySql,
-        vec![typed(Dialect::MySql, "birthday", "date", None)],
-    )?;
-    assert_eq!(found[0].expression, "NULL");
+fn assigns_null_unless_the_value_is_empty() -> Result<()> {
+    let yaml = format!("{UPDATE_USERS}      email: null\n      birthday: null\n");
+    for (dialect, email, bytes) in [
+        (Dialect::MySql, "`email`", "varbinary"),
+        (Dialect::Postgres, "\"email\"", "bytea"),
+    ] {
+        for data_type in ["text", bytes] {
+            let columns = vec![
+                typed(dialect, "email", data_type, None),
+                typed(dialect, "birthday", "date", None),
+            ];
+            let found = assignments(&yaml, dialect, columns)?;
+            assert_eq!(
+                found[0].expression,
+                format!("CASE WHEN {email} = '' THEN {email} ELSE NULL END"),
+                "{data_type} on {dialect}"
+            );
+            assert_eq!(found[1].expression, "NULL", "a date is never empty");
+        }
+    }
     Ok(())
 }
 

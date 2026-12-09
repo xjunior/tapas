@@ -19,8 +19,27 @@ use crate::sql;
 #[must_use]
 pub(crate) fn assignment(dialect: Dialect, column: &Sanitized) -> String {
     let name = sql::identifier(dialect, &column.column);
+    // Comparing a number, date or UUID with '' fails or means something else.
+    let empty = match column.family {
+        TypeFamily::BitString | TypeFamily::Text | TypeFamily::Binary => {
+            Some(format!("{name} = ''"))
+        }
+        TypeFamily::WholeNumber
+        | TypeFamily::Decimal
+        | TypeFamily::Float
+        | TypeFamily::Bit
+        | TypeFamily::Year
+        | TypeFamily::DateTime
+        | TypeFamily::Other => None,
+    };
     let body = match &column.action {
-        Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
+        // NULL needs no cast, and a NULL value becomes NULL without a guard.
+        Action::Literal(literal) if literal == sql::NULL => {
+            return match empty {
+                Some(empty) => format!("CASE WHEN {empty} THEN {name} ELSE NULL END"),
+                None => "NULL".to_string(),
+            };
+        }
         Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
         Action::Fake(fake) => {
             let made = sql::fake_expression(dialect, *fake, &name);
@@ -51,18 +70,9 @@ pub(crate) fn assignment(dialect: Dialect, column: &Sanitized) -> String {
         }
     };
     let body = dialect.assigned(body, column.family, &column.data_type);
-    // Comparing a number, date or UUID with '' fails or means something else.
-    let blank = match column.family {
-        TypeFamily::BitString | TypeFamily::Text | TypeFamily::Binary => {
-            format!("{name} IS NULL OR {name} = ''")
-        }
-        TypeFamily::WholeNumber
-        | TypeFamily::Decimal
-        | TypeFamily::Float
-        | TypeFamily::Bit
-        | TypeFamily::Year
-        | TypeFamily::DateTime
-        | TypeFamily::Other => format!("{name} IS NULL"),
+    let blank = match empty {
+        Some(empty) => format!("{name} IS NULL OR {empty}"),
+        None => format!("{name} IS NULL"),
     };
     format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
 }
