@@ -16,6 +16,11 @@ async fn writes_straight_into_a_postgres_target() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn refuses_to_write_into_the_source_however_its_url_is_spelled() -> Result<()> {
+    target::refuses_to_write_into_the_source_however_its_url_is_spelled::<Postgres>().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_explicit_output_writes_the_file_whatever_target_the_environment_holds() -> Result<()> {
     target::an_explicit_output_writes_the_file_whatever_target_the_environment_holds::<Postgres>()
         .await
