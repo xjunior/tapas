@@ -7,8 +7,9 @@ use std::fmt::Write;
 use anyhow::{Result, bail};
 
 use super::sensitive::{self, Sensitive};
+use crate::db::Dialect;
 use crate::schema::{ForeignKey, Schema, SourceTable, TypeFamily};
-use crate::sql::{self, Dialect};
+use crate::sql;
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.
 pub const SMALL_TABLE_ROWS: u64 = 10_000;

@@ -21,8 +21,6 @@ pub mod sql;
 pub(crate) mod tui;
 
 pub use config::Config;
-// `tapas::source` moved to `tapas::db`; this keeps the old path until the tests move.
-pub use db::source;
 pub use extract::Options;
 pub use output::Output;
 pub use plan::Plan;
@@ -100,23 +98,17 @@ mod tests {
         ".await",
     ];
 
-    /// The code of a file: the text above its `tests` module, without its comment lines and the
-    /// one-line `use`s compiled only for tests.
+    /// The code of a file: the text above its `tests` module, without its comment lines.
     fn code(path: &Path) -> String {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("{} is unreadable: {error}", path.display()));
         let above_tests = text
             .split_once("#[cfg(test)]\nmod tests {")
             .map_or(text.as_str(), |(code, _)| code);
-        let mut lines = Vec::new();
-        let mut for_tests = false;
-        for line in above_tests.lines() {
-            let line_for_tests = for_tests && line.trim_start().starts_with("use ");
-            for_tests = line.trim() == "#[cfg(test)]";
-            if !(for_tests || line_for_tests || line.trim_start().starts_with("//")) {
-                lines.push(line);
-            }
-        }
+        let lines: Vec<&str> = above_tests
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
         lines.join("\n")
     }
 

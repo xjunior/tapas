@@ -3,9 +3,10 @@
 use anyhow::Result;
 use tokio::sync::mpsc;
 
+use crate::db::Dialect;
 use crate::db::Source;
 use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
-use crate::sql::{self, Dialect};
+use crate::sql;
 
 /// The line that opens the statements in a SQL file, since loading the file runs them.
 const FILE_NOTE: &str =

@@ -14,10 +14,11 @@ use anyhow::{Result, anyhow, bail};
 use xxhash_rust::xxh3;
 
 use crate::config::{Columns, Replacement, Rule, Sampler, Sanitize, TemplatePart};
+use crate::db::Dialect;
 use crate::fake::Fake;
 use crate::plan::Plan;
 use crate::schema::{Column, ForeignKey, TypeFamily};
-use crate::sql::{self, Dialect, Kind};
+use crate::sql::{self, Kind};
 
 /// Where fake values start from. The same seed turns the same original value into the same fake
 /// one, run after run.
@@ -905,15 +906,6 @@ sanitize:
         assert_eq!(columns("line_items"), ["id", "order_id"]);
         assert_eq!(columns("notes"), ["item_id"]);
         Ok(())
-    }
-
-    #[test]
-    fn reads_column_types() {
-        let id = typed(Dialect::MySql, "id", "BIGINT", None);
-        assert!(id.family.is_numeric(), "{id:?}");
-        let email = typed(Dialect::MySql, "email", "varchar", Some(255));
-        assert!(!email.family.is_numeric(), "{email:?}");
-        assert_eq!(email.max_chars, Some(255));
     }
 
     #[test]

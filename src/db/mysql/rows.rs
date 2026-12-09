@@ -6,9 +6,10 @@ use anyhow::{Result, bail};
 use mysql_async::consts::ColumnType;
 use mysql_async::{Row, Value};
 
+use crate::db::Dialect;
 use crate::db::source::{Queried, RowSink, Source};
 use crate::report::{AtExt, Purpose, Step};
-use crate::sql::{self, Dialect, Kind};
+use crate::sql::{self, Kind};
 
 pub(crate) async fn mysql_rows<S: RowSink>(
     source: &Source,

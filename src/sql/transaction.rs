@@ -1,7 +1,7 @@
 //! The statements that start and end a transaction, and the savepoint a target sets with
 //! `--debug`.
 
-use super::Dialect;
+use crate::db::Dialect;
 
 /// The statement that commits a transaction.
 pub const COMMIT: &str = "COMMIT";
@@ -20,4 +20,15 @@ pub const ROLLBACK_TO_SAVEPOINT: &str = "ROLLBACK TO SAVEPOINT tapas_debug";
 #[must_use]
 pub fn begin(dialect: Dialect) -> &'static str {
     dialect.begin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_transactions() {
+        assert_eq!(begin(Dialect::MySql), "START TRANSACTION");
+        assert_eq!(begin(Dialect::Postgres), "BEGIN");
+    }
 }

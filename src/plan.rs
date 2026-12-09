@@ -7,9 +7,10 @@ use std::fmt::Display;
 use anyhow::{Result, bail};
 
 use crate::config::{ColumnRef, Columns, Config, Sampler, Sanitize};
+use crate::db::Dialect;
 use crate::schema::ForeignKey;
 use crate::since::Since;
-use crate::sql::{self, Allowed, Dep, Dialect};
+use crate::sql::{self, Allowed, Dep};
 
 /// Holds what the extraction needs to know about one table.
 #[derive(Debug, Clone, Default, PartialEq)]

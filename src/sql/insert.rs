@@ -1,6 +1,6 @@
 //! The INSERTs that write a sample.
 
-use super::dialect::{self, Dialect};
+use crate::db::dialect::{self, Dialect};
 
 /// What an INSERT does with a row whose key the table already holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

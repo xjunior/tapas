@@ -6,11 +6,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use crate::config::{ColumnRef, Columns};
+use crate::db::Dialect;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
 use crate::schema::{Column, ForeignKey, Schema, SchemaRow};
-use crate::sql::{self, Dialect, Kind};
+use crate::sql::{self, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
 pub trait RowSink {

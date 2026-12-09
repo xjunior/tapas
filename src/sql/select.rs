@@ -1,7 +1,7 @@
 //! The SELECTs that run a sampler.
 
-use super::dialect::{self, Dialect};
 use crate::config::{Columns, Sampler};
+use crate::db::dialect::{self, Dialect};
 
 /// The rows a dependency allows.
 #[derive(Debug, Clone, PartialEq)]

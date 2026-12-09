@@ -221,19 +221,12 @@ mod tests {
     }
 
     #[test]
-    fn knows_postgres_numeric_types() {
-        let column = |data_type, max_chars| {
-            Column::new(Dialect::Postgres, "n".to_string(), data_type, max_chars)
-        };
-        for data_type in ["integer", "numeric", "real", "double precision"] {
-            assert!(
-                column(data_type, None).family.is_numeric(),
-                "{data_type} holds numbers"
-            );
-        }
-        assert!(
-            !column("character varying", Some(20)).family.is_numeric(),
-            "character varying holds text"
-        );
+    fn reads_column_types() {
+        let id = Column::new(Dialect::MySql, "id".to_string(), "BIGINT", None);
+        assert!(id.family.is_numeric(), "{id:?}");
+        assert_eq!(id.data_type, "bigint");
+        let email = Column::new(Dialect::MySql, "email".to_string(), "varchar", Some(255));
+        assert!(!email.family.is_numeric(), "{email:?}");
+        assert_eq!(email.max_chars, Some(255));
     }
 }

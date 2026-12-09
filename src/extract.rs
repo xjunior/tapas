@@ -1311,7 +1311,7 @@ fn log_at(started: Instant, board: Option<&Board>, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::Dialect;
+    use crate::db::Dialect;
 
     #[test]
     fn log_lines_stay_on_a_board_that_captures_them_instead_of_tearing_the_screen() {

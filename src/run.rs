@@ -14,6 +14,7 @@ use crate::advice::explain::{Scan, report};
 use crate::advice::init;
 use crate::advice::lint::schema_warnings;
 use crate::config::Config;
+use crate::db::Dialect;
 use crate::db::Source;
 use crate::db::endpoint::{dialect_of, same_database};
 use crate::db::{Session, Side};
@@ -31,7 +32,7 @@ use crate::rewrite::{Mode, groups, script, slice_ends, slicing_key, table_work};
 use crate::sanitize::{Sanitizer, Seed, followed_columns};
 use crate::schema::ForeignKey;
 use crate::since::Since;
-use crate::sql::{self, Dialect};
+use crate::sql;
 use crate::tui::Tui;
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target

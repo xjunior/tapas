@@ -256,3 +256,49 @@ fn push_sequence_reset(out: &mut Vec<u8>, tables: &[&str]) {
          END IF;\n  END LOOP;\nEND\n{tag};\n"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Dialect;
+
+    #[test]
+    fn names_its_types() {
+        let families = [
+            (
+                TypeFamily::WholeNumber,
+                &["smallint", "integer", "bigint"][..],
+            ),
+            (TypeFamily::Decimal, &["numeric"]),
+            (TypeFamily::Float, &["real", "double precision"]),
+            (
+                TypeFamily::Text,
+                &["character", "character varying", "text"],
+            ),
+            (TypeFamily::Binary, &["bytea"]),
+            (
+                TypeFamily::DateTime,
+                &[
+                    "date",
+                    "timestamp without time zone",
+                    "timestamp with time zone",
+                ],
+            ),
+            (
+                TypeFamily::Other,
+                &[
+                    "uuid",
+                    "time without time zone",
+                    "ARRAY",
+                    "integer[]",
+                    "timestamp with time zone[]",
+                ],
+            ),
+        ];
+        for (family, names) in families {
+            for name in names {
+                assert_eq!(Dialect::Postgres.type_family(name), family, "{name}");
+            }
+        }
+    }
+}

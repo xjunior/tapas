@@ -178,3 +178,37 @@ impl Syntax for MySql {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Dialect;
+
+    #[test]
+    fn names_its_types() {
+        let families = [
+            (
+                TypeFamily::WholeNumber,
+                &["tinyint", "smallint", "mediumint", "int", "bigint"][..],
+            ),
+            (TypeFamily::Decimal, &["decimal"]),
+            (TypeFamily::Float, &["float", "double"]),
+            (TypeFamily::Bit, &["bit"]),
+            (TypeFamily::Year, &["YEAR"]),
+            (TypeFamily::Text, &["varchar", "text", "longtext"]),
+            (TypeFamily::Binary, &["varbinary", "blob"]),
+            (TypeFamily::DateTime, &["date", "datetime", "timestamp"]),
+            (TypeFamily::Other, &["time", "json", "enum", "integer"]),
+        ];
+        for (family, names) in families {
+            for name in names {
+                assert_eq!(Dialect::MySql.type_family(name), family, "{name}");
+            }
+        }
+        assert_eq!(
+            Dialect::MySql.type_family("int(11)"),
+            TypeFamily::WholeNumber,
+            "a size doesn't change the type"
+        );
+    }
+}

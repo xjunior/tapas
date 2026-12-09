@@ -5,9 +5,10 @@ use anyhow::{Context, Result};
 use mysql_async::Row;
 use mysql_async::prelude::Queryable;
 
+use crate::db::Dialect;
 use crate::db::source::Source;
 use crate::report::{AtExt, Catalog, Purpose, Step};
-use crate::sql::{self, Dialect};
+use crate::sql;
 
 /// Asks the source how it would run `query`, which it only plans and never runs, and returns
 /// the most rows the optimizer expects to read in a whole-table scan, or nothing when the

@@ -10,9 +10,9 @@ use clap::{
     ArgGroup, Args as ClapArgs, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
 use tapas::Since;
+use tapas::db::Dialect;
 use tapas::output::{Conflict, Transaction};
 use tapas::sanitize::Seed;
-use tapas::sql::Dialect;
 
 /// Extracts a sample of a MySQL or Postgres database that keeps its references intact.
 #[derive(Debug, Parser)]

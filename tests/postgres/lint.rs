@@ -5,8 +5,8 @@ use std::process::Output;
 use std::{env, fs, process};
 
 use anyhow::Result;
-use tapas::source::Source;
-use tapas::sql::Dialect;
+use tapas::db::Dialect;
+use tapas::db::Source;
 
 use super::{connect, tapas_command, url};
 

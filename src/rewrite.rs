@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+use crate::db::Dialect;
 use crate::db::Session;
 use crate::report::Step;
 use crate::schema::{Column, TypeFamily};
-use crate::sql::{self, Dialect, KeyRange};
+use crate::sql::{self, KeyRange};
 
 /// What a sanitize does with the statements it works out.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,35 +258,16 @@ mod tests {
             ]
         };
         let columns = |data_type: &str| typed(Dialect::MySql, data_type);
-        let whole = [
-            (Dialect::MySql, "int"),
-            (Dialect::MySql, "bigint"),
-            (Dialect::MySql, "smallint"),
-            (Dialect::MySql, "tinyint"),
-            (Dialect::MySql, "mediumint"),
-            (Dialect::Postgres, "integer"),
-        ];
-        for (dialect, data_type) in whole {
+        // Which types hold whole numbers is each database's `type_family` test.
+        for (dialect, whole) in [(Dialect::MySql, "int"), (Dialect::Postgres, "integer")] {
             assert_eq!(
-                slicing_key(&id, &typed(dialect, data_type)),
+                slicing_key(&id, &typed(dialect, whole)),
                 Some("id"),
-                "{data_type}"
+                "{whole}"
             );
         }
-        let other = [
-            (Dialect::MySql, "varchar"),
-            (Dialect::Postgres, "uuid"),
-            (Dialect::MySql, "decimal"),
-            (Dialect::Postgres, "numeric"),
-            (Dialect::MySql, "double"),
-            (Dialect::MySql, "date"),
-        ];
-        for (dialect, data_type) in other {
-            assert_eq!(
-                slicing_key(&id, &typed(dialect, data_type)),
-                None,
-                "{data_type}"
-            );
+        for (dialect, other) in [(Dialect::MySql, "decimal"), (Dialect::Postgres, "uuid")] {
+            assert_eq!(slicing_key(&id, &typed(dialect, other)), None, "{other}");
         }
         let pair = vec!["id".to_string(), "name".to_string()];
         assert_eq!(slicing_key(&pair, &columns("bigint")), None, "composite");

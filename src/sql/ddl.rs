@@ -1,6 +1,6 @@
 //! The statements that make a target's tables ready for a sample: drop, create and truncate.
 
-use super::dialect::{Dialect, identifier};
+use crate::db::dialect::{Dialect, identifier};
 
 /// Returns the statement that drops `tables` if they exist. One statement drops them all, so
 /// tables that reference each other go together.

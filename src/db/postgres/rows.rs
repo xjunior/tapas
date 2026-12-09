@@ -7,9 +7,10 @@ use anyhow::Result;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::Pool;
+use crate::db::Dialect;
 use crate::db::source::{Queried, RowSink, Source};
 use crate::report::{AtExt, Purpose, Step};
-use crate::sql::{self, Dialect, Kind};
+use crate::sql::{self, Kind};
 
 /// Runs a query on Postgres with the simple query protocol, which sends every value as text that
 /// reads back as the same value, whatever its type. So every value is written as a quoted literal,

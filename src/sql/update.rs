@@ -2,7 +2,7 @@
 //! table into key ranges, and the table that remembers which tables are done.
 
 use super::Kind;
-use super::dialect::{Dialect, identifier, literal};
+use crate::db::dialect::{Dialect, identifier, literal};
 
 /// The table where a run notes each table it sanitized, so sanitizing twice is refused instead of
 /// hashing hashes.
@@ -111,10 +111,6 @@ pub fn set_secret(dialect: Dialect, secret: &str) -> String {
     dialect.set_secret(&text(dialect, secret))
 }
 
-// `begin` moved to `transaction.rs`; this keeps it in reach of the tests here until they move.
-#[cfg(test)]
-use super::transaction::begin;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,9 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_transactions_and_sets_the_secret() {
-        assert_eq!(begin(Dialect::MySql), "START TRANSACTION");
-        assert_eq!(begin(Dialect::Postgres), "BEGIN");
+    fn sets_the_secret() {
         assert_eq!(
             set_secret(Dialect::MySql, "p'w"),
             "SET @tapas_secret = 'p\\'w'"

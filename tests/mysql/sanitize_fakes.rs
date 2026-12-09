@@ -2,8 +2,9 @@
 
 use anyhow::Result;
 use mysql_async::prelude::Queryable;
+use tapas::db::Dialect;
 use tapas::fake::Fake;
-use tapas::sql::{Dialect, fake_expression};
+use tapas::sql::fake_expression;
 
 use super::support::{connect, url};
 

@@ -9,7 +9,7 @@ use crate::fake::{
     STREETS,
 };
 
-use super::Dialect;
+use crate::db::Dialect;
 
 /// Returns the expression that makes `fake` from `value`, a quoted column name or any other
 /// expression. NULL makes NULL.
