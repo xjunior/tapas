@@ -20,8 +20,8 @@ use crate::plan::Plan;
 use crate::schema::Column;
 use crate::sql;
 
-pub use self::rules::followed_columns;
 pub(crate) use self::rules::{Action, Piece, Sanitized};
+pub use self::rules::{ReferenceEnd, followed_by, followed_columns};
 pub use self::seed::Seed;
 pub use self::values::{Placed, Scratch};
 pub(crate) use self::values::{PlacedAction, PlacedColumn, PlacedPiece};

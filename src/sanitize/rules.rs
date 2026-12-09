@@ -38,6 +38,49 @@ pub(crate) struct Sanitized {
     pub(crate) data_type: String,
 }
 
+/// The columns a reference reads in one table, at one of its ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceEnd<'a> {
+    /// The table.
+    pub table: &'a str,
+    /// The reference's columns in it.
+    pub columns: &'a Columns,
+}
+
+impl<'a> ReferenceEnd<'a> {
+    /// Returns both ends of a foreign key: its own columns, and the parent's it points at.
+    #[must_use]
+    pub fn of_foreign_key(key: &'a ForeignKey) -> [Self; 2] {
+        [
+            Self {
+                table: &key.table,
+                columns: &key.columns,
+            },
+            Self {
+                table: &key.parent.table,
+                columns: &key.parent.columns,
+            },
+        ]
+    }
+}
+
+/// Returns the columns of each table that a reference follows, given the `ends` of the
+/// references to protect. Changing such a column would break the reference, so no sanitize rule
+/// may. A reference is protected only when both its ends are given.
+#[must_use]
+pub fn followed_by<'a>(
+    ends: impl IntoIterator<Item = ReferenceEnd<'a>>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let mut followed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for end in ends {
+        followed
+            .entry(end.table)
+            .or_default()
+            .extend(end.columns.iter().map(String::as_str));
+    }
+    followed
+}
+
 /// Returns the columns each table has that a reference follows, from either side: the source's
 /// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
 /// A reference to a named sampler is to the table that sampler takes rows from.
@@ -46,30 +89,35 @@ pub fn followed_columns(
     samplers: &[Sampler],
     foreign_keys: &[ForeignKey],
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let mut followed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut add = |table: &str, columns: &Columns| {
-        followed
-            .entry(table.to_string())
-            .or_default()
-            .extend(columns.iter().cloned());
-    };
-    for key in foreign_keys {
-        add(&key.table, &key.columns);
-        add(&key.parent.table, &key.parent.columns);
-    }
-    for sampler in samplers {
-        for (columns, parent) in sampler.of.iter().chain(&sampler.deps) {
-            add(&sampler.table, columns);
-            let named = samplers
-                .iter()
-                .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
-            add(
-                named.map_or(parent.table.as_str(), |other| &other.table),
-                &parent.columns,
-            );
-        }
-    }
-    followed
+    let keys = foreign_keys.iter().flat_map(ReferenceEnd::of_foreign_key);
+    let declared = samplers.iter().flat_map(|sampler| {
+        sampler
+            .of
+            .iter()
+            .chain(&sampler.deps)
+            .flat_map(|(columns, parent)| {
+                let named = samplers
+                    .iter()
+                    .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
+                [
+                    ReferenceEnd {
+                        table: &sampler.table,
+                        columns,
+                    },
+                    ReferenceEnd {
+                        table: named.map_or(parent.table.as_str(), |other| &other.table),
+                        columns: &parent.columns,
+                    },
+                ]
+            })
+    });
+    followed_by(keys.chain(declared))
+        .into_iter()
+        .map(|(table, columns)| {
+            let columns = columns.into_iter().map(str::to_string).collect();
+            (table.to_string(), columns)
+        })
+        .collect()
 }
 
 /// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
