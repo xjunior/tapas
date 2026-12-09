@@ -103,10 +103,10 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 
 | Module | Role |
 | --- | --- |
-| `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. |
-| `since` | Parses `--since` and turns a `limit`'s `since` into a SQL condition. |
-| `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. |
-| `sql` | Builds the queries, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. It asks `Dialect` how each database spells a statement, and names no database itself. |
+| `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. `load.rs` finds, reads and merges the files. `file.rs` holds the shapes of a file and how serde reads them, and is private to the folder. `sampler.rs`, `limit.rs`, `columns.rs` and `rules.rs` hold the types the rest of tapas reads. |
+| `since` | Parses `--since`, and says whether a span leaves out rows of a sampler with a `limit.since`. |
+| `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. `build.rs` holds the `Plan`, with the planner's `Notes` on each sampler, and builds it in named steps. `references.rs` works out which references to follow, `cycles.rs` finds the cycles, `describe.rs` shows the plan and `warnings.rs` gives the tips. |
+| `sql` | Builds the queries with their `--since` condition and `LIMIT`, the `INSERT`s, the `UPDATE`s of an in-place sanitize and the fakes as SQL expressions, and the file's first and last lines, and writes values as literals. It asks `Dialect` how each database spells a statement, and names no database itself. |
 | `sanitize` | Works out what each table's sanitize rules do to its columns, and rewrites rows to match. |
 | `schema` | The source's base tables, with their columns, their types and what each type holds (`TypeFamily`), primary keys, foreign keys and estimated rows. Plain data, and the one snapshot the lint and `init` read. |
 | `advice/lint` | Turns a plan, a `schema` and the foreign keys into the `validate --source` warnings. |
@@ -150,12 +150,12 @@ touches only `db/`. When a file moves, or a new module does I/O, update their li
    sampler with no `limit` and no `of` takes no rows, so it never runs; its `deps` still count.
 2. Each `deps` reference, `table.column → parent.column`, becomes one extra sampler on the parent:
    `of: { parent.column: table.column }`. A reference over several columns stays one reference. A parent that already
-   takes every row gets none. Unless `--disable-foreign-keys` or `foreign_keys: false` says no, `run::foreign_keys`
+   takes every row gets none. Unless `--disable-foreign-keys` or `foreign_keys: false` says no, `Source::foreign_keys`
    first reads the source's foreign keys in one query. The plan starts from the tables the samplers and their `deps`
    name, adds the keys of each, and follows them to their parents until nothing new turns up. A key becomes a reference
    like a `deps` entry, unless a `deps` entry says the same.
 3. A sampler that adds nothing never runs. That is any unnamed sampler of a table where another sampler takes every
-   row. The plan marks it `redundant`, so it takes no rows, adds no `of` edge and doesn't make the table `dedupe`. Its
+   row. The plan notes it as `redundant`, so it takes no rows, adds no `of` edge and doesn't make the table `dedupe`. Its
    `deps` and `batch_rows` still count. A named sampler stays, since `of` children follow its own rows.
 4. Each `of` adds an edge from the parent table to the child. A named sampler stands for its table.
 5. Tarjan's algorithm groups the tables into strongly connected components. A component with several tables, or one
