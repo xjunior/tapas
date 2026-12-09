@@ -438,5 +438,9 @@ fn sessions(name: &str, running: Option<&str>) -> String {
     let running = running
         .map(|pattern| format!(" AND state = 'active' AND query LIKE '{pattern}'"))
         .unwrap_or_default();
-    format!("FROM pg_stat_activity WHERE datname = '{name}' AND pid <> pg_backend_pid(){running}")
+    // An autovacuum worker is in a database for a moment too, and is nobody's session.
+    format!(
+        "FROM pg_stat_activity WHERE datname = '{name}' AND backend_type = 'client backend' \
+         AND pid <> pg_backend_pid(){running}"
+    )
 }
