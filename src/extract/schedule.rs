@@ -7,47 +7,83 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::task::JoinSet;
+use tokio::task::{self, JoinSet};
 
 use super::Extraction;
 use super::query::{Chunk, run_query};
 use crate::config::Sampler;
 use crate::output::{Checkpoint, Message, OutputStopped};
-use crate::plan::{CycleId, SamplerId};
+use crate::plan::{CycleId, Plan, SamplerId};
 use crate::sql::{self, Allowed, Dep};
 
-/// Starts `task` on a task of its own in `running`, with its own handle on the run's state.
-fn spawn<T, Task>(
-    running: &mut JoinSet<Result<T>>,
-    context: &Arc<Extraction>,
-    task: impl FnOnce(Arc<Extraction>) -> Task,
-) where
-    T: Send + 'static,
-    Task: Future<Output = Result<T>> + Send + 'static,
-{
-    running.spawn(task(Arc::clone(context)));
+/// Tasks that each run one job, with the job each runs by its task's id, so a task that panics
+/// can say which sampler or cycle it ran.
+pub(super) struct Tasks<T> {
+    running: JoinSet<Result<T>>,
+    jobs: HashMap<task::Id, Job>,
 }
 
-/// Waits for the next task of `running` to finish, and returns what it did, or nothing once
-/// every task has finished. Fails if that task failed, or panicked, which `panicked` says.
-pub(super) async fn join_next<T: 'static>(
-    running: &mut JoinSet<Result<T>>,
-    panicked: &'static str,
-) -> Result<Option<T>> {
-    match running.join_next().await {
-        Some(finished) => Ok(Some(finished.context(panicked)??)),
-        None => Ok(None),
+impl<T> Default for Tasks<T> {
+    fn default() -> Self {
+        Self {
+            running: JoinSet::new(),
+            jobs: HashMap::new(),
+        }
     }
 }
 
-/// Waits for every task of `running` to finish, ignoring what each returns. Fails on the first that fails or panics, which
-/// `panicked` says.
-async fn join_all<T: 'static>(
-    mut running: JoinSet<Result<T>>,
-    panicked: &'static str,
-) -> Result<()> {
-    while join_next(&mut running, panicked).await?.is_some() {}
-    Ok(())
+impl<T: Send + 'static> Tasks<T> {
+    /// Starts `task`, which runs `job`, on a task of its own, with its own handle on the run's
+    /// state.
+    pub(super) fn spawn<Task>(
+        &mut self,
+        job: Job,
+        context: &Arc<Extraction>,
+        task: impl FnOnce(Arc<Extraction>) -> Task,
+    ) where
+        Task: Future<Output = Result<T>> + Send + 'static,
+    {
+        self.start(job, task(Arc::clone(context)));
+    }
+
+    /// Starts `task`, which runs `job`, on a task of its own.
+    fn start(&mut self, job: Job, task: impl Future<Output = Result<T>> + Send + 'static) {
+        let id = self.running.spawn(task).id();
+        self.jobs.insert(id, job);
+    }
+
+    /// Waits for the next task to finish, and returns what it did, or nothing once every task
+    /// has finished. Fails if that task failed, or panicked, naming its job from `plan`.
+    pub(super) async fn join_next(&mut self, plan: &Plan) -> Result<Option<T>> {
+        let Some(finished) = self.running.join_next_with_id().await else {
+            return Ok(None);
+        };
+        let (id, done) = match finished {
+            Ok(finished) => finished,
+            Err(error) => {
+                let job = self
+                    .jobs
+                    .remove(&error.id())
+                    .expect("every task's job is kept until it finishes");
+                let how = if error.is_panic() {
+                    "panicked"
+                } else {
+                    "was cancelled"
+                };
+                let name = job.name(plan);
+                return Err(anyhow::Error::new(error).context(format!("the task of {name} {how}")));
+            }
+        };
+        self.jobs.remove(&id);
+        done.map(Some)
+    }
+
+    /// Waits for every task to finish, ignoring what each returns. Fails on the first that fails
+    /// or panics, naming its job from `plan`.
+    async fn join_all(mut self, plan: &Plan) -> Result<()> {
+        while self.join_next(plan).await?.is_some() {}
+        Ok(())
+    }
 }
 
 /// Sends a checkpoint for the `finished` tables to the writer. When its queue is full, a task in
@@ -56,7 +92,7 @@ async fn join_all<T: 'static>(
 /// it returns.
 pub(super) fn send_checkpoint(
     context: &Arc<Extraction>,
-    running: &mut JoinSet<Result<Job>>,
+    running: &mut Tasks<Job>,
     finished: Vec<String>,
 ) -> Result<()> {
     match context
@@ -70,7 +106,7 @@ pub(super) fn send_checkpoint(
         }
         Err(TrySendError::Full(checkpoint)) => {
             context.report.commit_waiting();
-            spawn(running, context, |context| async move {
+            running.spawn(Job::Checkpoint, context, |context| async move {
                 let sent = context.outbox.queue.send(checkpoint).await;
                 context.report.commit_queued();
                 sent.map_err(|_| OutputStopped)?;
@@ -94,6 +130,17 @@ pub(super) enum Job {
     Checkpoint,
 }
 
+impl Job {
+    /// The job as an error names it, from `plan`: the sampler's origin, or the cycle's tables.
+    fn name(self, plan: &Plan) -> String {
+        match self {
+            Job::Sampler(index) => plan.sampler(index).origin.clone(),
+            Job::Cycle(cycle) => format!("cycle {}", plan.cycle(cycle).join(", ")),
+            Job::Checkpoint => "a checkpoint that waited for the writer".to_owned(),
+        }
+    }
+}
+
 /// Which samplers and cycles have a task, by index into `Plan::samplers` and `Plan::cycles`.
 #[derive(Debug, Clone)]
 pub(super) struct Started {
@@ -105,7 +152,7 @@ pub(super) fn start_ready(
     context: &Arc<Extraction>,
     done: &HashSet<&str>,
     started: &mut Started,
-    running: &mut JoinSet<Result<Job>>,
+    running: &mut Tasks<Job>,
 ) {
     let plan = &context.plan;
 
@@ -122,7 +169,7 @@ pub(super) fn start_ready(
             continue;
         }
         started.samplers[index.index()] = true;
-        spawn(running, context, move |context| async move {
+        running.spawn(Job::Sampler(index), context, move |context| async move {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
@@ -143,7 +190,7 @@ pub(super) fn start_ready(
             continue;
         }
         started.cycles[cycle.index()] = true;
-        spawn(running, context, move |context| async move {
+        running.spawn(Job::Cycle(cycle), context, move |context| async move {
             let _running = context
                 .report
                 .unit_started(format!("cycle {}", context.plan.cycle(cycle).join(", ")));
@@ -168,16 +215,16 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
     let (looping, seeds): (Vec<SamplerId>, Vec<SamplerId>) =
         samplers.into_iter().partition(|&index| plan.loops(index));
 
-    let mut running = JoinSet::new();
+    let mut running = Tasks::default();
     for index in seeds {
-        spawn(&mut running, context, move |context| async move {
+        running.spawn(Job::Sampler(index), context, move |context| async move {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
                 .with_context(|| context.plan.sampler(index).origin.clone())
         });
     }
-    join_all(running, "sampler task panicked").await?;
+    running.join_all(plan).await?;
 
     // Per looping sampler: how many values of its cycle dep it has already used.
     let mut cursors: HashMap<SamplerId, usize> = HashMap::new();
@@ -187,16 +234,16 @@ async fn run_cycle(context: &Arc<Extraction>, cycle: CycleId) -> Result<()> {
         let before = cycle_rows(context, members);
         context.report.round(&looping, round);
 
-        let mut running = JoinSet::new();
+        let mut running = Tasks::default();
         for &index in &looping {
             let deps = current_deps(context, index, Some(&mut cursors));
-            spawn(&mut running, context, move |context| async move {
+            running.spawn(Job::Sampler(index), context, move |context| async move {
                 run_sampler(&context, index, deps)
                     .await
                     .with_context(|| context.plan.sampler(index).origin.clone())
             });
         }
-        join_all(running, "sampler task panicked").await?;
+        running.join_all(plan).await?;
 
         let added = cycle_rows(context, members) - before;
         context.report.log(&format!(
@@ -345,17 +392,71 @@ async fn run_queries(
             .min(remaining);
         }
     } else {
-        let mut running = JoinSet::new();
+        // Each query's task names its sampler when it panics.
+        let mut running = Tasks::default();
         for (chunk, query) in queries.into_iter().enumerate() {
             let chunk = Chunk {
                 number: chunk,
                 of: total,
             };
-            spawn(&mut running, context, move |context| async move {
+            running.spawn(Job::Sampler(index), context, move |context| async move {
                 run_query(&context, index, chunk, query, None).await
             });
         }
-        join_all(running, "query task panicked").await?;
+        running.join_all(&context.plan).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+
+    #[tokio::test]
+    async fn a_task_that_panics_names_its_sampler_or_cycle() {
+        let config: Config = "samplers:\n  - table: users\n    limit: all\n"
+            .parse()
+            .expect("the config parses");
+        let plan = Plan::try_new(config, None).expect("the plan builds");
+        let sampler = SamplerId::new(0);
+        let mut tasks: Tasks<Job> = Tasks::default();
+        tasks.start(Job::Sampler(sampler), async { panic!("boom") });
+        let error = tasks.join_next(&plan).await.expect_err("the task panicked");
+        let message = format!("{error:#}");
+        assert!(
+            message.starts_with(&format!(
+                "the task of {} panicked",
+                plan.sampler(sampler).origin
+            )),
+            "names the sampler whose task panicked: {message}"
+        );
+        assert!(
+            message.contains("boom"),
+            "keeps the panic's message: {message}"
+        );
+
+        let cycle = CycleId::new(0);
+        assert_eq!(
+            Job::Cycle(cycle).name(&cyclic()),
+            "cycle a, b",
+            "a cycle is named by its tables"
+        );
+    }
+
+    /// A plan whose one cycle is tables `a` and `b`.
+    fn cyclic() -> Plan {
+        let config: Config = CYCLE.parse().expect("the config parses");
+        Plan::try_new(config, None).expect("the plan builds")
+    }
+
+    const CYCLE: &str = "
+samplers:
+  - table: a
+    limit: 10
+  - table: b
+    of: { a_id: a.id }
+  - table: a
+    of: { b_id: b.id }
+";
 }
