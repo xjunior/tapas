@@ -15,7 +15,8 @@ use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT};
 pub(crate) const SOURCE_NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// The error of a value the driver gave in a form the text protocol never sends, which the row
-/// loop can't write as a literal: a bug in tapas or the driver.
+/// loop can't write as a literal: a bug in tapas or the driver. The value is one of the row's, so
+/// [`without_values`] hides it.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnexpectedValue {
@@ -34,15 +35,16 @@ impl UnexpectedValue {
             column: column.to_string(),
         }
     }
+
+    /// What the error says, with `value` where the value goes.
+    fn text(&self, value: &str) -> String {
+        format!("unexpected value {value} in {}.{}", self.table, self.column)
+    }
 }
 
 impl Display for UnexpectedValue {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "unexpected value {} in {}.{}",
-            self.value, self.table, self.column
-        )
+        f.write_str(&self.text(&self.value))
     }
 }
 
@@ -84,8 +86,11 @@ fn cause_of_code(code: u16) -> Option<Cause> {
 }
 
 /// The text of `link` with the value it quotes hidden, when it's a server error that quotes one
-/// of the row's values.
+/// of the row's values, or the row loop's [`UnexpectedValue`].
 pub(crate) fn without_values(link: &(dyn StdError + 'static)) -> Option<String> {
+    if let Some(unexpected) = link.downcast_ref::<UnexpectedValue>() {
+        return Some(unexpected.text(HIDDEN));
+    }
     let error = link.downcast_ref::<mysql_async::ServerError>()?;
     let message = message_without_value(error.code, &error.message)?;
     Some(link.to_string().replacen(&error.message, &message, 1))
@@ -214,7 +219,28 @@ pub(crate) fn name_the_database(f: &mut Formatter<'_>) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::*;
+    use crate::report::{self, Values};
+
+    #[test]
+    fn a_value_the_row_loop_cannot_write_shows_only_with_debug() {
+        let unexpected = UnexpectedValue::new(&Value::Int(4111), "cards", "number");
+        let error = Err::<(), _>(unexpected)
+            .context("running SELECT * FROM `cards`")
+            .expect_err("it failed");
+        assert_eq!(
+            report::render(&error, Values::Hidden),
+            "Error: running SELECT * FROM `cards`\n\nCaused by:\n    unexpected value <hidden> \
+             in cards.number"
+        );
+        assert_eq!(
+            report::render(&error, Values::Shown),
+            "Error: running SELECT * FROM `cards`\n\nCaused by:\n    unexpected value Int(4111) \
+             in cards.number"
+        );
+    }
 
     #[test]
     fn server_codes_map_to_their_causes() {

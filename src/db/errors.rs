@@ -19,7 +19,7 @@ pub(crate) fn driver_cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
 }
 
 /// The text of `link` with the row values it quotes hidden, when it's one of a driver's errors
-/// that quotes them.
+/// that quotes them, or an error of a database's row loop about a value.
 pub(crate) fn driver_text_without_values(link: &(dyn StdError + 'static)) -> Option<String> {
     mysql::errors::without_values(link).or_else(|| postgres::errors::without_values(link))
 }

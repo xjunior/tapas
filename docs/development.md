@@ -293,7 +293,8 @@ each, and hints.
 - **Values.** A database's own message can quote the row's values, which may be what the sanitize rules hide.
   Unless the command's `--debug` asks for `report::Values::Shown`, `render` shows the text that each
   `db/<db>/errors.rs`'s `without_values` gives instead, with `<hidden>` for each value. A new code that quotes one
-  goes in that file's `message_without_value`.
+  goes in that file's `message_without_value`. An error of tapas's own that holds a row's value is a type there too,
+  as `UnexpectedValue` is, never text built with `bail!`, so `without_values` can hide it.
 - **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
   driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
   chain can't say: what the output kept, how long a source query waited for the target, how long the target sat
