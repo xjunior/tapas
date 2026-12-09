@@ -426,15 +426,6 @@ impl StdError for NoTables {}
 /// How long a wait or an idle spell must be before a hint blames it.
 pub(crate) const NOTABLE_WAIT: Duration = Duration::from_secs(10);
 
-/// Writes `duration` as `75s`, or `9m40s` past a minute.
-pub(crate) fn seconds(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        _ => format!("{}m{}s", seconds / 60, seconds % 60),
-    }
-}
-
 /// An error, and a note about it. It reads exactly as the error does, so a note changes nothing
 /// but the hints [`render`] adds.
 #[derive(Debug)]
@@ -597,11 +588,7 @@ pub struct ParsingUrl(pub Side);
 
 impl Display for ParsingUrl {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let flag = match self.0 {
-            Side::Source => "--source",
-            Side::Target => "--target",
-        };
-        write!(f, "parsing the {flag} URL")
+        write!(f, "parsing {} URL", self.0)
     }
 }
 
@@ -1570,7 +1557,7 @@ mod tests {
             anyhow!("URL parse error: invalid port number").context(ParsingUrl(Side::Source));
         assert_eq!(
             render(&error, Values::Hidden),
-            "Error: parsing the --source URL\n\nCaused by:\n    URL parse error: invalid port \
+            "Error: parsing the source URL\n\nCaused by:\n    URL parse error: invalid port \
              number\n\nhint: percent-encode special characters in the user and password (@ as \
              %40, / as %2F, # as %23, ? as %3F)"
         );
@@ -1769,7 +1756,7 @@ mod tests {
         assert!(waited(3599).contains("a proxy or load balancer"));
         assert_eq!(
             waited(3675),
-            "before this, the query waited 61m15s at once for the target to take its rows. MySQL \
+            "before this, the query waited 1h01m at once for the target to take its rows. MySQL \
              closes a connection whose client doesn't read for longer than net_write_timeout, \
              which tapas raises to an hour, so the slow side is likely the target. Lower \
              --connections so the target keeps up, or ask the source's DBA to raise the global \
@@ -1790,6 +1777,42 @@ mod tests {
              the target, or a proxy or load balancer idle timeout, shorter than that closes it; \
              ask the target's DBA to raise them"
         );
+    }
+
+    #[test]
+    fn a_hint_writes_a_duration_as_the_heartbeat_does() {
+        let five_minutes = Duration::from_secs(307);
+        let waited = Note::Waited(five_minutes);
+        let idle = Note::Idle(five_minutes);
+        let mysql = |side, step, note| hinted(Cause::ConnectionLost, side, step, &[note]).remove(0);
+        let postgres = |cause, side, step, note| {
+            let at = At {
+                side,
+                endpoint: Endpoint::parse("postgres://db2/shop").expect("the URL parses"),
+                step,
+            };
+            hints(Some(cause), Some(&at), &[note], false)[0].to_string()
+        };
+        for (hint, expected) in [
+            (
+                mysql(Side::Source, reading(), &waited),
+                "the query waited 5m07s at once",
+            ),
+            (
+                mysql(Side::Target, writing(), &idle),
+                "sat idle for 5m07s waiting",
+            ),
+            (
+                postgres(Cause::StatementTimeout, Side::Source, reading(), &waited),
+                "it had waited 5m07s at once",
+            ),
+            (
+                postgres(Cause::ConnectionLost, Side::Target, writing(), &idle),
+                "sat idle in its transaction for 5m07s waiting",
+            ),
+        ] {
+            assert!(hint.contains(expected), "{hint}");
+        }
     }
 
     #[test]

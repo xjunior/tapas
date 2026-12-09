@@ -52,15 +52,11 @@ impl Source {
     ///
     /// # Errors
     ///
-    /// Fails when the URL starts with neither `mysql://` nor `postgres://`, saying "the source
-    /// URL must start with ...", or "the --target URL ..." for the target `tapas sanitize` reads,
-    /// and when the URL doesn't parse.
+    /// Fails when the URL starts with neither `mysql://` nor `postgres://`, or doesn't parse. The
+    /// error names `side`, which is the target when `tapas sanitize` reads the database it
+    /// sanitizes.
     pub fn open(side: Side, url: &str, connections: usize) -> Result<Self> {
-        let what = match side {
-            Side::Source => "source",
-            Side::Target => "--target",
-        };
-        let dialect = dialect_of(url, what)?;
+        let dialect = dialect_of(url, side)?;
         let pools = Self::pools(dialect, url, connections).context(ParsingUrl(side))?;
         let endpoint = Endpoint::parse(url).context(ParsingUrl(side))?;
         Ok(Self {

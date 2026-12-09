@@ -1,15 +1,54 @@
 //! What the MySQL driver's errors mean, and the words of the hints that name MySQL's settings.
 
 use std::error::Error as StdError;
-use std::fmt::{self, Formatter};
+use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
+use mysql_async::Value;
+
 use crate::db::{Dialect, Side};
-use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT, seconds};
+use crate::duration;
+use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT};
 
 /// The least net_write_timeout tapas gives its source sessions, so a target slower than the
 /// server's default doesn't make it close a source query's connection.
 pub(crate) const SOURCE_NET_WRITE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// The error of a value the driver gave in a form the text protocol never sends, which the row
+/// loop can't write as a literal: a bug in tapas or the driver. The value is one of the row's, so
+/// [`without_values`] hides it.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnexpectedValue {
+    /// The value, as the driver's `Debug` writes it.
+    value: String,
+    table: String,
+    column: String,
+}
+
+impl UnexpectedValue {
+    /// The error of `value`, read from `column` of `table`.
+    pub(crate) fn new(value: &Value, table: &str, column: &str) -> Self {
+        Self {
+            value: format!("{value:?}"),
+            table: table.to_string(),
+            column: column.to_string(),
+        }
+    }
+
+    /// What the error says, with `value` where the value goes.
+    fn text(&self, value: &str) -> String {
+        format!("unexpected value {value} in {}.{}", self.table, self.column)
+    }
+}
+
+impl Display for UnexpectedValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text(&self.value))
+    }
+}
+
+impl StdError for UnexpectedValue {}
 
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
@@ -47,8 +86,11 @@ fn cause_of_code(code: u16) -> Option<Cause> {
 }
 
 /// The text of `link` with the value it quotes hidden, when it's a server error that quotes one
-/// of the row's values.
+/// of the row's values, or the row loop's [`UnexpectedValue`].
 pub(crate) fn without_values(link: &(dyn StdError + 'static)) -> Option<String> {
+    if let Some(unexpected) = link.downcast_ref::<UnexpectedValue>() {
+        return Some(unexpected.text(HIDDEN));
+    }
     let error = link.downcast_ref::<mysql_async::ServerError>()?;
     let message = message_without_value(error.code, &error.message)?;
     Some(link.to_string().replacen(&error.message, &message, 1))
@@ -120,7 +162,7 @@ pub(crate) fn source_waited(f: &mut Formatter<'_>, waited: Duration) -> fmt::Res
              which tapas raises to an hour, so the slow side is likely the target. Lower \
              --connections so the target keeps up, or ask the source's DBA to raise the global \
              net_write_timeout",
-            seconds(waited)
+            duration::format(waited)
         );
     }
     write!(
@@ -129,7 +171,7 @@ pub(crate) fn source_waited(f: &mut Formatter<'_>, waited: Duration) -> fmt::Res
          the source's net_write_timeout to an hour, so a proxy or load balancer between with a \
          shorter idle timeout likely closed the connection, and the slow side is the target. \
          Raise that idle timeout, or lower --connections so the target keeps up",
-        seconds(waited)
+        duration::format(waited)
     )
 }
 
@@ -140,7 +182,7 @@ pub(crate) fn target_idle(f: &mut Formatter<'_>, idle: Duration) -> fmt::Result 
         "the connection sat idle for {} waiting for the source's rows. A wait_timeout on \
          the target, or a proxy or load balancer idle timeout, shorter than that closes \
          it; ask the target's DBA to raise them",
-        seconds(idle)
+        duration::format(idle)
     )
 }
 
@@ -177,7 +219,28 @@ pub(crate) fn name_the_database(f: &mut Formatter<'_>) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context;
+
     use super::*;
+    use crate::report::{self, Values};
+
+    #[test]
+    fn a_value_the_row_loop_cannot_write_shows_only_with_debug() {
+        let unexpected = UnexpectedValue::new(&Value::Int(4111), "cards", "number");
+        let error = Err::<(), _>(unexpected)
+            .context("running SELECT * FROM `cards`")
+            .expect_err("it failed");
+        assert_eq!(
+            report::render(&error, Values::Hidden),
+            "Error: running SELECT * FROM `cards`\n\nCaused by:\n    unexpected value <hidden> \
+             in cards.number"
+        );
+        assert_eq!(
+            report::render(&error, Values::Shown),
+            "Error: running SELECT * FROM `cards`\n\nCaused by:\n    unexpected value Int(4111) \
+             in cards.number"
+        );
+    }
 
     #[test]
     fn server_codes_map_to_their_causes() {

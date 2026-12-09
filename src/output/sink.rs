@@ -65,13 +65,15 @@ pub enum Create {
 }
 
 /// When a target database commits what it was sent.
+///
+/// `tapas run --help` and `tapas sanitize --help` both show what each value says here, and their
+/// defaults differ, so the default is for each command's `--transaction` to name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Transaction {
     /// Once, when the whole run worked. A failure or Ctrl+C leaves the target as it was.
     Run,
     /// As each table finishes, and together for the tables of a dependency cycle. Once the run
-    /// fails, nothing more commits: the tables committed before stay and the rest rolls back. The
-    /// default, since a run-long transaction holds its locks for the whole run.
+    /// fails, nothing more commits: the tables committed before stay and the rest rolls back.
     Table,
 }
 

@@ -11,9 +11,9 @@ use ratatui::widgets::{Paragraph, Row, Table};
 use super::app::App;
 use super::format::thousands;
 use super::view::Report;
+use crate::duration;
 use crate::plan::SamplerId;
 use crate::progress::activity::{Busy, Commits, InFlight, Phase, QueryState, Work, Writer};
-use crate::progress::heartbeat::format_duration;
 
 /// From this many columns, Reads and Writes sit side by side; below it, one above the other.
 const SIDE_BY_SIDE: u16 = 120;
@@ -158,7 +158,7 @@ fn draw_reads(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
                 table_of(report, done.sampler),
                 done.chunk + 1,
                 done.of,
-                format_duration(done.took),
+                duration::format(done.took),
                 thousands(done.rows)
             )));
         }
@@ -191,19 +191,19 @@ fn writes_lines(report: &Report) -> Vec<Line<'static>> {
         }) => format!(
             "{} · running a statement for {}",
             table_of(report, sampler),
-            format_duration(running_for)
+            duration::format(running_for)
         ),
         Some(Busy {
             work: Work::Prepare,
             running_for,
         }) => format!(
             "making the tables ready for {}",
-            format_duration(running_for)
+            duration::format(running_for)
         ),
         Some(Busy {
             work: Work::Commit,
             running_for,
-        }) => format!("committing for {}", format_duration(running_for)),
+        }) => format!("committing for {}", duration::format(running_for)),
     };
     let full = writer.capacity > 0 && writer.waiting >= writer.capacity;
     let mut queue = format!(
@@ -252,7 +252,7 @@ fn commit_words(writer: &Writer) -> Option<String> {
         Commits::PerTable => Some(match writer.last_commit {
             Some(last) => format!(
                 "last one {} ago, took {}",
-                format_duration(last.ended_ago),
+                duration::format(last.ended_ago),
                 short_time(last.took)
             ),
             None => "none yet".to_string(),
@@ -261,13 +261,13 @@ fn commit_words(writer: &Writer) -> Option<String> {
 }
 
 /// Writes `duration` with a tenth of a second under ten seconds, which a commit often takes, and
-/// as [`format_duration`] does after that.
+/// as [`duration::format`] does after that.
 #[must_use]
 fn short_time(duration: Duration) -> String {
     if duration < Duration::from_secs(10) {
         format!("{:.1}s", duration.as_secs_f64())
     } else {
-        format_duration(duration)
+        duration::format(duration)
     }
 }
 
@@ -415,7 +415,7 @@ fn draw_queries(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
                     query.chunk + 1,
                     query.of
                 ),
-                format_duration(query.age),
+                duration::format(query.age),
                 received,
             ])
             .style(Style::new().fg(color)),

@@ -6,6 +6,7 @@ pub mod cli;
 pub mod command;
 pub(crate) mod config;
 pub mod db;
+pub(crate) mod duration;
 pub mod extract;
 pub(crate) mod interrupt;
 mod lock;
@@ -41,6 +42,7 @@ mod tests {
         "since.rs",
         "advice",
         "report.rs",
+        "duration.rs",
         "db/dialect.rs",
         "db/mysql/syntax.rs",
         "db/postgres/syntax.rs",

@@ -389,6 +389,9 @@ its sampler, its rows, its time once it had a connection, the wait for that conn
 
 Write it as `--debug=full`, with the equals sign, so tapas doesn't read a config path after `--debug` as its level.
 
+`tapas plan` and `tapas validate` read only the source and log no queries. Their `--debug` shows the values the source's
+own message quotes, and `--debug=full` does the same.
+
 `tapas sanitize --debug` shows only the values the database's own message quotes; a failed statement still names only
 its table and slice. `tapas init` takes no `--debug`, so its errors always hide them.
 
@@ -568,7 +571,7 @@ Prints every table in the order a run would take it, with the queries its sample
 | `--explain` | | With a MySQL `--source`, list the queries that would scan a whole table. See [`--explain`](#--explain). |
 | `--connections <N>` | `8` | The most connections for the forecast and `--explain`. |
 | `--disable-foreign-keys` | | See [`--disable-foreign-keys`](#--disable-foreign-keys). |
-| `--debug[=<LEVEL>]` | | See [`--debug`](#--debug). |
+| `--debug[=<LEVEL>]` | | Show the values the source quotes in an error. Both levels do the same here. See [`--debug`](#--debug). |
 
 Without `--source`, it doesn't connect. It writes the queries for MySQL, and says it couldn't read the foreign keys:
 
@@ -678,7 +681,7 @@ Checks that every config parses and plans without errors, and prints a summary.
 | `--source <URL>` | | Also compare the configs with the source's schema. Also `TAPAS_SOURCE_URL`. |
 | `--since <SPAN>` | | Plan with this window, as a run would. |
 | `--disable-foreign-keys` | | See [`--disable-foreign-keys`](#--disable-foreign-keys). |
-| `--debug[=<LEVEL>]` | | See [`--debug`](#--debug). |
+| `--debug[=<LEVEL>]` | | Show the values the source quotes in an error. Both levels do the same here. See [`--debug`](#--debug). |
 
 ```console
 $ tapas validate tapas.yml

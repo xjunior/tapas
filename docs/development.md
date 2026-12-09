@@ -110,6 +110,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `db` | Everything one database does differently, and nothing else; no other module names a database. `db/mysql/` and `db/postgres/` hold the same files: `connect.rs` (URLs and connections, Postgres over TLS when the server offers it), `pool.rs` (the source's reused connections, which give up connecting after `CONNECT_TIMEOUT`), `syntax.rs` (how it spells SQL, and what its type names mean as a `TypeFamily`), `rows.rs` (the row loop that streams a query's rows as SQL literals), `catalog.rs`, `session.rs` (running statements and writing rows) and `errors.rs` (what its errors mean, and the hints that name its settings). What both share is written once beside them: `timeouts.rs` holds how long tapas waits on a connection; `Dialect` picks a database's `Syntax`; `Source` opens the source's read-only connections, streams rows and reads the catalog; `Session` is the one connection a target and `tapas sanitize` run statements on; `Endpoint` says which side a database is on, and where it is without the URL's user and password. |
 | `interrupt` | Counts the Ctrl+C presses a run gets, and lets tasks wait for them. |
 | `lock` | Locks a mutex. No thread panics while it holds one, so a poisoned mutex is a bug. |
+| `duration` | Writes a length of time one way, as `45s`, `5m07s` or `1h02m`, for the heartbeat, the screen and the hints. |
 | `report` | Says where an error happened, prints it once with its causes, and adds the hints. See [Errors](#errors). |
 | `output` | Writes the sample: a SQL file on its own thread (`file.rs`), or a target database (`target.rs`), in one transaction or one per table (the default). `sink.rs` holds what both writers get and the `Sink` that picks one. `tables.rs` works out the statements that drop, create and truncate a target's tables for `--force-create`, `--create` and `--truncate`, and sends them before the first row; `db::Source` reads the definitions, and `sql` builds the statements. |
 | `progress/board` | Counts, per sampler, the queries finished and the rows returned and written, for a display to read. |
@@ -121,7 +122,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 | `cli` | Defines the subcommands and the options each takes, fills in `run` when none is given, and checks how the flags combine, such as `--explain` without `--source`. |
 | `main` | The binary: parses the arguments and hands them to `command::dispatch`. At exit it waits at most half a second for blocking work a failed run cut off, such as a hostname lookup, so Ctrl+C doesn't wait for the resolver. |
 
-The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `since`, `advice` and `report`, and in
+The pure modules, `config`, `plan`, `schema`, `sanitize`, `sql`, `since`, `advice`, `duration` and `report`, and in
 `db` the files `dialect.rs` and each `syntax.rs`, name no module that does I/O, no runtime and no driver, and await nothing, as [`design.md`](../.agents/rules/design.md) asks. `config`
 still reads its YAML files: plain file reads are allowed. `pure_modules_do_no_io`, a unit test in `lib.rs`, checks
 their code, without its `tests` module and its comment lines. It finds every name a path reaches at the crate's root,
@@ -292,7 +293,8 @@ each, and hints.
 - **Values.** A database's own message can quote the row's values, which may be what the sanitize rules hide.
   Unless the command's `--debug` asks for `report::Values::Shown`, `render` shows the text that each
   `db/<db>/errors.rs`'s `without_values` gives instead, with `<hidden>` for each value. A new code that quotes one
-  goes in that file's `message_without_value`.
+  goes in that file's `message_without_value`. An error of tapas's own that holds a row's value is a type there too,
+  as `UnexpectedValue` is, never text built with `bail!`, so `without_values` can hide it.
 - **Hints.** `report::hints` maps a recognised `Cause` (an io error kind, a MySQL code, a Postgres SQLSTATE, a few
   driver messages) and the step to `Hint` variants, at most two. A `Note`, added with `report::note`, adds what the
   chain can't say: what the output kept, how long a source query waited for the target, how long the target sat
