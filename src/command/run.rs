@@ -12,7 +12,7 @@ use crate::db::endpoint::dialect_of;
 use crate::db::identity::refuse_same_url;
 use crate::db::{Dialect, Side, Source};
 use crate::extract::{self, Options};
-use crate::interrupt::{CtrlC, Interrupt, Interrupted, STOPPED_WAITING};
+use crate::interrupt::{CtrlC, Interrupt, Interrupted, StoppedWaiting};
 use crate::output::tables::make_ready;
 use crate::output::{
     Create, Opened, Outcome, Output, OutputStopped, Sink, Transaction, WriterReport,
@@ -349,7 +349,7 @@ async fn finish_output(
     };
     tokio::select! {
         finished = sink.finish(outcome) => (finished.written, Some(finished.committed)),
-        () = interrupt.second() => (Err(anyhow!(STOPPED_WAITING)), None),
+        () = interrupt.second() => (Err(anyhow!(StoppedWaiting)), None),
     }
 }
 

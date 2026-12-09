@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
 use crate::db::{Dialect, Session, Side, Source};
-use crate::interrupt::{CtrlC, Interrupt, Interrupted, STOPPED_WAITING};
+use crate::interrupt::{self, CtrlC, Interrupt, Interrupted};
 use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
 use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::sanitize::in_place::{Mode, TableWork, groups, script, slicing_key, table_work};
@@ -94,7 +94,7 @@ pub async fn sanitize_command(
                     }
                     Ok(TransactionEnd::Abandoned) => {
                         let kept = Kept::Sanitized(progress(committed));
-                        return Err(interrupted(kept).context(STOPPED_WAITING));
+                        return Err(interrupt::stopped_waiting(Some(kept)));
                     }
                     Err(error) => {
                         return Err(report::note(error, Note::Sanitize(progress(committed))));
