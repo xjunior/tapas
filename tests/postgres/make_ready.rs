@@ -6,7 +6,8 @@ use tapas::Options;
 use tapas::output::{Create, Transaction};
 
 use super::scenarios::Database;
-use super::scenarios::make_ready::{self, count, finish, run};
+use super::scenarios::finish;
+use super::scenarios::make_ready::{self, run};
 use super::support::Postgres;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -102,8 +103,8 @@ async fn create_builds_the_missing_tables_with_identities_and_a_key() -> Result<
     // A second run finds the tables and carries on.
     run(&base, name, options).await?;
 
-    assert_eq!(count(&mut target, "users").await?, 2);
-    assert_eq!(count(&mut target, "orders").await?, 2);
+    assert_eq!(target.count("users").await?, 2);
+    assert_eq!(target.count("orders").await?, 2);
     let columns = target
         .rows(
             "SELECT column_name, data_type, is_nullable, is_identity \
@@ -136,7 +137,7 @@ async fn create_builds_the_missing_tables_with_identities_and_a_key() -> Result<
     target
         .execute("INSERT INTO orders (user_id, total) VALUES (1, 1)")
         .await?;
-    assert_eq!(count(&mut target, "orders").await?, 3);
+    assert_eq!(target.count("orders").await?, 3);
     finish::<Postgres>(&base, name).await
 }
 

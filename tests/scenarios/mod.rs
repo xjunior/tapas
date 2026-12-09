@@ -6,13 +6,20 @@
 
 pub mod board;
 mod database;
+pub mod errors;
+mod finish;
 pub mod forecast;
 pub mod init;
 pub mod lint;
 pub mod make_ready;
+pub mod rerun;
 pub mod sanitize_command;
 pub mod sanitize_fakes;
 mod tapas_command;
+pub mod target;
+mod wait_for;
 
 pub use database::{Database, Rows};
+pub use finish::finish;
 pub use tapas_command::tapas_command;
+pub use wait_for::wait_for;

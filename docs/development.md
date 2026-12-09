@@ -42,9 +42,10 @@ in the file of the code they test, in a `tests` module.
   driver.
 - `tests/mysql/` and `tests/postgres/` are one binary per database, so CI runs each against its own server. Each
   `support.rs` implements `Database` and holds that database's helpers. Each feature file runs every shared scenario
-  as a test of the same name, then holds the tests only that database can run. `tests/postgres/main.rs` also holds
-  Postgres tests not yet shared with MySQL's (end to end, target, errors, references, Ctrl-C and re-runs). They
-  depend on `tests/scenarios/` and their own driver.
+  as a test of the same name, then holds the tests only that database can run. Each `end_to_end.rs` samples the values
+  only its database stores, so they aren't shared. `tests/postgres/main.rs` also holds the reference and foreign key
+  tests not yet shared with MySQL's `composite.rs` and `foreign_keys.rs`. They depend on `tests/scenarios/` and
+  their own driver.
 
 To test a feature on both databases, write the scenario in `tests/scenarios/<feature>.rs` as
 `pub async fn <name><D: Database>()`, then add a test called `<name>` that runs it to `tests/mysql/<feature>.rs` and

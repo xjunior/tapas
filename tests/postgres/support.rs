@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ops::RangeInclusive;
-use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use tapas::db::Dialect;
-use tapas::{Config, Options, Output, Plan};
+use tapas::output::Conflict;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
 use super::scenarios::{Database, Rows};
@@ -55,6 +54,24 @@ INSERT INTO users (id, country_id, manager_id, "displayName", admin, token, sett
 INSERT INTO orders (user_id, total, placed_at)
   SELECT u, k * 9.5, now() - (u % 30) * interval '1 day'
   FROM generate_series(1, 300) u, generate_series(1, 3) k;
+"#;
+
+// Users 291-300 bring their managers 191-200, who bring 91-100.
+pub const SAMPLERS: &str = r#"
+samplers:
+  - table: countries
+    limit: all
+
+  - table: users
+    limit: all
+    where: id > 290
+    deps:
+      manager_id: users.id
+
+  - table: orders
+    limit: { since: placed_at }
+    of:
+      user_id: users.id
 "#;
 
 const URL: &str = "TAPAS_TEST_POSTGRES_URL";
@@ -170,40 +187,6 @@ pub async fn assert_references_hold(target: &Client) -> Result<()> {
     Ok(())
 }
 
-/// Polls `query` until it returns a number that `done` accepts. Fails after ten seconds.
-pub async fn wait_for(client: &Client, query: &str, done: impl Fn(u64) -> bool) -> Result<()> {
-    for _ in 0..200 {
-        if done(scalar(client, query).await?.parse()?) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    bail!("`{query}` never gave the number the test waits for")
-}
-
-/// Samples `samplers` of the first database into the second.
-pub async fn rerun(
-    base: &str,
-    databases: [&str; 2],
-    samplers: &str,
-    options: Options,
-) -> Result<BTreeMap<String, u64>> {
-    let config: Config = samplers.parse()?;
-    tapas::command::run(
-        Plan::try_new(config, None)?,
-        &format!("{base}/{}", databases[0]),
-        2,
-        &Output::Database(format!("{base}/{}", databases[1])),
-        options,
-    )
-    .await
-}
-
-/// The number of rows of `table`.
-pub async fn count(client: &Client, table: &str) -> Result<String> {
-    scalar(client, &format!("SELECT count(*) FROM {table}")).await
-}
-
 /// A connection to a database of the Postgres test server, for the scenarios both databases share.
 pub struct Postgres(Client);
 
@@ -227,6 +210,11 @@ impl Database for Postgres {
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
+    // tapas writes every id as the source has it, identity columns included.
+    const VALUES: &'static str = "OVERRIDING SYSTEM VALUE VALUES";
+    const ON_CONFLICT: &'static str = "ON CONFLICT";
+    const ADMIN_DATABASE: &'static str = "postgres";
+    const WRONG_PASSWORD: &'static str = "password authentication failed";
 
     fn url() -> Option<String> {
         url()
@@ -311,8 +299,79 @@ impl Database for Postgres {
         format!("generate_series(1, {count}) AS n (i)")
     }
 
-    fn sleep(seconds: u32) -> String {
+    fn sleep(seconds: f64) -> String {
         // pg_sleep returns void, which is not NULL.
         format!("pg_sleep({seconds}) IS NOT NULL")
     }
+
+    fn literal(number: i64) -> String {
+        // tapas sends every value as text, which Postgres casts to the column's type.
+        format!("'{number}'")
+    }
+
+    fn conflict_clause(on_conflict: Conflict, columns: &[&str]) -> String {
+        match on_conflict {
+            Conflict::Fail => ";".to_string(),
+            Conflict::Skip => "\nON CONFLICT DO NOTHING;".to_string(),
+            Conflict::Update => {
+                // The key stays as it is; every other column takes the sampled value.
+                let sets: Vec<String> = columns[1..]
+                    .iter()
+                    .map(|column| format!("\"{column}\" = EXCLUDED.\"{column}\""))
+                    .collect();
+                format!(
+                    "\nON CONFLICT (\"{}\") DO UPDATE SET {};",
+                    columns[0],
+                    sets.join(", ")
+                )
+            }
+        }
+    }
+
+    fn too_long(_column: &str, length: u32) -> String {
+        format!("value too long for type character varying({length})")
+    }
+
+    fn check_violated(name: &str) -> String {
+        format!("violates check constraint \"{name}\"")
+    }
+
+    fn unknown_target_column(table: &str, column: &str) -> String {
+        format!("column \"{column}\" of relation \"{table}\" does not exist")
+    }
+
+    fn lock_waits(name: &str) -> String {
+        format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = '{name}' \
+             AND wait_event_type = 'Lock'"
+        )
+    }
+
+    fn unknown_column(column: &str) -> String {
+        format!("column \"{column}\" does not exist")
+    }
+
+    fn sessions(name: &str, running: Option<&str>) -> String {
+        format!("SELECT count(*) {}", sessions(name, running))
+    }
+
+    async fn end_sessions(&mut self, name: &str, running: Option<&str>) -> Result<u64> {
+        let ended = self
+            .scalar(&format!(
+                "SELECT count(pg_terminate_backend(pid)) {}",
+                sessions(name, running)
+            ))
+            .await?;
+        Ok(ended.parse()?)
+    }
+}
+
+/// The `FROM` and `WHERE` of a query of the other sessions connected to the database `name`, only
+/// those running a statement `LIKE` `running` when it is given.
+fn sessions(name: &str, running: Option<&str>) -> String {
+    // `query` keeps an idle session's last statement, so `state` says whether it still runs.
+    let running = running
+        .map(|pattern| format!(" AND state = 'active' AND query LIKE '{pattern}'"))
+        .unwrap_or_default();
+    format!("FROM pg_stat_activity WHERE datname = '{name}' AND pid <> pg_backend_pid(){running}")
 }
