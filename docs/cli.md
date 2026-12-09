@@ -389,7 +389,8 @@ its sampler, its rows, its time once it had a connection, the wait for that conn
 
 Write it as `--debug=full`, with the equals sign, so tapas doesn't read a config path after `--debug` as its level.
 
-`tapas sanitize` and `tapas init` take no `--debug`, so their errors always hide the values.
+`tapas sanitize --debug` shows only the values the database's own message quotes; a failed statement still names only
+its table and slice. `tapas init` takes no `--debug`, so its errors always hide them.
 
 ### `--tui`
 
@@ -724,6 +725,7 @@ It is destructive, so it makes you say what to do with the SQL. Choose one of th
 | `--secret <TEXT>` | The text that fakes start from. Needed with `--yes`. Also read from `TAPAS_SANITIZE_SECRET`. |
 | `--transaction <run\|table>` | `run` (default) commits once, when every table worked, so a failure leaves the database as it was. `table` commits as each table finishes, so a failed run keeps the tables it finished and a re-run does the rest. |
 | `--slice-rows <N>` | Rows per `UPDATE` for a table with a whole-number primary key. Default 50000. |
+| `--debug` | Show the values the database quotes in an error, such as the key of a duplicate row. See [`--debug`](#--debug). |
 
 ```sh
 tapas sanitize tapas.yml --target mysql://root@qa-db/shop --dry-run | less          # read what it would do

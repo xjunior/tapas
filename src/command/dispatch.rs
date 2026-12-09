@@ -59,18 +59,16 @@ fn exit_code(error: &anyhow::Error) -> ExitCode {
 }
 
 /// Whether `command`'s errors show the values the databases quote: only with `--debug`, which
-/// `sanitize` and `init` don't take.
+/// `init` doesn't take.
 fn values_shown(command: &Command) -> Values {
     let debug = match command {
         Command::Run(RunArgs { shared, .. })
         | Command::Plan(PlanArgs { shared, .. })
-        | Command::Validate(ValidateArgs { shared, .. }) => shared.debug,
-        Command::Sanitize(_) | Command::Init(_) => None,
+        | Command::Validate(ValidateArgs { shared, .. }) => shared.debug.is_some(),
+        Command::Sanitize(args) => args.debug,
+        Command::Init(_) => false,
     };
-    match debug {
-        Some(DebugLevel::Values | DebugLevel::Full) => Values::Shown,
-        None => Values::Hidden,
-    }
+    if debug { Values::Shown } else { Values::Hidden }
 }
 
 /// Prints the starter config `tapas init` drafts, or says where it went and what to do with it.

@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::{env, fs, process};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use tapas::output::Transaction;
 use tapas::report::{Values, render};
@@ -426,6 +426,39 @@ pub async fn one_transaction_leaves_the_database_as_it_was_when_a_table_fails<D:
         "a_first was rolled back"
     );
     assert_eq!(db.count("SELECT COUNT(*) FROM _tapas_sanitized").await?, 0);
+    db.finish().await
+}
+
+pub async fn a_duplicate_key_shows_its_value_only_with_debug<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else { return Ok(()) };
+    let (db, rules) = failing::<D>(&base, "sanitize_debug").await?;
+    // The database's own message: from what it says about the duplicate key to the hint.
+    let reason = |debug: Option<&str>| -> Result<String> {
+        let output = tapas_command()
+            .args([
+                "sanitize", &rules, "--yes", "--secret", "k", "--target", &db.url,
+            ])
+            .args(debug)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        let start = stderr
+            .find(D::DUPLICATE_KEY)
+            .with_context(|| format!("b_unique refuses the duplicate key: {stderr}"))?;
+        let reason = &stderr[start..];
+        let end = reason.find("\n\n").unwrap_or(reason.len());
+        Ok(reason[..end].to_owned())
+    };
+    // Each run rolls back, so the second fails the same way.
+    let hidden = reason(None)?;
+    let shown = reason(Some("--debug"))?;
+    assert!(
+        !hidden.contains("same") && hidden.contains("<hidden>"),
+        "keeps the value out without --debug: {hidden}"
+    );
+    assert!(
+        shown.contains("same"),
+        "shows the duplicate value with --debug: {shown}"
+    );
     db.finish().await
 }
 
