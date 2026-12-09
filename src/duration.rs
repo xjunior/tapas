@@ -1,4 +1,5 @@
-//! How tapas writes a length of time, wherever one shows: the heartbeat and the screen.
+//! How tapas writes a length of time, wherever one shows: the heartbeat, the screen and the
+//! hints.
 
 use std::time::Duration;
 

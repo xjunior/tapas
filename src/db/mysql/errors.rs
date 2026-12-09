@@ -5,7 +5,8 @@ use std::fmt::{self, Formatter};
 use std::time::Duration;
 
 use crate::db::{Dialect, Side};
-use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT, seconds};
+use crate::duration;
+use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT};
 
 /// The least net_write_timeout tapas gives its source sessions, so a target slower than the
 /// server's default doesn't make it close a source query's connection.
@@ -120,7 +121,7 @@ pub(crate) fn source_waited(f: &mut Formatter<'_>, waited: Duration) -> fmt::Res
              which tapas raises to an hour, so the slow side is likely the target. Lower \
              --connections so the target keeps up, or ask the source's DBA to raise the global \
              net_write_timeout",
-            seconds(waited)
+            duration::format(waited)
         );
     }
     write!(
@@ -129,7 +130,7 @@ pub(crate) fn source_waited(f: &mut Formatter<'_>, waited: Duration) -> fmt::Res
          the source's net_write_timeout to an hour, so a proxy or load balancer between with a \
          shorter idle timeout likely closed the connection, and the slow side is the target. \
          Raise that idle timeout, or lower --connections so the target keeps up",
-        seconds(waited)
+        duration::format(waited)
     )
 }
 
@@ -140,7 +141,7 @@ pub(crate) fn target_idle(f: &mut Formatter<'_>, idle: Duration) -> fmt::Result 
         "the connection sat idle for {} waiting for the source's rows. A wait_timeout on \
          the target, or a proxy or load balancer idle timeout, shorter than that closes \
          it; ask the target's DBA to raise them",
-        seconds(idle)
+        duration::format(idle)
     )
 }
 

@@ -6,7 +6,8 @@ use std::fmt::{self, Formatter};
 use std::time::Duration;
 
 use crate::db::{Dialect, Side};
-use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT, seconds};
+use crate::duration;
+use crate::report::{Cause, HIDDEN, Hint, NOTABLE_WAIT};
 
 /// What `link`, one error of a chain, means when it's the driver's.
 pub(crate) fn cause(link: &(dyn StdError + 'static)) -> Option<Cause> {
@@ -128,7 +129,7 @@ pub(crate) fn timeout_after_waiting(f: &mut Formatter<'_>, waited: Duration) -> 
          at once for the target to take its rows: the slow side is likely the target. Raise \
          statement_timeout for tapas's user on the source, or lower --connections so the \
          target keeps up",
-        seconds(waited)
+        duration::format(waited)
     )
 }
 
@@ -140,7 +141,7 @@ pub(crate) fn target_idle(f: &mut Formatter<'_>, idle: Duration) -> fmt::Result 
          tapas turns off idle_in_transaction_session_timeout unless the --target URL sets it, \
          so a timeout there, or a proxy or load balancer idle timeout, shorter than that \
          closed it",
-        seconds(idle)
+        duration::format(idle)
     )
 }
 
