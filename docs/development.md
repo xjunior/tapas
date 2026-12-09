@@ -29,40 +29,31 @@ TAPAS_TEST_DATABASE_URL=mysql://root:tapas@127.0.0.1:3399 \
 docker rm -f tapas-mysql tapas-postgres
 ```
 
-The database tests live in two binaries, `tests/mysql` and `tests/postgres`, so CI can run each against its own
-database. `tests/cli.rs` runs the `tapas` binary without one. `tests/mysql/main.rs` only lists the MySQL modules, and
-`tests/mysql/support.rs` holds what they share: sampling a seeded database into an empty one, and a few queries.
+### Layout
 
-| Test | Covers |
-| --- | --- |
-| `mysql/end_to_end.rs` | Several samplers per table, limits across chunks, `--since`, and values that make the trip unchanged. |
-| `mysql/references.rs` | `deps` pulling in the rows it points at, whatever the parent's own filters. |
-| `mysql/foreign_keys.rs` | Reading foreign keys, following them like the `deps` that say the same, and turning them off with `--disable-foreign-keys` and `foreign_keys: false`. |
-| `mysql/composite.rs` | `of` and `deps` over several columns, where a user's id alone doesn't say which user it is. |
-| `mysql/reach.rs` | `limit` with `rows` and `since` together, and tables that only `deps` pull in. |
-| `mysql/full_children.rs` | A table that keeps every row pulls in only the parents its rows point at. |
-| `mysql/repeated_requests.rs` | Samplers that ask a table for the same values don't ask twice. |
-| `mysql/batch_rows.rs` | A table's own `batch_rows` sets how many rows go into one `INSERT`, whatever `--batch-rows` says. |
-| `mysql/max_rows.rs` | `--max-rows` stops a run that writes too much, and leaves nothing that looks like a sample. |
-| `mysql/target.rs` | Writing straight into a target database, refusing to write into the source, what errors show of a refused statement, a lost target, an `INSERT` over `max_allowed_packet` with and without `--debug`, and a source lost while it waited for the target. |
-| `mysql/errors.rs` | What errors show of a failed source query, with and without `--debug`, a source that drops the connection, and a wrong password that is hinted and never shown. |
-| `mysql/rerun.rs` | Running again onto a target that has the sample: `--on-conflict skip` and `update`, other errors still failing, `--debug` with the conflict clause, and the default `--transaction table` keeping the tables a failed run finished, with a cycle committing as one. |
-| `mysql/make_ready.rs` | `--truncate`, `--create` and `--force-create`: tables emptied through foreign keys, created when missing, replaced with the source's shape, tables outside the plan left alone, and a failed `--transaction run` rolling back the rows. It also generates a SQL file with each option and loads it into an empty database and into one with stale rows. `postgres/make_ready.rs` does the same on Postgres, where the tables are built from the catalogs. |
-| `mysql/dedupe.rs` | Rows that two samplers both pick are written once, with a single-column key, a composite key and no key. |
-| `mysql/cycles.rs` | A table that follows itself, two tables that follow each other, and named samplers. |
-| `mysql/board.rs` | The progress board of a run: every sampler ends done, its counts match the rows written, a cycle reports its rounds, and the activity shows a query while the source holds it. `postgres/board.rs` checks that the activity counts the rows the writer ran into a Postgres target and says when it commits. |
-| `mysql/scheduler.rs` | A writer that falls behind: waiting tables still start, every checkpoint still arrives after its statements, and a query or commit that waits for the writer says so until it catches up. |
-| `mysql/forecast.rs` | The size forecast `plan --source` works out from the source's statistics. `postgres/forecast.rs` does the same on Postgres. |
-| `mysql/explain.rs` | `plan --explain`: how the source says it would run each query. |
-| `mysql/lint.rs` | What the schema lint reads from the catalogs, as a user who can't `SELECT`, and the warnings `validate --source` and `plan --source` print, with `--strict`. |
-| `mysql/sanitize.rs` | Every kind of replacement, fakes that agree across tables and runs, and refusing rules that break references. |
-| `mysql/sanitize_fakes.rs` | The SQL a fake becomes: same value in any case, same secret, shapes such as a Luhn-valid card. `postgres/sanitize_fakes.rs` does the same on Postgres. |
-| `mysql/sanitize_command.rs` | `tapas sanitize`: in place with joins intact, the same secret, a script that makes what running in place makes, a dry run that changes nothing, a second run refused, one transaction against one per table, and refusing a reference or a missing table. Its errors name the target, the table and the statement, say what was committed, and say when the target has no tables. `postgres/sanitize_command.rs` covers Postgres. |
-| `mysql/init.rs` | `tapas init`: the draft passes `validate --strict --source` and runs, never overwrites without `--force`, prints to stdout without `-o`, and refuses a source with no tables. `postgres/init.rs` does the same on Postgres. |
-| `cli.rs` | What the command line refuses before it reads a config or connects, such as `--tui` without a terminal, and the default `run`. Also the printed error of a refused source, target or sanitize target, and of a SQL file in a missing folder. |
-| `postgres/main.rs` | Postgres: values of many types that make the trip unchanged, cycles, sequences, composite references, foreign keys, what a target user needs, and the same re-run and `--transaction table` cases as MySQL. Also the server's reason when it ends a source or target connection, and a `statement_timeout` after the source waited for the target. `postgres/lint.rs` does what `mysql/lint.rs` does, and skips partitions. |
+Each file directly in `tests/` is a test binary of its own, and so is each folder with a `main.rs`. Unit tests sit
+in the file of the code they test, in a `tests` module.
 
-Each one creates its own databases and drops them when it passes.
+- `tests/cli.rs` runs the `tapas` binary without a database: what the command line refuses before it connects, the
+  errors it prints, and that `docs/cli.md` lists every flag as `--help` describes it. It depends on the binary only.
+- `tests/scenarios/` holds the scenarios every database runs, one file per feature, each written once over the
+  `Database` trait in `database.rs`. It has no `main.rs`, so cargo builds no binary of it: `tests/mysql/main.rs` and
+  `tests/postgres/main.rs` include it with `#[path]`. It depends on `tapas`'s public API and `Database`, never on a
+  driver.
+- `tests/mysql/` and `tests/postgres/` are one binary per database, so CI runs each against its own server. Each
+  `support.rs` implements `Database` and holds that database's helpers. Each feature file runs every shared scenario
+  as a test of the same name, then holds the tests only that database can run. `tests/postgres/main.rs` also holds
+  Postgres tests not yet shared with MySQL's (end to end, target, errors, references, Ctrl-C and re-runs). They
+  depend on `tests/scenarios/` and their own driver.
+
+To test a feature on both databases, write the scenario in `tests/scenarios/<feature>.rs` as
+`pub async fn <name><D: Database>()`, then add a test called `<name>` that runs it to `tests/mysql/<feature>.rs` and
+`tests/postgres/<feature>.rs`. Where the databases differ, in a type, an error's words or a feature only one has, add
+it to `Database` rather than ask which database runs. A scenario only one database can run goes in that database's
+folder.
+
+Each test creates its own databases and drops them when it passes. Tests run at once, so a database, user or role
+needs a name no other test of the same binary uses.
 
 ### In CI
 
