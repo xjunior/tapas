@@ -20,7 +20,7 @@ glob = "0.3.4"
 hashbrown = { version = "0.17.2", default-features = false }
 mysql_async = { version = "0.37.1", default-features = false, features = ["default-rustls-ring"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
