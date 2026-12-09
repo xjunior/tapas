@@ -1,6 +1,7 @@
 //! What the MySQL tests share: the server's URL, and sampling a seeded database into an empty one.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::{env, fs, process};
 
 use anyhow::{Context, Result};
@@ -132,8 +133,12 @@ impl Sample {
 pub struct MySql(Conn);
 
 impl Database for MySql {
+    const SCHEME: &'static str = "mysql";
+    const QUOTE: char = '`';
     const DATETIME: &'static str = "DATETIME";
+    const DATETIME_WITH_ZONE: &'static str = "TIMESTAMP";
     const ANALYZE: &'static str = "ANALYZE TABLE";
+    const NO_TABLES_HINT: &'static str = "";
 
     fn url() -> Option<String> {
         url()
@@ -163,6 +168,11 @@ impl Database for MySql {
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.query_drop(sql).await?;
         Ok(())
+    }
+
+    fn estimates(rows: u64) -> RangeInclusive<u64> {
+        // InnoDB counts the rows of a sample of pages, so its estimate strays by a few percent.
+        rows * 9 / 10..=rows * 11 / 10
     }
 
     fn series(count: u32) -> String {

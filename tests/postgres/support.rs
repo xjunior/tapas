@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -206,8 +207,14 @@ pub async fn count(client: &Client, table: &str) -> Result<String> {
 pub struct Postgres(Client);
 
 impl Database for Postgres {
+    const SCHEME: &'static str = "postgres";
+    const QUOTE: char = '"';
     const DATETIME: &'static str = "timestamp";
+    const DATETIME_WITH_ZONE: &'static str = "timestamptz";
     const ANALYZE: &'static str = "ANALYZE";
+    const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
+                                          another schema, add ?options=-c%20search_path%3Dapp to \
+                                          the URL";
 
     fn url() -> Option<String> {
         url()
@@ -239,6 +246,11 @@ impl Database for Postgres {
     async fn execute(&mut self, sql: &str) -> Result<()> {
         self.0.batch_execute(sql).await?;
         Ok(())
+    }
+
+    fn estimates(rows: u64) -> RangeInclusive<u64> {
+        // ANALYZE reads every row of a table this small.
+        rows..=rows
     }
 
     fn series(count: u32) -> String {
