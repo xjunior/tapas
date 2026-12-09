@@ -79,7 +79,11 @@ fn a_sampler_beside_one_that_keeps_every_row_does_not_run() -> Result<()> {
         "samplers:\n  - table: users\n    limit: all\n  - table: users\n    where: admin = 1\n    \
              limit: all\n",
     )?;
-    assert_eq!(plan.tables["users"].samplers, [0], "only the full one runs");
+    assert_eq!(
+        plan.tables["users"].samplers,
+        [SamplerId::new(0)],
+        "only the full one runs"
+    );
     assert!(plan.notes[1].redundant);
     assert!(
         !plan.tables["users"].dedupe,
@@ -110,7 +114,7 @@ fn a_named_sampler_beside_a_full_one_still_runs() -> Result<()> {
     )?;
     assert_eq!(
         plan.tables["users"].samplers,
-        [0, 1],
+        [SamplerId::new(0), SamplerId::new(1)],
         "phones follow its rows"
     );
     assert!(!plan.notes[1].redundant);
@@ -123,9 +127,12 @@ fn a_limit_with_since_makes_others_redundant_only_when_since_is_ever() -> Result
                     limit: 5\n";
     assert_eq!(
         plan_since(yaml, "2 weeks")?.tables["users"].samplers,
-        [0, 1]
+        [SamplerId::new(0), SamplerId::new(1)]
     );
-    assert_eq!(plan_since(yaml, "ever")?.tables["users"].samplers, [0]);
+    assert_eq!(
+        plan_since(yaml, "ever")?.tables["users"].samplers,
+        [SamplerId::new(0)]
+    );
     Ok(())
 }
 
@@ -228,15 +235,17 @@ samplers:
 #[test]
 fn applies_since_to_samplers_with_a_since_limit() -> Result<()> {
     let plan = plan_since(TIMED, "2 weeks")?;
-    assert_eq!(plan.time_filter(0, Dialect::MySql), None);
+    assert_eq!(plan.time_filter(SamplerId::new(0), Dialect::MySql), None);
     assert_eq!(
-        plan.time_filter(1, Dialect::MySql).as_deref(),
+        plan.time_filter(SamplerId::new(1), Dialect::MySql)
+            .as_deref(),
         Some(
             "(`created_at` >= CURDATE() - INTERVAL 2 WEEK OR `updated_at` >= CURDATE() - INTERVAL 2 WEEK)"
         )
     );
     assert_eq!(
-        plan.time_filter(2, Dialect::MySql).as_deref(),
+        plan.time_filter(SamplerId::new(2), Dialect::MySql)
+            .as_deref(),
         Some("`created_at` >= CURDATE() - INTERVAL 2 WEEK")
     );
     plan.check_since()
@@ -272,7 +281,7 @@ fn a_time_limited_table_is_not_full() -> Result<()> {
 fn since_ever_keeps_every_row() -> Result<()> {
     let plan = plan_since(TIMED, "ever")?;
     let filters: Vec<Option<String>> = (0..plan.samplers.len())
-        .map(|index| plan.time_filter(index, Dialect::MySql))
+        .map(|index| plan.time_filter(SamplerId::new(index), Dialect::MySql))
         .collect();
     assert!(
         filters.iter().all(|filter| filter.is_none()),
@@ -615,8 +624,8 @@ fn groups_tables_that_depend_on_each_other() -> Result<()> {
     let plan = plan_since(PROJECTS, "2 weeks")?;
 
     assert_eq!(plan.cycles, [["project_tasks", "projects"]]);
-    assert_eq!(plan.tables["projects"].cycle, Some(0));
-    assert_eq!(plan.tables["project_tasks"].cycle, Some(0));
+    assert_eq!(plan.tables["projects"].cycle, Some(CycleId::new(0)));
+    assert_eq!(plan.tables["project_tasks"].cycle, Some(CycleId::new(0)));
     assert_eq!(plan.tables["users"].cycle, None);
     assert!(
         plan.tables["project_tasks"].dedupe,
@@ -640,18 +649,24 @@ fn groups_tables_that_depend_on_each_other() -> Result<()> {
 #[test]
 fn knows_which_samplers_run_in_rounds() -> Result<()> {
     let plan = plan_since(PROJECTS, "2 weeks")?;
-    assert!(!plan.loops(1), "the timed project_tasks sampler is a seed");
     assert!(
-        plan.loops(2),
+        !plan.loops(SamplerId::new(1)),
+        "the timed project_tasks sampler is a seed"
+    );
+    assert!(
+        plan.loops(SamplerId::new(2)),
         "projects depends on project_tasks in its cycle"
     );
     assert!(
-        plan.loops(3),
+        plan.loops(SamplerId::new(3)),
         "project_tasks depends on projects in its cycle"
     );
-    assert!(!plan.loops(4), "task_notes isn't in the cycle");
+    assert!(
+        !plan.loops(SamplerId::new(4)),
+        "task_notes isn't in the cycle"
+    );
     assert_eq!(
-        plan.cycle_deps(5),
+        plan.cycle_deps(SamplerId::new(5)),
         [&Columns::from("id")],
         "users.id is outside the cycle"
     );
@@ -666,7 +681,10 @@ fn a_cycle_needs_no_rounds_when_since_keeps_everything() -> Result<()> {
         plan.tables["project_tasks"].full,
         "--since ever makes the timed project_tasks sampler keep every row"
     );
-    assert!(!plan.loops(2), "projects' only cycle dep allows any value");
+    assert!(
+        !plan.loops(SamplerId::new(2)),
+        "projects' only cycle dep allows any value"
+    );
     assert!(
         plan.notes[3].redundant,
         "project_tasks keeps every row, so the sampler that follows projects adds nothing"
@@ -688,9 +706,12 @@ samplers:
 "#,
     )?;
     assert_eq!(plan.cycles, [["employees"]]);
-    assert!(!plan.loops(0), "the first sampler has no deps");
     assert!(
-        plan.loops(1),
+        !plan.loops(SamplerId::new(0)),
+        "the first sampler has no deps"
+    );
+    assert!(
+        plan.loops(SamplerId::new(1)),
         "managers of extracted employees are extracted in rounds"
     );
     Ok(())
@@ -712,7 +733,7 @@ samplers:
     )?;
     assert_eq!(plan.cycles, [["categories"]]);
     assert!(
-        !plan.loops(1),
+        !plan.loops(SamplerId::new(1)),
         "every category is extracted, so any parent_id is fine"
     );
     Ok(())
@@ -768,7 +789,7 @@ samplers:
 #[test]
 fn deps_can_name_a_sampler() -> Result<()> {
     let plan = plan_since(WRITE_OFFS, "2 weeks")?;
-    assert_eq!(plan.named["recent_write_offs"], 1);
+    assert_eq!(plan.named["recent_write_offs"], SamplerId::new(1));
     assert_eq!(
         plan.named_keep["recent_write_offs"],
         BTreeSet::from([Columns::from("project_id")])
@@ -791,7 +812,7 @@ fn deps_can_name_a_sampler() -> Result<()> {
     let parent = &plan.samplers[2].of[&Columns::from("id")];
     assert_eq!(plan.parent_table(parent), "written_off_projects");
     assert!(
-        !plan.allows_any(2, parent),
+        !plan.allows_any(SamplerId::new(2), parent),
         "recent_write_offs only keeps recent rows"
     );
     let described = plan.describe(Dialect::MySql);
@@ -829,7 +850,10 @@ fn an_of_on_a_full_parent_still_needs_no_values() -> Result<()> {
 fn a_named_sampler_that_keeps_everything_allows_any_value() -> Result<()> {
     let plan = plan_since(WRITE_OFFS, "ever")?;
     assert!(
-        plan.allows_any(2, &plan.samplers[2].of[&Columns::from("id")]),
+        plan.allows_any(
+            SamplerId::new(2),
+            &plan.samplers[2].of[&Columns::from("id")]
+        ),
         "--since ever makes recent_write_offs keep every row"
     );
     Ok(())
@@ -882,7 +906,7 @@ samplers:
     let composite = Columns::new(vec!["tenant_id".to_string(), "id".to_string()]);
     let child = Columns::new(vec!["tenant_id".to_string(), "user_id".to_string()]);
 
-    let pulled = &plan.samplers[plan.tables["users"].samplers[0]];
+    let pulled = plan.sampler(plan.tables["users"].samplers[0]);
     assert_eq!(
         pulled.origin,
         "pulled in by memberships.(tenant_id, user_id)"
@@ -956,7 +980,7 @@ fn pulls_of<'a>(plan: &'a Plan, table: &str) -> Vec<&'a str> {
     plan.tables[table]
         .samplers
         .iter()
-        .map(|&index| plan.samplers[index].origin.as_str())
+        .map(|&index| plan.sampler(index).origin.as_str())
         .collect()
 }
 
@@ -1081,7 +1105,7 @@ fn a_composite_foreign_key_is_a_composite_dep() -> Result<()> {
         &keys,
     )?;
 
-    let pulled = &plan.samplers[plan.tables["users"].samplers[0]];
+    let pulled = plan.sampler(plan.tables["users"].samplers[0]);
     assert_eq!(
         pulled.origin,
         "pulled in by foreign key memberships_user_fk"
@@ -1167,7 +1191,7 @@ fn deps_pull_in_the_rows_they_point_at() -> Result<()> {
     let users: Vec<&Sampler> = plan.tables["users"]
         .samplers
         .iter()
-        .map(|&index| &plan.samplers[index])
+        .map(|&index| plan.sampler(index))
         .collect();
     assert_eq!(users.len(), 2);
     assert_eq!(users[0].filter.as_deref(), Some("age > 25"));
@@ -1183,7 +1207,7 @@ fn deps_pull_in_the_rows_they_point_at() -> Result<()> {
 
     // orders: only its time window; it runs before the users it points at.
     let orders_index = plan.tables["orders"].samplers[0];
-    let orders = &plan.samplers[orders_index];
+    let orders = plan.sampler(orders_index);
     assert!(
         orders.of.is_empty(),
         "deps don't narrow the orders sampler: {:?}",
@@ -1248,7 +1272,7 @@ fn a_sampler_with_only_deps_takes_no_rows_but_its_deps_still_pull() -> Result<()
         1,
         "only the sampler pulled in by orders.invoice_id runs"
     );
-    let pulled = &plan.samplers[plan.tables["invoices"].samplers[0]];
+    let pulled = plan.sampler(plan.tables["invoices"].samplers[0]);
     assert_eq!(pulled.origin, "pulled in by orders.invoice_id");
     assert!(
         !plan.tables["invoices"].full,
@@ -1257,7 +1281,7 @@ fn a_sampler_with_only_deps_takes_no_rows_but_its_deps_still_pull() -> Result<()
     // Those invoices bring their customers.
     assert_eq!(plan.tables["customers"].samplers.len(), 1);
     assert_eq!(
-        plan.samplers[plan.tables["customers"].samplers[0]].origin,
+        plan.sampler(plan.tables["customers"].samplers[0]).origin,
         "pulled in by invoices.customer_id"
     );
     Ok(())
@@ -1323,7 +1347,10 @@ fn since_limits_are_fine_in_a_cycle_but_row_caps_are_not() -> Result<()> {
     };
 
     let planned = cycle("{ since: updated_at }")?;
-    assert!(planned.loops(1), "the second sampler runs in rounds");
+    assert!(
+        planned.loops(SamplerId::new(1)),
+        "the second sampler runs in rounds"
+    );
     let error =
         cycle("{ rows: 5, since: updated_at }").expect_err("a row cap can't hold across rounds");
     assert!(
@@ -1340,7 +1367,7 @@ fn deps_on_a_table_that_points_at_itself_form_a_cycle() -> Result<()> {
     )?;
     assert_eq!(plan.cycles, [["employees"]]);
     assert!(
-        plan.loops(1),
+        plan.loops(SamplerId::new(1)),
         "the pull follows managers of pulled managers"
     );
     Ok(())

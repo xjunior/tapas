@@ -143,6 +143,7 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
+    use crate::plan::{CycleId, SamplerId};
     use crate::progress::activity::{
         Busy, Commits, Finished, InFlight, LastCommit, Phase, QueryState, Work, Writer,
     };
@@ -164,7 +165,7 @@ mod tests {
     fn table(name: &str, samplers: &[usize], parents: &[&str], children: &[&str]) -> TableInfo {
         TableInfo {
             name: name.to_string(),
-            samplers: samplers.to_vec(),
+            samplers: samplers.iter().copied().map(SamplerId::new).collect(),
             parents: parents.iter().map(|name| (*name).to_string()).collect(),
             children: children.iter().map(|name| (*name).to_string()).collect(),
             cycle: None,
@@ -217,8 +218,8 @@ mod tests {
     /// Like `run`, but orders and invoices follow each other in one cycle.
     fn run_with_cycle() -> (Model, Vec<SamplerProgress>) {
         let (mut model, progress) = run();
-        model.tables[1].cycle = Some(0);
-        model.tables[2].cycle = Some(0);
+        model.tables[1].cycle = Some(CycleId::new(0));
+        model.tables[2].cycle = Some(CycleId::new(0));
         model.cycles = vec![vec!["orders".to_string(), "invoices".to_string()]];
         (model, progress)
     }
@@ -526,7 +527,7 @@ mod tests {
         rows: u64,
     ) -> InFlight {
         InFlight {
-            sampler,
+            sampler: SamplerId::new(sampler),
             chunk,
             of,
             state,
@@ -730,7 +731,9 @@ mod tests {
                 capacity: 256,
                 written: 9,
                 busy: Some(Busy {
-                    work: Work::Statement { sampler: 1 },
+                    work: Work::Statement {
+                        sampler: SamplerId::new(1),
+                    },
                     running_for: Duration::from_secs(40),
                 }),
                 ..Writer::default()
@@ -792,7 +795,9 @@ mod tests {
             line_with(&text, "Now").to_string()
         };
         let statement = now(Some(Busy {
-            work: Work::Statement { sampler: 2 },
+            work: Work::Statement {
+                sampler: SamplerId::new(2),
+            },
             running_for: Duration::from_secs(3),
         }));
         assert!(
@@ -908,7 +913,7 @@ mod tests {
                 .map(|chunk| flight(1, chunk, 8, QueryState::Running, 5, 100))
                 .collect(),
             slowest: vec![Finished {
-                sampler: 3,
+                sampler: SamplerId::new(3),
                 chunk: 0,
                 of: 2,
                 took: Duration::from_secs(540),
@@ -1014,14 +1019,14 @@ mod tests {
             finished: 3,
             slowest: vec![
                 Finished {
-                    sampler: 3,
+                    sampler: SamplerId::new(3),
                     chunk: 0,
                     of: 2,
                     took: Duration::from_secs(540),
                     rows: 12,
                 },
                 Finished {
-                    sampler: 0,
+                    sampler: SamplerId::new(0),
                     chunk: 1,
                     of: 2,
                     took: Duration::from_secs(7),

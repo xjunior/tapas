@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, bail};
 
 use super::build::{Notes, Plan};
+use super::sampler_id::SamplerId;
 use crate::config::{ColumnRef, Columns, Sampler};
 use crate::schema::ForeignKey;
 use crate::since::Since;
@@ -15,7 +16,7 @@ impl Plan {
     #[must_use]
     pub fn parent_table<'a>(&'a self, parent: &'a ColumnRef) -> &'a str {
         match self.named.get(&parent.table) {
-            Some(&index) => &self.samplers[index].table,
+            Some(&index) => &self.sampler(index).table,
             None => &parent.table,
         }
     }
@@ -29,12 +30,12 @@ impl Plan {
     /// Panics if `index` isn't a sampler of this plan, or `parent` names neither a table nor a
     /// named sampler of it.
     #[must_use]
-    pub fn allows_any(&self, index: usize, parent: &ColumnRef) -> bool {
-        if self.notes[index].pulled_in {
+    pub fn allows_any(&self, index: SamplerId, parent: &ColumnRef) -> bool {
+        if self.notes[index.index()].pulled_in {
             return false;
         }
         match self.named.get(&parent.table) {
-            Some(&index) => keeps_every_row(&self.samplers[index], self.since),
+            Some(&index) => keeps_every_row(self.sampler(index), self.since),
             None => self.tables[&parent.table].full,
         }
     }
@@ -50,7 +51,7 @@ impl Plan {
         };
         columns.extend(plan.keep.iter().flat_map(Columns::iter).map(String::as_str));
         for &index in &plan.samplers {
-            let sampler = &self.samplers[index];
+            let sampler = self.sampler(index);
             columns.extend(
                 sampler
                     .of

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::activity::Activity;
+use crate::plan::SamplerId;
 
 /// Where a sampler is in its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +104,8 @@ impl Board {
     }
 
     /// Marks sampler `index` as running its `queries` queries, taking at most `row_cap` rows.
-    pub fn start(&self, index: usize, queries: usize, row_cap: Option<u64>) {
-        let counters = &self.samplers[index];
+    pub fn start(&self, index: SamplerId, queries: usize, row_cap: Option<u64>) {
+        let counters = &self.samplers[index.index()];
         counters.queries.store(queries as u64, Ordering::Relaxed);
         counters
             .row_cap
@@ -114,28 +115,32 @@ impl Board {
     }
 
     /// Counts one finished query of sampler `index`.
-    pub fn query_done(&self, index: usize) {
-        self.samplers[index]
+    pub fn query_done(&self, index: SamplerId) {
+        self.samplers[index.index()]
             .queries_done
             .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Counts a batch of sampler `index`: the rows its queries `returned`, and how many of them
     /// were `written`, once the rows the table already had are dropped.
-    pub fn wrote(&self, index: usize, returned: u64, written: u64) {
-        let counters = &self.samplers[index];
+    pub fn wrote(&self, index: SamplerId, returned: u64, written: u64) {
+        let counters = &self.samplers[index.index()];
         counters.returned.fetch_add(returned, Ordering::Relaxed);
         counters.written.fetch_add(written, Ordering::Relaxed);
     }
 
     /// Records that sampler `index` is on round `round` of its cycle.
-    pub fn round(&self, index: usize, round: u32) {
-        self.samplers[index].round.store(round, Ordering::Relaxed);
+    pub fn round(&self, index: SamplerId, round: u32) {
+        self.samplers[index.index()]
+            .round
+            .store(round, Ordering::Relaxed);
     }
 
     /// Marks sampler `index` as done.
-    pub fn finish(&self, index: usize) {
-        self.samplers[index].state.store(2, Ordering::Relaxed);
+    pub fn finish(&self, index: SamplerId) {
+        self.samplers[index.index()]
+            .state
+            .store(2, Ordering::Relaxed);
     }
 
     /// Returns every sampler's progress right now.
@@ -218,7 +223,7 @@ pub struct Summary {
 impl Summary {
     /// Sums up the samplers at `indices` of `snapshot`.
     #[must_use]
-    pub fn of(snapshot: &[SamplerProgress], indices: &[usize]) -> Self {
+    pub fn of(snapshot: &[SamplerProgress], indices: &[SamplerId]) -> Self {
         let mut summary = Self {
             fraction: None,
             samplers: indices.len(),
@@ -229,7 +234,7 @@ impl Summary {
         };
         let mut sum = 0.0;
         for &index in indices {
-            let sampler = &snapshot[index];
+            let sampler = &snapshot[index.index()];
             sum += sampler.fraction();
             summary.returned += sampler.returned;
             summary.written += sampler.written;
@@ -327,12 +332,15 @@ mod tests {
         let third = progress(State::Waiting, 0, 0);
         let snapshot = [first, second, third];
 
-        let table = Summary::of(&snapshot, &[0, 1]);
+        let table = Summary::of(&snapshot, &[SamplerId::new(0), SamplerId::new(1)]);
         assert_eq!(table.fraction, Some(0.625), "(1.0 + 0.25) / 2");
         assert_eq!((table.samplers, table.done, table.running), (2, 1, 1));
         assert_eq!((table.returned, table.written), (15, 13));
 
-        let total = Summary::of(&snapshot, &[0, 1, 2]);
+        let total = Summary::of(
+            &snapshot,
+            &[SamplerId::new(0), SamplerId::new(1), SamplerId::new(2)],
+        );
         assert_eq!(total.fraction, Some((1.0 + 0.25 + 0.0) / 3.0));
     }
 
@@ -364,10 +372,10 @@ mod tests {
         let board = Board::new_with_samplers(2);
         assert_eq!(board.snapshot()[0].state, State::Waiting);
 
-        board.start(0, 3, Some(500));
-        board.query_done(0);
-        board.wrote(0, 100, 90);
-        board.round(0, 2);
+        board.start(SamplerId::new(0), 3, Some(500));
+        board.query_done(SamplerId::new(0));
+        board.wrote(SamplerId::new(0), 100, 90);
+        board.round(SamplerId::new(0), 2);
         let seen = board.snapshot();
         assert_eq!(
             seen[0],
@@ -387,7 +395,7 @@ mod tests {
             "other samplers are untouched"
         );
 
-        board.finish(0);
+        board.finish(SamplerId::new(0));
         assert_eq!(board.snapshot()[0].state, State::Done);
     }
 }

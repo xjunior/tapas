@@ -9,6 +9,7 @@ use super::batch::Batcher;
 use super::cap::RowCapExceeded;
 use super::{Shared, log};
 use crate::db::source::Queried;
+use crate::plan::SamplerId;
 use crate::report::{self, Note};
 use crate::sql;
 
@@ -16,7 +17,7 @@ use crate::sql;
 /// Returns the number of rows it returned.
 pub(super) async fn run_query(
     context: &Shared,
-    index: usize,
+    index: SamplerId,
     chunk: Chunk,
     mut query: Vec<u8>,
     limit: Option<u64>,
@@ -28,7 +29,7 @@ pub(super) async fn run_query(
         .board
         .as_ref()
         .map(|board| board.activity().begin_query(index, chunk.number, chunk.of));
-    let table = context.plan.samplers[index].table.as_str();
+    let table = context.plan.sampler(index).table.as_str();
     let writer_wait = WriterWait::default();
     let batcher = context
         .source
@@ -69,7 +70,7 @@ pub(super) async fn run_query(
     if context.options.log_queries
         && let Ok(rows) = &ran
     {
-        let origin = &context.plan.samplers[index].origin;
+        let origin = &context.plan.sampler(index).origin;
         let timing = Timing {
             total: started.elapsed().as_secs_f64(),
             waited: waited.as_secs_f64(),
@@ -157,7 +158,7 @@ pub(super) fn query_line(
 
 /// A query of sampler `index` as its errors show it: in full with `debug`, or else as its
 /// outline, which writes each list of values as the column they come from.
-fn shown_query(context: &Shared, index: usize, query: &[u8], limit: Option<u64>) -> String {
+fn shown_query(context: &Shared, index: SamplerId, query: &[u8], limit: Option<u64>) -> String {
     if context.options.debug {
         return String::from_utf8_lossy(query).into_owned();
     }

@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 
 use super::cycles::components;
 use super::references::{keeps_every_row, mark_redundant, pull_referenced_rows};
+use super::sampler_id::{CycleId, SamplerId};
 use crate::config::{Columns, Config, Sampler, Sanitize};
 use crate::db::Dialect;
 use crate::schema::ForeignKey;
@@ -15,8 +16,8 @@ use crate::sql;
 /// Holds what the extraction needs to know about one table.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TablePlan {
-    /// The table's samplers, as indexes into `Plan::samplers`.
-    pub samplers: Vec<usize>,
+    /// The table's samplers.
+    pub samplers: Vec<SamplerId>,
     /// Tables whose rows this table's samplers filter on.
     pub parents: BTreeSet<String>,
     /// Tables that filter on this table's rows.
@@ -27,8 +28,8 @@ pub struct TablePlan {
     pub full: bool,
     /// The same row can come back twice: the table has several samplers, or is in a cycle.
     pub dedupe: bool,
-    /// Index into `Plan::cycles` when this table depends on itself, directly or through others.
-    pub cycle: Option<usize>,
+    /// The table's cycle, when it depends on itself, directly or through others.
+    pub cycle: Option<CycleId>,
     /// The most rows in one INSERT for this table, when a sampler of it says so. Without one,
     /// `--batch-rows` applies.
     pub batch_rows: Option<usize>,
@@ -58,8 +59,8 @@ pub struct Plan {
     pub order: Vec<String>,
     /// Groups of tables that depend on each other. They're extracted together, in rounds.
     pub cycles: Vec<Vec<String>>,
-    /// Index into `samplers` of each named sampler, by name.
-    pub named: BTreeMap<String, usize>,
+    /// Each named sampler, by name.
+    pub named: BTreeMap<String, SamplerId>,
     /// Columns whose values children read from a named sampler's own rows.
     pub named_keep: BTreeMap<String, BTreeSet<Columns>>,
     /// How far back samplers with a `limit.since` reach, when `--since` was given.
@@ -121,6 +122,26 @@ impl Plan {
         Ok(plan)
     }
 
+    /// Returns sampler `id`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` isn't a sampler of this plan.
+    #[must_use]
+    pub fn sampler(&self, id: SamplerId) -> &Sampler {
+        &self.samplers[id.index()]
+    }
+
+    /// Returns the tables of cycle `id`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` isn't a cycle of this plan.
+    #[must_use]
+    pub fn cycle(&self, id: CycleId) -> &[String] {
+        &self.cycles[id.index()]
+    }
+
     /// Returns whether sampler `index` runs: the config asks it to take rows, and the plan didn't
     /// find it redundant. One that doesn't only declares `deps`.
     ///
@@ -128,8 +149,8 @@ impl Plan {
     ///
     /// Panics if `index` isn't a sampler of this plan.
     #[must_use]
-    pub fn takes_rows(&self, index: usize) -> bool {
-        !self.notes[index].redundant && self.samplers[index].takes_rows()
+    pub fn takes_rows(&self, index: SamplerId) -> bool {
+        !self.notes[index.index()].redundant && self.sampler(index).takes_rows()
     }
 
     /// Returns the `--since` condition on sampler `index`'s `limit.since`, if it has one.
@@ -138,8 +159,8 @@ impl Plan {
     ///
     /// Panics if `index` isn't a sampler of this plan.
     #[must_use]
-    pub fn time_filter(&self, index: usize, dialect: Dialect) -> Option<String> {
-        sql::since_condition(dialect, self.since?, self.samplers[index].since_columns())
+    pub fn time_filter(&self, index: SamplerId, dialect: Dialect) -> Option<String> {
+        sql::since_condition(dialect, self.since?, self.sampler(index).since_columns())
     }
 
     /// Fails unless `--since` was given or no sampler has a `limit.since`. Samplers with a
@@ -168,6 +189,7 @@ impl Plan {
     /// Fails when a sampler with a row cap runs in rounds, since the cap can't hold across them.
     fn check_row_caps(&self) -> Result<()> {
         for (index, sampler) in self.samplers.iter().enumerate() {
+            let index = SamplerId::new(index);
             if let Some(cycle) = self.tables[&sampler.table].cycle
                 && sampler.row_cap().is_some()
                 && self.loops(index)
@@ -176,7 +198,7 @@ impl Plan {
                     "{}: a row limit can't be used on a sampler that depends on its own cycle ({}), \
                      because it runs in rounds",
                     sampler.origin,
-                    self.cycles[cycle].join(", ")
+                    self.cycle(cycle).join(", ")
                 );
             }
         }
@@ -197,7 +219,7 @@ fn plan_tables(
         let table = tables.entry(sampler.table.clone()).or_default();
         // A sampler that takes no rows only declares `deps`, so it never runs.
         if !notes[index].redundant && sampler.takes_rows() {
-            table.samplers.push(index);
+            table.samplers.push(SamplerId::new(index));
         }
         if let Some(rows) = sampler.batch_rows {
             let conflicting = samplers[..index].iter().find(|other| {
@@ -220,13 +242,13 @@ fn plan_tables(
     Ok(tables)
 }
 
-/// Returns the index of each named sampler, by name. Fails when a name is also a table, or names
+/// Returns each named sampler, by name. Fails when a name is also a table, or names
 /// two samplers.
 fn name_samplers(
     samplers: &[Sampler],
     tables: &BTreeMap<String, TablePlan>,
-) -> Result<BTreeMap<String, usize>> {
-    let mut named: BTreeMap<String, usize> = BTreeMap::new();
+) -> Result<BTreeMap<String, SamplerId>> {
+    let mut named: BTreeMap<String, SamplerId> = BTreeMap::new();
     for (index, sampler) in samplers.iter().enumerate() {
         let Some(name) = &sampler.name else { continue };
         if tables.contains_key(name) {
@@ -236,10 +258,10 @@ fn name_samplers(
             bail!(
                 "{}: name `{name}` is already used by {}",
                 sampler.origin,
-                samplers[other].origin
+                samplers[other.index()].origin
             );
         }
-        named.insert(name.clone(), index);
+        named.insert(name.clone(), SamplerId::new(index));
     }
     Ok(named)
 }
@@ -250,7 +272,7 @@ fn name_samplers(
 fn link_parents(
     samplers: &[Sampler],
     notes: &[Notes],
-    named: &BTreeMap<String, usize>,
+    named: &BTreeMap<String, SamplerId>,
     tables: &mut BTreeMap<String, TablePlan>,
 ) -> Result<BTreeMap<String, BTreeSet<Columns>>> {
     let mut named_keep: BTreeMap<String, BTreeSet<Columns>> = BTreeMap::new();
@@ -268,7 +290,7 @@ fn link_parents(
                         .entry(parent.table.clone())
                         .or_default()
                         .insert(parent.columns.clone());
-                    samplers[index].table.clone()
+                    samplers[index.index()].table.clone()
                 }
                 None => {
                     let Some(parent_plan) = tables.get_mut(&parent.table) else {
@@ -320,7 +342,7 @@ fn mark_cycles(tables: &mut BTreeMap<String, TablePlan>, cycles: &[Vec<String>])
             tables
                 .get_mut(name)
                 .expect("components only returns planned tables")
-                .cycle = Some(index);
+                .cycle = Some(CycleId::new(index));
         }
     }
 }

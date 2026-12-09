@@ -12,7 +12,7 @@ use tapas::output::Message;
 use tapas::progress::activity::{QueryState, Snapshot};
 use tapas::progress::board::{Board, State};
 use tapas::sanitize::Sanitizer;
-use tapas::{Config, Plan};
+use tapas::{Config, Plan, SamplerId};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -166,7 +166,7 @@ async fn a_query_and_a_commit_that_wait_for_the_writer_say_so_until_it_catches_u
     let blocked = |seen: &Snapshot| {
         seen.in_flight
             .iter()
-            .any(|query| query.sampler == 1 && query.state == QueryState::Blocked)
+            .any(|query| query.sampler == SamplerId::new(1) && query.state == QueryState::Blocked)
     };
     while !(blocked(&seen) && seen.writer.commits_waiting == 1) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;

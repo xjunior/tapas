@@ -38,6 +38,8 @@ use self::query::{Timing, WriterWait, query_line};
 #[cfg(test)]
 use crate::config::Columns;
 #[cfg(test)]
+use crate::plan::SamplerId;
+#[cfg(test)]
 use crate::sql::Kind;
 
 /// How a run goes: how it splits its queries and statements, where fake values start from, and
@@ -221,7 +223,7 @@ pub async fn extract(
     while let Some(finished) = running.join_next().await {
         let finished_tables: Vec<&str> = match finished.context("extraction task panicked")?? {
             Unit::Sampler(index) => {
-                let table = context.plan.samplers[index].table.as_str();
+                let table = context.plan.sampler(index).table.as_str();
                 let left = samplers_left
                     .get_mut(table)
                     .expect("every sampler's table has a count of samplers left");
@@ -231,7 +233,9 @@ pub async fn extract(
                 }
                 vec![table]
             }
-            Unit::Cycle(cycle) => context.plan.cycles[cycle]
+            Unit::Cycle(cycle) => context
+                .plan
+                .cycle(cycle)
                 .iter()
                 .map(String::as_str)
                 .collect(),
@@ -483,7 +487,14 @@ for a connection: SELECT 1"
         let kinds = [Kind::Number, Kind::Text];
         for (sampler, status) in [(0, &b"'idle'"[..]), (1, second_status)] {
             let wait = WriterWait::default();
-            let mut batcher = Batcher::try_new(&context, sampler, &names, &kinds, None, &wait)?;
+            let mut batcher = Batcher::try_new(
+                &context,
+                SamplerId::new(sampler),
+                &names,
+                &kinds,
+                None,
+                &wait,
+            )?;
             batcher.push_row(row(&[b"1", status])).await?;
             batcher.finish().await?;
         }

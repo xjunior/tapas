@@ -24,7 +24,7 @@ pub(crate) mod tui;
 pub use config::Config;
 pub use extract::Options;
 pub use output::Output;
-pub use plan::Plan;
+pub use plan::{Plan, SamplerId};
 pub use schema::ForeignKey;
 pub use since::Since;
 

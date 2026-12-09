@@ -10,7 +10,7 @@ use mysql_async::prelude::Queryable;
 use tapas::output::Transaction;
 use tapas::progress::activity::{Commits, Phase, QueryState, Snapshot};
 use tapas::progress::board::{Board, SamplerProgress, State, Summary};
-use tapas::{Config, Options, Output, Plan};
+use tapas::{Config, Options, Output, Plan, SamplerId};
 
 use super::support::{connect, url};
 
@@ -63,7 +63,7 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
 
     let snapshot = board.snapshot();
     // Samplers that only declare deps take no rows, so no table lists them.
-    let extracting: Vec<usize> = plan
+    let extracting: Vec<SamplerId> = plan
         .tables
         .values()
         .flat_map(|table| table.samplers.iter().copied())
@@ -77,7 +77,7 @@ async fn the_board_counts_every_sampler_and_the_rows_it_wrote() -> Result<()> {
     assert!(
         extracting
             .iter()
-            .all(|&index| snapshot[index].state == State::Done),
+            .all(|&index| snapshot[index.index()].state == State::Done),
         "every sampler ends done: {snapshot:?}"
     );
     assert_eq!(
@@ -159,12 +159,15 @@ samplers:
     let sampler = &plan.tables["employees"].samplers;
     for &index in sampler {
         assert_eq!(
-            snapshot[index].state,
+            snapshot[index.index()].state,
             State::Done,
             "the cycle ends its samplers: {snapshot:?}"
         );
     }
-    let rounds = sampler.iter().map(|&index| snapshot[index].round).max();
+    let rounds = sampler
+        .iter()
+        .map(|&index| snapshot[index.index()].round)
+        .max();
     assert!(
         rounds >= Some(2),
         "a chain of managers takes several rounds: {snapshot:?}"
@@ -228,7 +231,10 @@ async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_the_
 
     let (phase, query) = seen.expect("the query shows as running while the source holds it");
     assert_eq!(phase, Phase::Extracting);
-    assert_eq!((query.sampler, query.chunk, query.of), (0, 0, 1));
+    assert_eq!(
+        (query.sampler, query.chunk, query.of),
+        (SamplerId::new(0), 0, 1)
+    );
     assert_eq!(query.rows, 0, "the source hasn't sent a row yet");
 
     let done = board.activity().snapshot(Instant::now());

@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::plan::SamplerId;
+
 /// How many of the slowest finished queries are kept.
 const SLOWEST: usize = 5;
 
@@ -77,8 +79,8 @@ pub enum Commits {
 /// What the writer is doing when it isn't waiting for the next message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Work {
-    /// Running an INSERT with rows of this sampler, an index into `Plan::samplers`.
-    Statement { sampler: usize },
+    /// Running an INSERT with rows of this sampler.
+    Statement { sampler: SamplerId },
     /// Making the target's tables ready: creating, replacing or emptying them.
     Prepare,
     /// Committing.
@@ -125,8 +127,8 @@ pub struct Writer {
 /// A query that has not finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InFlight {
-    /// The index into `Plan::samplers` of the sampler it belongs to.
-    pub sampler: usize,
+    /// The sampler it belongs to.
+    pub sampler: SamplerId,
     /// Which of the sampler's queries it is, counted from 0.
     pub chunk: usize,
     /// How many queries the sampler runs.
@@ -141,7 +143,7 @@ pub struct InFlight {
 /// A query that finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finished {
-    pub sampler: usize,
+    pub sampler: SamplerId,
     pub chunk: usize,
     pub of: usize,
     /// From start to finish, including the wait for a connection.
@@ -167,7 +169,7 @@ pub struct Snapshot {
 
 #[derive(Debug)]
 struct Flight {
-    sampler: usize,
+    sampler: SamplerId,
     chunk: usize,
     of: usize,
     started: Instant,
@@ -232,7 +234,7 @@ impl Activity {
 
     /// Notes that query `chunk` of the `of` that sampler `sampler` runs started, and is waiting
     /// for a connection.
-    pub fn begin_query(&self, sampler: usize, chunk: usize, of: usize) -> QueryTicket<'_> {
+    pub fn begin_query(&self, sampler: SamplerId, chunk: usize, of: usize) -> QueryTicket<'_> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let flight = Arc::new(Flight {
             sampler,
@@ -268,7 +270,7 @@ impl Activity {
 
     /// Notes that the writer started running a statement with rows of sampler `sampler`, or one
     /// that makes the tables ready when there is no sampler.
-    pub fn writer_began(&self, sampler: Option<usize>) {
+    pub fn writer_began(&self, sampler: Option<SamplerId>) {
         self.work_began(match sampler {
             Some(sampler) => Work::Statement { sampler },
             None => Work::Prepare,
@@ -277,10 +279,10 @@ impl Activity {
 
     /// Notes that the writer finished the statement it was running, which held `rows` rows of
     /// sampler `sampler`, or of none.
-    pub fn writer_ended(&self, sampler: Option<usize>, rows: usize) {
+    pub fn writer_ended(&self, sampler: Option<SamplerId>, rows: usize) {
         *self.lock_busy() = None;
         self.written.fetch_add(1, Ordering::Relaxed);
-        let landed = sampler.and_then(|sampler| self.landed.get(sampler));
+        let landed = sampler.and_then(|sampler| self.landed.get(sampler.index()));
         if let Some(landed) = landed {
             landed.fetch_add(rows as u64, Ordering::Relaxed);
         }
@@ -463,10 +465,13 @@ mod tests {
     #[test]
     fn a_query_is_queued_until_it_gets_a_connection() {
         let activity = Activity::default();
-        let ticket = activity.begin_query(3, 1, 4);
+        let ticket = activity.begin_query(SamplerId::new(3), 1, 4);
 
         let queued = flight_of(&activity);
-        assert_eq!((queued.sampler, queued.chunk, queued.of), (3, 1, 4));
+        assert_eq!(
+            (queued.sampler, queued.chunk, queued.of),
+            (SamplerId::new(3), 1, 4)
+        );
         assert_eq!(queued.state, QueryState::Queued);
         assert_eq!(queued.rows, 0);
 
@@ -477,7 +482,7 @@ mod tests {
     #[test]
     fn a_query_that_waits_for_the_writer_says_so_until_the_queue_has_room() {
         let activity = Activity::default();
-        let ticket = activity.begin_query(0, 0, 1);
+        let ticket = activity.begin_query(SamplerId::new(0), 0, 1);
         ticket.connected();
 
         ticket.waits_for_writer(true);
@@ -503,7 +508,7 @@ mod tests {
     #[test]
     fn a_query_adds_up_the_rows_it_receives() {
         let activity = Activity::default();
-        let ticket = activity.begin_query(0, 0, 1);
+        let ticket = activity.begin_query(SamplerId::new(0), 0, 1);
         ticket.connected();
 
         ticket.add_rows(500);
@@ -515,7 +520,7 @@ mod tests {
     #[test]
     fn a_dropped_ticket_leaves_the_flight_and_is_counted_as_finished() {
         let activity = Activity::default();
-        let ticket = activity.begin_query(0, 0, 1);
+        let ticket = activity.begin_query(SamplerId::new(0), 0, 1);
         ticket.add_rows(10);
         drop(ticket);
 
@@ -529,14 +534,18 @@ mod tests {
     #[test]
     fn queries_come_oldest_first_with_how_long_they_have_run() {
         let activity = Activity::default();
-        let _first = activity.begin_query(1, 0, 1);
-        let _second = activity.begin_query(2, 0, 1);
+        let _first = activity.begin_query(SamplerId::new(1), 0, 1);
+        let _second = activity.begin_query(SamplerId::new(2), 0, 1);
 
         let later = Instant::now() + Duration::from_secs(90);
         let seen = activity.snapshot(later);
 
-        let samplers: Vec<usize> = seen.in_flight.iter().map(|query| query.sampler).collect();
-        assert_eq!(samplers, [1, 2], "the one that started first leads");
+        let samplers: Vec<SamplerId> = seen.in_flight.iter().map(|query| query.sampler).collect();
+        assert_eq!(
+            samplers,
+            [SamplerId::new(1), SamplerId::new(2)],
+            "the one that started first leads"
+        );
         assert!(seen.in_flight[0].age >= Duration::from_secs(90), "{seen:?}");
     }
 
@@ -546,7 +555,7 @@ mod tests {
         for (sampler, seconds) in [(0, 4), (1, 9), (2, 1), (3, 7), (4, 3), (5, 8), (6, 2)] {
             activity.finished_after(
                 &Flight {
-                    sampler,
+                    sampler: SamplerId::new(sampler),
                     chunk: 0,
                     of: 1,
                     started: Instant::now(),
@@ -562,7 +571,7 @@ mod tests {
         let kept: Vec<(usize, u64)> = seen
             .slowest
             .iter()
-            .map(|query| (query.sampler, query.took.as_secs()))
+            .map(|query| (query.sampler.index(), query.took.as_secs()))
             .collect();
         assert_eq!(kept, [(1, 9), (5, 8), (3, 7), (0, 4), (4, 3)]);
         assert_eq!(seen.finished, 7, "all of them count, not only the kept");
@@ -594,7 +603,7 @@ mod tests {
         let idle = activity.snapshot(Instant::now()).writer;
         assert_eq!((idle.written, idle.busy), (0, None));
 
-        activity.writer_began(Some(0));
+        activity.writer_began(Some(SamplerId::new(0)));
         let later = Instant::now() + Duration::from_secs(40);
         let busy = activity.snapshot(later).writer;
         assert!(
@@ -604,7 +613,7 @@ mod tests {
         );
         assert_eq!(busy.written, 0, "a statement counts once it ends");
 
-        activity.writer_ended(Some(0), 1);
+        activity.writer_ended(Some(SamplerId::new(0)), 1);
         let done = activity.snapshot(later).writer;
         assert_eq!((done.written, done.busy), (1, None));
     }
@@ -613,12 +622,14 @@ mod tests {
     fn the_writer_says_which_sampler_s_statement_it_runs() {
         let activity = Activity::new_with_samplers(4);
 
-        activity.writer_began(Some(3));
+        activity.writer_began(Some(SamplerId::new(3)));
 
         let busy = activity.snapshot(Instant::now()).writer.busy;
         assert_eq!(
             busy.map(|busy| busy.work),
-            Some(Work::Statement { sampler: 3 })
+            Some(Work::Statement {
+                sampler: SamplerId::new(3)
+            })
         );
     }
 
@@ -641,13 +652,13 @@ mod tests {
     fn each_statement_adds_its_rows_to_its_sampler_once_it_ran() {
         let activity = Activity::new_with_samplers(2);
 
-        activity.writer_began(Some(1));
+        activity.writer_began(Some(SamplerId::new(1)));
         assert_eq!(activity.snapshot(Instant::now()).landed, [0, 0]);
-        activity.writer_ended(Some(1), 500);
-        activity.writer_began(Some(1));
-        activity.writer_ended(Some(1), 250);
-        activity.writer_began(Some(0));
-        activity.writer_ended(Some(0), 7);
+        activity.writer_ended(Some(SamplerId::new(1)), 500);
+        activity.writer_began(Some(SamplerId::new(1)));
+        activity.writer_ended(Some(SamplerId::new(1)), 250);
+        activity.writer_began(Some(SamplerId::new(0)));
+        activity.writer_ended(Some(SamplerId::new(0)), 7);
 
         assert_eq!(activity.snapshot(Instant::now()).landed, [7, 750]);
     }
@@ -656,8 +667,8 @@ mod tests {
     fn rows_of_a_sampler_the_activity_doesnt_know_are_not_counted() {
         let activity = Activity::default();
 
-        activity.writer_began(Some(5));
-        activity.writer_ended(Some(5), 100);
+        activity.writer_began(Some(SamplerId::new(5)));
+        activity.writer_ended(Some(SamplerId::new(5)), 100);
 
         let seen = activity.snapshot(Instant::now());
         assert_eq!(seen.writer.written, 1, "the statement still counts");

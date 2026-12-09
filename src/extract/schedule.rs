@@ -14,6 +14,7 @@ use super::{Shared, log};
 use crate::config::Sampler;
 use crate::lock::lock;
 use crate::output::{Checkpoint, Message, OutputStopped};
+use crate::plan::{CycleId, SamplerId};
 use crate::sql::{self, Allowed, Dep};
 
 /// Sends a checkpoint for the `finished` tables to the writer. When its queue is full, a task in
@@ -60,10 +61,10 @@ pub(super) fn send_checkpoint(
 /// checkpoint that had to wait for room in the writer's queue.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Unit {
-    /// The sampler at this index of `Plan::samplers`.
-    Sampler(usize),
-    /// The cycle at this index of `Plan::cycles`.
-    Cycle(usize),
+    /// One sampler.
+    Sampler(SamplerId),
+    /// Every table of a cycle.
+    Cycle(CycleId),
     /// A checkpoint that waited for the writer.
     Checkpoint,
 }
@@ -84,7 +85,8 @@ pub(super) fn start_ready(
     let plan = &context.plan;
 
     for (index, sampler) in plan.samplers.iter().enumerate() {
-        if started.samplers[index]
+        let index = SamplerId::new(index);
+        if started.samplers[index.index()]
             || !plan.takes_rows(index)
             || plan.tables[&sampler.table].cycle.is_some()
             || !sampler
@@ -94,36 +96,37 @@ pub(super) fn start_ready(
         {
             continue;
         }
-        started.samplers[index] = true;
+        started.samplers[index.index()] = true;
         let context = Arc::clone(context);
         running.spawn(async move {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
-                .with_context(|| context.plan.samplers[index].origin.clone())?;
+                .with_context(|| context.plan.sampler(index).origin.clone())?;
             Ok(Unit::Sampler(index))
         });
     }
 
     for (cycle, members) in plan.cycles.iter().enumerate() {
+        let cycle = CycleId::new(cycle);
         let ready = members.iter().all(|table| {
             plan.tables[table]
                 .parents
                 .iter()
                 .all(|parent| members.contains(parent) || done.contains(parent.as_str()))
         });
-        if started.cycles[cycle] || !ready {
+        if started.cycles[cycle.index()] || !ready {
             continue;
         }
-        started.cycles[cycle] = true;
+        started.cycles[cycle.index()] = true;
         let context = Arc::clone(context);
         running.spawn(async move {
             let _running = context
                 .progress
-                .start_unit(format!("cycle {}", context.plan.cycles[cycle].join(", ")));
+                .start_unit(format!("cycle {}", context.plan.cycle(cycle).join(", ")));
             run_cycle(&context, cycle)
                 .await
-                .with_context(|| format!("cycle {}", context.plan.cycles[cycle].join(", ")))?;
+                .with_context(|| format!("cycle {}", context.plan.cycle(cycle).join(", ")))?;
             Ok(Unit::Cycle(cycle))
         });
     }
@@ -132,14 +135,14 @@ pub(super) fn start_ready(
 /// Extracts a group of tables that depend on each other. Samplers with no dep inside the cycle
 /// run once; the rest run in rounds, each round using only the values found since the last one,
 /// until a round writes no new rows.
-async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
+async fn run_cycle(context: &Arc<Shared>, cycle: CycleId) -> Result<()> {
     let plan = &context.plan;
-    let members = &plan.cycles[cycle];
-    let samplers: Vec<usize> = members
+    let members = plan.cycle(cycle);
+    let samplers: Vec<SamplerId> = members
         .iter()
         .flat_map(|table| plan.tables[table].samplers.iter().copied())
         .collect();
-    let (looping, seeds): (Vec<usize>, Vec<usize>) =
+    let (looping, seeds): (Vec<SamplerId>, Vec<SamplerId>) =
         samplers.into_iter().partition(|&index| plan.loops(index));
 
     let mut running = JoinSet::new();
@@ -149,7 +152,7 @@ async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
             let deps = current_deps(&context, index, None);
             run_sampler(&context, index, deps)
                 .await
-                .with_context(|| context.plan.samplers[index].origin.clone())
+                .with_context(|| context.plan.sampler(index).origin.clone())
         });
     }
     while let Some(finished) = running.join_next().await {
@@ -157,7 +160,7 @@ async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
     }
 
     // Per looping sampler: how many values of its cycle dep it has already used.
-    let mut cursors: HashMap<usize, usize> = HashMap::new();
+    let mut cursors: HashMap<SamplerId, usize> = HashMap::new();
     let mut round: u32 = 0;
     loop {
         round += 1;
@@ -175,7 +178,7 @@ async fn run_cycle(context: &Arc<Shared>, cycle: usize) -> Result<()> {
             running.spawn(async move {
                 run_sampler(&context, index, deps)
                     .await
-                    .with_context(|| context.plan.samplers[index].origin.clone())
+                    .with_context(|| context.plan.sampler(index).origin.clone())
             });
         }
         while let Some(finished) = running.join_next().await {
@@ -217,11 +220,11 @@ fn cycle_rows(context: &Shared, members: &[String]) -> u64 {
 #[must_use]
 fn current_deps(
     context: &Shared,
-    index: usize,
-    cursors: Option<&mut HashMap<usize, usize>>,
+    index: SamplerId,
+    cursors: Option<&mut HashMap<SamplerId, usize>>,
 ) -> Vec<Dep> {
     let plan = &context.plan;
-    let sampler = &plan.samplers[index];
+    let sampler = plan.sampler(index);
     let cycle_deps = plan.cycle_deps(index);
     let mut cursors = cursors;
 
@@ -284,10 +287,10 @@ fn skip_requested(context: &Shared, sampler: &Sampler, deps: &mut [Dep]) {
 
 /// Runs sampler `index` with the values its deps allow, and counts it as done unless it is in a
 /// cycle, which runs it again each round and says when it is done.
-async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Result<()> {
+async fn run_sampler(context: &Arc<Shared>, index: SamplerId, deps: Vec<Dep>) -> Result<()> {
     run_queries(context, index, deps).await?;
     if let Some(board) = &context.board {
-        let table = &context.plan.samplers[index].table;
+        let table = &context.plan.sampler(index).table;
         if context.plan.tables[table].cycle.is_none() {
             board.finish(index);
         }
@@ -295,8 +298,8 @@ async fn run_sampler(context: &Arc<Shared>, index: usize, deps: Vec<Dep>) -> Res
     Ok(())
 }
 
-async fn run_queries(context: &Arc<Shared>, index: usize, mut deps: Vec<Dep>) -> Result<()> {
-    let sampler = &context.plan.samplers[index];
+async fn run_queries(context: &Arc<Shared>, index: SamplerId, mut deps: Vec<Dep>) -> Result<()> {
+    let sampler = context.plan.sampler(index);
     skip_requested(context, sampler, &mut deps);
     let dialect = context.source.dialect();
     let time_filter = context.plan.time_filter(index, dialect);

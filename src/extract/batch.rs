@@ -16,6 +16,7 @@ use crate::config::Columns;
 use crate::db::source::RowSink;
 use crate::lock::lock;
 use crate::output::{Conflict, Message, OutputStopped, Statement};
+use crate::plan::SamplerId;
 use crate::progress::activity::QueryTicket;
 use crate::sanitize::{Placed, Scratch};
 use crate::sql::{self, Kind, OnConflict};
@@ -23,7 +24,7 @@ use crate::sql::{self, Kind, OnConflict};
 /// Gathers one query's rows, as literals, into batches, and writes each batch out once it's full.
 pub(super) struct Batcher<'query> {
     context: &'query Shared,
-    index: usize,
+    index: SamplerId,
     table: &'query str,
     names: Vec<String>,
     keep: Keep<'query>,
@@ -45,13 +46,13 @@ impl<'query> Batcher<'query> {
     /// that other samplers or a sanitize rule need.
     pub(super) fn try_new(
         context: &'query Shared,
-        index: usize,
+        index: SamplerId,
         names: &[String],
         kinds: &[Kind],
         ticket: Option<&'query QueryTicket<'query>>,
         writer_wait: &'query WriterWait,
     ) -> Result<Self> {
-        let sampler = &context.plan.samplers[index];
+        let sampler = context.plan.sampler(index);
         let table = sampler.table.as_str();
         let mut named = None;
         if let Some(name) = &sampler.name
@@ -227,7 +228,7 @@ fn identity_positions(key: Option<&Vec<String>>, names: &[String]) -> Vec<usize>
 /// nothing when no row is left.
 fn build_statement(
     context: &Shared,
-    index: usize,
+    index: SamplerId,
     table: &str,
     names: &[String],
     keep: &Keep<'_>,

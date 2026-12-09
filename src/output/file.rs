@@ -196,12 +196,13 @@ mod tests {
 
     use super::*;
     use crate::output::{Checkpoint, Statement};
+    use crate::plan::SamplerId;
     use crate::progress::activity::Commits;
 
     fn statement_of(sql: &[u8]) -> Message {
         Message::Statement(Statement {
             sql: sql.to_vec(),
-            sampler: Some(0),
+            sampler: Some(SamplerId::new(0)),
             rows: 1,
         })
     }
@@ -316,7 +317,7 @@ mod tests {
         for rows in [3, 4] {
             sender.blocking_send(Message::Statement(Statement {
                 sql: b"INSERT 1;\n".to_vec(),
-                sampler: Some(1),
+                sampler: Some(SamplerId::new(1)),
                 rows,
             }))?;
         }

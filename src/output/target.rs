@@ -50,7 +50,7 @@ impl TargetPlace {
             Some(sampler) => Step::Writing {
                 table: self
                     .sampler_tables
-                    .get(sampler)
+                    .get(sampler.index())
                     .expect("every sampler has a table")
                     .clone(),
             },
@@ -290,6 +290,7 @@ fn refused(statement: &[u8], debug: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::SamplerId;
 
     #[test]
     fn a_refused_statement_shows_its_first_line_and_marks_what_it_leaves_out() {
@@ -313,7 +314,7 @@ mod tests {
     fn only_a_sampler_s_insert_runs_again_row_by_row() {
         let insert = Statement {
             sql: b"INSERT INTO `users` (`id`) VALUES\n(1),\n(2);\n".to_vec(),
-            sampler: Some(0),
+            sampler: Some(SamplerId::new(0)),
             rows: 2,
         };
         let create = Statement::without_rows(b"CREATE TABLE `users` (\n  `id` int\n)".to_vec());
