@@ -1,14 +1,16 @@
 //! What the MySQL tests share: the server's URL, and sampling a seeded database into an empty one.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::process::Command;
+use std::ops::RangeInclusive;
 use std::{env, fs, process};
 
 use anyhow::{Context, Result};
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Opts};
+use mysql_async::{Conn, Opts, Row, Value};
+use tapas::db::Dialect;
 use tapas::{Config, Options, Output, Plan, Since};
+
+use super::scenarios::{Database, Rows};
 
 const URL: &str = "TAPAS_TEST_DATABASE_URL";
 
@@ -21,28 +23,6 @@ pub fn url() -> Option<String> {
         eprintln!("{URL} not set, skipping");
     }
     url
-}
-
-/// The built `tapas` binary, with none of the URLs, secret or seed it reads from the environment,
-/// so a developer's shell can't change what a test sees. A test that needs one sets it.
-///
-/// nextest sets `CARGO_BIN_EXE_tapas` at run time, remapped to where an unpacked archive put the
-/// binary; `env!` is fixed at build time and points at the machine that built the archive.
-pub fn tapas_command() -> Command {
-    let binary = match env::var_os("CARGO_BIN_EXE_tapas") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(env!("CARGO_BIN_EXE_tapas")),
-    };
-    let mut command = Command::new(binary);
-    for name in [
-        "TAPAS_SOURCE_URL",
-        "TAPAS_TARGET_URL",
-        "TAPAS_SANITIZE_SECRET",
-        "TAPAS_SANITIZE_SEED",
-    ] {
-        command.env_remove(name);
-    }
-    command
 }
 
 pub async fn connect(base: &str) -> Result<Conn> {
@@ -147,5 +127,136 @@ impl Sample {
             .await?;
         self.connection.disconnect().await?;
         Ok(())
+    }
+}
+
+/// A connection to a database of the MySQL test server, for the scenarios both databases share.
+pub struct MySql(Conn);
+
+impl Database for MySql {
+    const SCHEME: &'static str = "mysql";
+    const DIALECT: Dialect = Dialect::MySql;
+    const QUOTE: char = '`';
+    const UNSIGNED_INT: &'static str = "INT UNSIGNED";
+    const BINARY: &'static str = "VARBINARY(64)";
+    const UUID: &'static str = "CHAR(36)";
+    const AUTO_ID: &'static str = "BIGINT AUTO_INCREMENT";
+    const DATETIME: &'static str = "DATETIME";
+    const DATETIME_WITH_ZONE: &'static str = "TIMESTAMP";
+    const ANALYZE: &'static str = "ANALYZE TABLE";
+    const VARCHAR: &'static str = "varchar";
+    const PERMISSION_DENIED: &'static str = "SELECT command denied";
+    const CREATE_KEEPS_FOREIGN_KEYS: bool = true;
+    const CURRENT_SCHEMA: &'static str = "DATABASE()";
+    const BEGIN: &'static str = "START TRANSACTION";
+    const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
+    const NO_TABLES_HINT: &'static str = "";
+
+    fn url() -> Option<String> {
+        url()
+    }
+
+    async fn connect(url: &str) -> Result<Self> {
+        Ok(Self(connect(url).await?))
+    }
+
+    async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
+        let mut connection = connect(base).await?;
+        recreate(&mut connection, name).await?;
+        // Deep enough for every `series` a seed counts through.
+        connection
+            .query_drop(format!(
+                "USE {name}; SET SESSION cte_max_recursion_depth = 10000000; {sql}"
+            ))
+            .await?;
+        Ok(Self(connection))
+    }
+
+    async fn drop_database(base: &str, name: &str) -> Result<()> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!("DROP DATABASE {name}"))
+            .await?;
+        connection.disconnect().await?;
+        Ok(())
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<()> {
+        self.0.query_drop(sql).await?;
+        Ok(())
+    }
+
+    async fn rows(&mut self, query: &str) -> Result<Rows> {
+        let rows: Vec<Row> = self.0.query(query).await?;
+        let mut texts = Vec::with_capacity(rows.len());
+        for row in rows {
+            let values: Vec<Option<String>> = row
+                .unwrap()
+                .into_iter()
+                .map(|value| match value {
+                    Value::NULL => None,
+                    Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                    other => Some(other.as_sql(true)),
+                })
+                .collect();
+            texts.push(values);
+        }
+        Ok(texts)
+    }
+
+    async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!(
+                "DROP USER IF EXISTS '{user}'@'%'; CREATE USER '{user}'@'%' IDENTIFIED BY 'pw'; \
+                 GRANT INSERT ON {name}.* TO '{user}'@'%'"
+            ))
+            .await?;
+        connection.disconnect().await?;
+        let (_, host) = base.split_once('@').context("the test URL has a user")?;
+        Ok(format!("mysql://{user}:pw@{host}/{name}"))
+    }
+
+    async fn drop_user(base: &str, user: &str) -> Result<()> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!("DROP USER '{user}'@'%'"))
+            .await?;
+        connection.disconnect().await?;
+        Ok(())
+    }
+
+    fn estimates(rows: u64) -> RangeInclusive<u64> {
+        // InnoDB counts the rows of a sample of pages, so its estimate strays by a few percent.
+        rows * 9 / 10..=rows * 11 / 10
+    }
+
+    fn bytes(text: &str) -> String {
+        format!("CAST({text} AS BINARY)")
+    }
+
+    fn set_secret(secret: &str) -> String {
+        format!("SET @tapas_secret = {secret}")
+    }
+
+    fn truncate(tables: &[&str]) -> String {
+        // MySQL empties one table per statement.
+        let statements: Vec<String> = tables
+            .iter()
+            .map(|table| format!("TRUNCATE TABLE `{table}`;\n"))
+            .collect();
+        statements.concat()
+    }
+
+    fn series(count: u32) -> String {
+        format!(
+            "(WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count}) \
+             SELECT i FROM n) AS n"
+        )
+    }
+
+    fn sleep(seconds: u32) -> String {
+        // SLEEP returns 0 once it has waited.
+        format!("SLEEP({seconds}) = 0")
     }
 }

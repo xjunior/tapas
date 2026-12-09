@@ -1,0 +1,110 @@
+//! The database a scenario runs on, as each test binary provides it.
+
+use std::ops::RangeInclusive;
+
+use anyhow::{Context, Result};
+use tapas::db::Dialect;
+
+/// The rows a query returned, each value as text, or `None` for NULL.
+pub type Rows = Vec<Vec<Option<String>>>;
+
+/// A kind of database server, and a connection to one of its databases. `tests/mysql/` and
+/// `tests/postgres/` each implement it in their `support.rs`, and run every scenario through it.
+///
+/// Where the databases really differ, in a type's name or an error's words, this trait says so,
+/// so that no scenario asks which database it runs on.
+pub trait Database: Sized {
+    /// The scheme of the database's URLs, which is also how tapas names it in an error.
+    const SCHEME: &'static str;
+    /// The SQL the database speaks.
+    const DIALECT: Dialect;
+    /// The character that quotes a table or column name.
+    const QUOTE: char;
+    /// The type of a whole number that is never negative, where the database has one.
+    const UNSIGNED_INT: &'static str;
+    /// The type of a string of bytes.
+    const BINARY: &'static str;
+    /// The type of a UUID, or of its text where the database has none.
+    const UUID: &'static str;
+    /// The type of an id the database numbers itself when a row comes without one.
+    const AUTO_ID: &'static str;
+    /// The type of a date and time without a time zone.
+    const DATETIME: &'static str;
+    /// The type of a date and time with a time zone, or that the database stores in UTC.
+    const DATETIME_WITH_ZONE: &'static str;
+    /// The statement that updates the statistics of the tables named after it.
+    const ANALYZE: &'static str;
+    /// The name the catalogs give a `VARCHAR` column's type.
+    const VARCHAR: &'static str;
+    /// What the database's error says when a user lacks the privilege to read a table.
+    const PERMISSION_DENIED: &'static str;
+    /// Whether `--create` gives a table it makes the source's foreign keys. On Postgres it makes
+    /// the columns and the primary key only, as `docs/limitations.md` says.
+    const CREATE_KEEPS_FOREIGN_KEYS: bool;
+    /// The function that names the schema `information_schema` lists the tables of.
+    const CURRENT_SCHEMA: &'static str;
+    /// The statement that starts a transaction.
+    const BEGIN: &'static str;
+    /// What the database's error starts with when a row repeats a key.
+    const DUPLICATE_KEY: &'static str;
+    /// What tapas adds to an error that says the source or the target has no tables, blank line
+    /// included; empty if it adds nothing.
+    const NO_TABLES_HINT: &'static str;
+
+    /// The URL of the test server, with a user that can create databases and no database in the
+    /// path; or nothing, when the tests should skip. A missing URL fails under CI.
+    fn url() -> Option<String>;
+
+    /// Connects to the database at `url`.
+    async fn connect(url: &str) -> Result<Self>;
+
+    /// Drops the database `name` on the server at `base` if it exists, creates it afresh, runs
+    /// `sql` in it, and returns a connection to it.
+    async fn create(base: &str, name: &str, sql: &str) -> Result<Self>;
+
+    /// Drops the database `name` on the server at `base`, closing whatever is still connected
+    /// to it.
+    async fn drop_database(base: &str, name: &str) -> Result<()>;
+
+    /// Runs `sql`, one statement or several, in this connection's database.
+    async fn execute(&mut self, sql: &str) -> Result<()>;
+
+    /// The rows `query` returns.
+    async fn rows(&mut self, query: &str) -> Result<Rows>;
+
+    /// The one value `query` returns, as text.
+    async fn scalar(&mut self, query: &str) -> Result<String> {
+        self.rows(query)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next().flatten())
+            .with_context(|| format!("`{query}` returned no value"))
+    }
+
+    /// Creates `user`, with the password `pw`, who sees the tables of the database `name` but can
+    /// read no row of them, and returns the URL of the database as that user.
+    async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;
+
+    /// Drops `user`.
+    async fn drop_user(base: &str, user: &str) -> Result<()>;
+
+    /// The estimates the catalogs may give of a table of `rows` rows, just analyzed.
+    fn estimates(rows: u64) -> RangeInclusive<u64>;
+
+    /// The expression that turns the text `text` into bytes.
+    fn bytes(text: &str) -> String;
+
+    /// The statement that sets the secret the fakes are made with to the literal `secret`.
+    fn set_secret(secret: &str) -> String;
+
+    /// The statements a SQL file of the sample empties `tables` with, in that order.
+    fn truncate(tables: &[&str]) -> String;
+
+    /// A table of the numbers from 1 to `count`, in a column `i`, to seed rows from, as in
+    /// `INSERT INTO users SELECT i FROM {series}`.
+    fn series(count: u32) -> String;
+
+    /// A `where` condition that holds once the database has waited `seconds`.
+    fn sleep(seconds: u32) -> String;
+}

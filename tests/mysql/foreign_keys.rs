@@ -7,7 +7,8 @@ use mysql_async::prelude::Queryable;
 use tapas::db::{Side, Source};
 use tapas::{Config, Options, Output, Plan};
 
-use super::support::{connect, recreate, tapas_command, url};
+use super::scenarios::tapas_command;
+use super::support::{connect, recreate, url};
 
 // Every tenant has users 1 and 2, and a manager is a user of the same tenant.
 const SCHEMA: &str = r#"

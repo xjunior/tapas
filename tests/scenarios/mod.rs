@@ -1,0 +1,18 @@
+//! The scenarios that run on every database. `tests/mysql/` and `tests/postgres/` each include
+//! this folder and run each scenario as a test of their own, of the same name, through their
+//! [`Database`].
+//!
+//! It has no `main.rs`, so cargo doesn't build it as a test binary of its own.
+
+pub mod board;
+mod database;
+pub mod forecast;
+pub mod init;
+pub mod lint;
+pub mod make_ready;
+pub mod sanitize_command;
+pub mod sanitize_fakes;
+mod tapas_command;
+
+pub use database::{Database, Rows};
+pub use tapas_command::tapas_command;
