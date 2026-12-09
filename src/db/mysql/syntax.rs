@@ -1,6 +1,7 @@
 //! What MySQL's SQL looks like.
 
 use crate::db::dialect::Syntax;
+use crate::schema::TypeFamily;
 use crate::sql::OnConflict;
 
 /// MySQL's [`Syntax`].
@@ -154,7 +155,26 @@ impl Syntax for MySql {
     }
 
     // MySQL converts text to the column's type when it assigns.
-    fn assigned(value: String, _numeric: bool, _data_type: &str) -> String {
+    fn assigned(value: String, _family: TypeFamily, _data_type: &str) -> String {
         value
+    }
+
+    // `DATA_TYPE` in information_schema.COLUMNS: `int`, never `integer`; `double` for REAL.
+    fn type_family(name: &str) -> TypeFamily {
+        match name {
+            "tinyint" | "smallint" | "mediumint" | "int" | "bigint" => TypeFamily::WholeNumber,
+            "decimal" => TypeFamily::Decimal,
+            "float" | "double" => TypeFamily::Float,
+            "bit" => TypeFamily::Bit,
+            "year" => TypeFamily::Year,
+            "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => {
+                TypeFamily::Text
+            }
+            "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => {
+                TypeFamily::Binary
+            }
+            "date" | "datetime" | "timestamp" => TypeFamily::DateTime,
+            _ => TypeFamily::Other,
+        }
     }
 }

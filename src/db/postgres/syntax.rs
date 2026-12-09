@@ -1,6 +1,7 @@
 //! What Postgres's SQL looks like.
 
 use crate::db::dialect::Syntax;
+use crate::schema::TypeFamily;
 use crate::sql::OnConflict;
 
 /// Postgres's [`Syntax`].
@@ -178,15 +179,34 @@ impl Syntax for Postgres {
 
     // Postgres doesn't convert text when it assigns, so a number, date or bytes column needs a
     // cast.
-    fn assigned(value: String, numeric: bool, data_type: &str) -> String {
-        if numeric {
-            format!("CAST({value} AS numeric)")
-        } else if data_type == "date" || data_type.starts_with("timestamp") {
-            format!("CAST({value} AS {data_type})")
-        } else if data_type == "bytea" {
-            format!("convert_to({value}, 'UTF8')")
-        } else {
-            value
+    fn assigned(value: String, family: TypeFamily, data_type: &str) -> String {
+        match family {
+            TypeFamily::WholeNumber
+            | TypeFamily::Decimal
+            | TypeFamily::Float
+            | TypeFamily::Bit
+            | TypeFamily::Year => format!("CAST({value} AS numeric)"),
+            TypeFamily::DateTime => format!("CAST({value} AS {data_type})"),
+            TypeFamily::Binary => format!("convert_to({value}, 'UTF8')"),
+            TypeFamily::Text | TypeFamily::Other => value,
+        }
+    }
+
+    // The schema query names types with `format_type` and the columns query with
+    // information_schema, which agree on these. An array (`integer[]` or `ARRAY`), an enum and
+    // a time of day are others.
+    fn type_family(name: &str) -> TypeFamily {
+        match name {
+            "smallint" | "integer" | "bigint" => TypeFamily::WholeNumber,
+            "numeric" => TypeFamily::Decimal,
+            "real" | "double precision" => TypeFamily::Float,
+            "bit" => TypeFamily::Bit,
+            "character" | "character varying" | "text" => TypeFamily::Text,
+            "bytea" => TypeFamily::Binary,
+            "date" | "timestamp without time zone" | "timestamp with time zone" => {
+                TypeFamily::DateTime
+            }
+            _ => TypeFamily::Other,
         }
     }
 }

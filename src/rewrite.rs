@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::db::Session;
 use crate::report::Step;
-use crate::schema::SourceColumn;
+use crate::schema::{Column, TypeFamily};
 use crate::sql::{self, Dialect, KeyRange};
 
 /// What a sanitize does with the statements it works out.
@@ -106,19 +106,12 @@ pub async fn slice_ends(
 /// Returns the key to slice a table by: its primary key, when that is one column holding whole
 /// numbers, which a range can cut. Any other key, or none, leaves the table in one piece.
 #[must_use]
-pub fn slicing_key<'key>(
-    primary_key: &'key [String],
-    columns: &[SourceColumn],
-) -> Option<&'key str> {
+pub fn slicing_key<'key>(primary_key: &'key [String], columns: &[Column]) -> Option<&'key str> {
     let [key] = primary_key else {
         return None;
     };
     let column = columns.iter().find(|column| &column.name == key)?;
-    let whole = matches!(
-        column.data_type.as_str(),
-        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint"
-    );
-    whole.then_some(key.as_str())
+    (column.family == TypeFamily::WholeNumber).then_some(key.as_str())
 }
 
 /// The statements that sanitize one table.
@@ -230,11 +223,8 @@ mod tests {
         }
     }
 
-    fn column(name: &str, data_type: &str) -> SourceColumn {
-        SourceColumn {
-            name: name.to_string(),
-            data_type: data_type.to_string(),
-        }
+    fn column(dialect: Dialect, name: &str, data_type: &str) -> Column {
+        Column::new(dialect, name.to_string(), data_type, None)
     }
 
     #[test]
@@ -260,23 +250,42 @@ mod tests {
     #[test]
     fn slices_only_by_a_single_whole_number_key() {
         let id = vec!["id".to_string()];
-        let columns = |data_type: &str| [column("id", data_type), column("name", "varchar")];
-        for data_type in [
-            "int",
-            "bigint",
-            "smallint",
-            "tinyint",
-            "mediumint",
-            "integer",
-        ] {
+        let typed = |dialect, data_type: &str| {
+            [
+                column(dialect, "id", data_type),
+                column(dialect, "name", "text"),
+            ]
+        };
+        let columns = |data_type: &str| typed(Dialect::MySql, data_type);
+        let whole = [
+            (Dialect::MySql, "int"),
+            (Dialect::MySql, "bigint"),
+            (Dialect::MySql, "smallint"),
+            (Dialect::MySql, "tinyint"),
+            (Dialect::MySql, "mediumint"),
+            (Dialect::Postgres, "integer"),
+        ];
+        for (dialect, data_type) in whole {
             assert_eq!(
-                slicing_key(&id, &columns(data_type)),
+                slicing_key(&id, &typed(dialect, data_type)),
                 Some("id"),
                 "{data_type}"
             );
         }
-        for data_type in ["varchar", "uuid", "decimal", "numeric", "double", "date"] {
-            assert_eq!(slicing_key(&id, &columns(data_type)), None, "{data_type}");
+        let other = [
+            (Dialect::MySql, "varchar"),
+            (Dialect::Postgres, "uuid"),
+            (Dialect::MySql, "decimal"),
+            (Dialect::Postgres, "numeric"),
+            (Dialect::MySql, "double"),
+            (Dialect::MySql, "date"),
+        ];
+        for (dialect, data_type) in other {
+            assert_eq!(
+                slicing_key(&id, &typed(dialect, data_type)),
+                None,
+                "{data_type}"
+            );
         }
         let pair = vec!["id".to_string(), "name".to_string()];
         assert_eq!(slicing_key(&pair, &columns("bigint")), None, "composite");

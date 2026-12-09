@@ -136,7 +136,8 @@ mod tests {
 
     use super::*;
     use crate::config::{ColumnRef, Columns, Config};
-    use crate::schema::{SourceColumn, SourceTable};
+    use crate::db::Dialect;
+    use crate::schema::{Column, SourceTable};
 
     fn plan(yaml: &str, foreign_keys: &[ForeignKey]) -> Result<Plan> {
         let config: Config = yaml.parse()?;
@@ -152,9 +153,8 @@ mod tests {
                 SourceTable {
                     columns: columns
                         .iter()
-                        .map(|column| SourceColumn {
-                            name: (*column).to_string(),
-                            data_type: "text".to_string(),
+                        .map(|column| {
+                            Column::new(Dialect::MySql, (*column).to_string(), "text", None)
                         })
                         .collect(),
                     estimated_rows: *estimated_rows,

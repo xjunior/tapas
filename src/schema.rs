@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::{ColumnRef, Columns};
+use crate::db::Dialect;
 
 /// The base tables of the source's current database or schema.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -17,7 +18,7 @@ pub struct Schema {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SourceTable {
     /// Its columns, in their order.
-    pub columns: Vec<SourceColumn>,
+    pub columns: Vec<Column>,
     /// The columns of its primary key, in key order. Empty when it has none.
     pub primary_key: Vec<String>,
     /// How many rows the source's statistics say it has, or nothing when it has none yet. Only
@@ -25,14 +26,72 @@ pub struct SourceTable {
     pub estimated_rows: Option<u64>,
 }
 
-/// One column of a table.
+/// One column of a table, as a catalog describes it.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct SourceColumn {
+pub struct Column {
     /// The column's name.
     pub name: String,
-    /// Its type as the source's catalog names it, in lowercase: `bigint` and `datetime` in
-    /// MySQL, `bigint` and `timestamp without time zone` in Postgres.
+    /// Its type as the catalog names it, in lowercase: `bigint` and `datetime` in MySQL, `bigint`
+    /// and `timestamp without time zone` in Postgres.
     pub data_type: String,
+    /// What its type holds, which its database works out from `data_type`.
+    pub family: TypeFamily,
+    /// The most characters a value holds, for text and binary columns, when the catalog read
+    /// says.
+    pub max_chars: Option<usize>,
+}
+
+impl Column {
+    /// Describes a column of a `dialect` database: its type as the catalog names it, such as
+    /// `varchar` or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
+    #[must_use]
+    pub fn new(dialect: Dialect, name: String, data_type: &str, max_chars: Option<u64>) -> Self {
+        Self {
+            name,
+            family: dialect.type_family(data_type),
+            max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            data_type: data_type.to_ascii_lowercase(),
+        }
+    }
+}
+
+/// What a column's type holds, whichever database names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TypeFamily {
+    /// Whole numbers: `int`, `bigint`, Postgres's `integer`.
+    WholeNumber,
+    /// Exact decimals: `decimal`, Postgres's `numeric`.
+    Decimal,
+    /// Floating point: `float`, `double`, Postgres's `real` and `double precision`.
+    Float,
+    /// `bit`.
+    Bit,
+    /// MySQL's `year`.
+    Year,
+    /// Text: `varchar`, `text`, Postgres's `character varying`.
+    Text,
+    /// Bytes: `varbinary`, `blob`, Postgres's `bytea`.
+    Binary,
+    /// A date, or a date and a time: `date`, `datetime`, `timestamp`. A time of day alone isn't.
+    DateTime,
+    /// Anything else: JSON, UUIDs, enums, arrays, times of day.
+    #[default]
+    Other,
+}
+
+impl TypeFamily {
+    /// Whether the type holds numbers, so a text value can't fill it.
+    #[must_use]
+    pub fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            TypeFamily::WholeNumber
+                | TypeFamily::Decimal
+                | TypeFamily::Float
+                | TypeFamily::Bit
+                | TypeFamily::Year
+        )
+    }
 }
 
 /// A foreign key of the source database: the rows of `table` point at rows of `parent` through
@@ -49,69 +108,13 @@ pub struct ForeignKey {
     pub parent: ColumnRef,
 }
 
-/// The types that hold numbers, in either database, so a text value can't fill them.
-const NUMERIC_TYPES: &[&str] = &[
-    "tinyint",
-    "smallint",
-    "mediumint",
-    "int",
-    "integer",
-    "bigint",
-    "decimal",
-    "numeric",
-    "float",
-    "double",
-    "year",
-    "bit",
-    // Postgres's names that MySQL doesn't share.
-    "real",
-    "double precision",
-];
-
-/// Returns whether `data_type` holds numbers. It's a type as either catalog names it, in any
-/// case, with or without a size: `YEAR`, `int(11)`, `double precision`.
-#[must_use]
-pub fn is_numeric(data_type: &str) -> bool {
-    let name = data_type.split('(').next().unwrap_or_default().trim();
-    NUMERIC_TYPES
-        .iter()
-        .any(|numeric| name.eq_ignore_ascii_case(numeric))
-}
-
-/// What the source says about one column of a table.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ColumnInfo {
-    /// The column's name.
-    pub name: String,
-    /// The column holds numbers, so it can't take text.
-    pub numeric: bool,
-    /// The most characters a value holds, for text and binary columns.
-    pub max_chars: Option<usize>,
-    /// The column's `DATA_TYPE`, in lowercase.
-    pub data_type: String,
-}
-
-impl ColumnInfo {
-    /// Describes a column from `information_schema.COLUMNS`: its `DATA_TYPE`, such as `varchar`
-    /// or Postgres's `double precision`, and its `CHARACTER_MAXIMUM_LENGTH`.
-    #[must_use]
-    pub fn new(name: String, data_type: &str, max_chars: Option<u64>) -> Self {
-        Self {
-            name,
-            numeric: is_numeric(data_type),
-            max_chars: max_chars.map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
-            data_type: data_type.to_ascii_lowercase(),
-        }
-    }
-}
-
 /// One row of a schema query: a column of a table, and the table's estimated rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaRow {
     /// The table's name.
     pub table: String,
     /// The column, or nothing for a table that has none.
-    pub column: Option<SourceColumn>,
+    pub column: Option<Column>,
     /// The table's estimated rows.
     pub estimated_rows: Option<u64>,
 }
@@ -156,9 +159,8 @@ mod tests {
     fn row(table: &str, column: Option<(&str, &str)>, estimated_rows: Option<u64>) -> SchemaRow {
         SchemaRow {
             table: table.to_string(),
-            column: column.map(|(name, data_type)| SourceColumn {
-                name: name.to_string(),
-                data_type: data_type.to_string(),
+            column: column.map(|(name, data_type)| {
+                Column::new(Dialect::MySql, name.to_string(), data_type, None)
             }),
             estimated_rows,
         }
@@ -220,11 +222,18 @@ mod tests {
 
     #[test]
     fn knows_postgres_numeric_types() {
+        let column = |data_type, max_chars| {
+            Column::new(Dialect::Postgres, "n".to_string(), data_type, max_chars)
+        };
         for data_type in ["integer", "numeric", "real", "double precision"] {
-            let column = ColumnInfo::new("n".to_string(), data_type, None);
-            assert!(column.numeric, "{data_type} holds numbers");
+            assert!(
+                column(data_type, None).family.is_numeric(),
+                "{data_type} holds numbers"
+            );
         }
-        let column = ColumnInfo::new("s".to_string(), "character varying", Some(20));
-        assert!(!column.numeric, "character varying holds text");
+        assert!(
+            !column("character varying", Some(20)).family.is_numeric(),
+            "character varying holds text"
+        );
     }
 }

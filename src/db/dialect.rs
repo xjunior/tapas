@@ -5,6 +5,7 @@ use std::fmt::{self, Display, Formatter};
 
 use super::mysql::syntax::MySql;
 use super::postgres::syntax::Postgres;
+use crate::schema::TypeFamily;
 use crate::sql::{Kind, OnConflict};
 
 /// The SQL literal for a missing value.
@@ -116,9 +117,13 @@ pub(crate) trait Syntax {
     /// The truth of `condition` as a number: 1 or 0.
     fn truth_as_number(condition: &str) -> String;
 
-    /// What the text expression `value` becomes to be assigned to a column of `data_type`, which
-    /// holds numbers when `numeric` is set.
-    fn assigned(value: String, numeric: bool, data_type: &str) -> String;
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, whose
+    /// type is of `family`.
+    fn assigned(value: String, family: TypeFamily, data_type: &str) -> String;
+
+    /// What a column of the type `name` holds. `name` is as the catalog spells it, in lowercase
+    /// and without a size.
+    fn type_family(name: &str) -> TypeFamily;
 
     fn push_identifier(out: &mut Vec<u8>, name: &str) {
         out.push(Self::QUOTE);
@@ -394,13 +399,25 @@ impl Dialect {
         }
     }
 
-    /// What the text expression `value` becomes to be assigned to a column of `data_type`, which
-    /// holds numbers when `numeric` is set.
+    /// What the text expression `value` becomes to be assigned to a column of `data_type`, whose
+    /// type is of `family`.
     #[must_use]
-    pub fn assigned(self, value: String, numeric: bool, data_type: &str) -> String {
+    pub fn assigned(self, value: String, family: TypeFamily, data_type: &str) -> String {
         match self {
-            Dialect::MySql => MySql::assigned(value, numeric, data_type),
-            Dialect::Postgres => Postgres::assigned(value, numeric, data_type),
+            Dialect::MySql => MySql::assigned(value, family, data_type),
+            Dialect::Postgres => Postgres::assigned(value, family, data_type),
+        }
+    }
+
+    /// What a column of `data_type` holds, as the catalog names it, in any case and with or
+    /// without a size: `YEAR`, `int(11)`, `double precision`.
+    #[must_use]
+    pub fn type_family(self, data_type: &str) -> TypeFamily {
+        let name = data_type.split('(').next().unwrap_or_default().trim();
+        let name = name.to_ascii_lowercase();
+        match self {
+            Dialect::MySql => MySql::type_family(&name),
+            Dialect::Postgres => Postgres::type_family(&name),
         }
     }
 }

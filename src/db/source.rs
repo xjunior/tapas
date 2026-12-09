@@ -9,7 +9,7 @@ use crate::config::{ColumnRef, Columns};
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
-use crate::schema::{ColumnInfo, ForeignKey, Schema, SchemaRow, SourceColumn};
+use crate::schema::{Column, ForeignKey, Schema, SchemaRow};
 use crate::sql::{self, Dialect, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
@@ -159,24 +159,22 @@ impl Source {
     }
 
     /// Returns the columns of `tables` in the current database, per table, in their order.
-    pub async fn columns(&self, tables: &[&str]) -> Result<BTreeMap<String, Vec<ColumnInfo>>> {
+    pub async fn columns(&self, tables: &[&str]) -> Result<BTreeMap<String, Vec<Column>>> {
         let query = sql::columns_query(self.dialect(), tables);
         let query = str::from_utf8(&query).context("table names are UTF-8")?;
         let rows = self.text_rows(query, Catalog::Columns).await?;
-        let mut columns: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
+        let mut columns: BTreeMap<String, Vec<Column>> = BTreeMap::new();
         for row in &rows {
             let max_chars: Option<u64> = value(row, 3)
                 .map(str::parse)
                 .transpose()
                 .context("reading a column's length")?;
-            columns
-                .entry(text(row, 0))
-                .or_default()
-                .push(ColumnInfo::new(
-                    text(row, 1),
-                    value(row, 2).unwrap_or_default(),
-                    max_chars,
-                ));
+            columns.entry(text(row, 0)).or_default().push(Column::new(
+                self.dialect(),
+                text(row, 1),
+                value(row, 2).unwrap_or_default(),
+                max_chars,
+            ));
         }
         Ok(columns)
     }
@@ -195,9 +193,9 @@ impl Source {
                 .context("reading a table's estimated rows")?;
             rows.push(SchemaRow {
                 table: text(row, 0),
-                column: value(row, 1).map(|name| SourceColumn {
-                    name: name.to_string(),
-                    data_type: value(row, 2).unwrap_or_default().to_lowercase(),
+                column: value(row, 1).map(|name| {
+                    let data_type = value(row, 2).unwrap_or_default();
+                    Column::new(self.dialect(), name.to_string(), data_type, None)
                 }),
                 estimated_rows: estimate.and_then(|rows| u64::try_from(rows).ok()),
             });
