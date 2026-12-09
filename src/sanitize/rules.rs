@@ -129,6 +129,40 @@ pub(super) fn resolve(
     references: &BTreeSet<&str>,
     columns: &[Column],
 ) -> Result<Vec<Sanitized>> {
+    check_named_columns(table, own, columns)?;
+    let chosen = choose(table, own, global, references, columns)?;
+    let mut sanitized = Vec::with_capacity(chosen.len());
+    for column in &chosen {
+        let action = match &column.rule.replacement {
+            Replacement::Keep => continue,
+            Replacement::Null => Action::Literal(sql::NULL.to_vec()),
+            Replacement::Value(text) => value(dialect, table, column, text)?,
+            Replacement::Fake(fake) => fake_of(table, column, *fake)?,
+            Replacement::Template(template) => {
+                template_of(dialect, table, column, &template.parts, &chosen, columns)?
+            }
+        };
+        sanitized.push(Sanitized {
+            column: column.column.name.clone(),
+            action,
+            max_chars: column.column.max_chars,
+            family: column.column.family,
+            data_type: column.column.data_type.clone(),
+        });
+    }
+    Ok(sanitized)
+}
+
+/// A column a rule changes, before it is checked against what the column holds.
+struct Chosen<'a> {
+    column: &'a Column,
+    rule: &'a Rule,
+    /// Where the rule is defined, for messages.
+    origin: String,
+}
+
+/// Fails when one of `table`'s `own` rules names a column the table lacks.
+fn check_named_columns(table: &str, own: &[Rule], columns: &[Column]) -> Result<()> {
     for rule in own.iter().filter(|rule| rule.pattern.is_exact()) {
         if !columns
             .iter()
@@ -141,8 +175,19 @@ pub(super) fn resolve(
             );
         }
     }
+    Ok(())
+}
 
-    let mut chosen: Vec<(&Column, &Rule, String)> = Vec::new();
+/// Returns the columns of `table` that a rule changes, with the rule. Fails on one that a
+/// reference follows.
+fn choose<'a>(
+    table: &str,
+    own: &'a [Rule],
+    global: &'a [Rule],
+    references: &BTreeSet<&str>,
+    columns: &'a [Column],
+) -> Result<Vec<Chosen<'a>>> {
+    let mut chosen = Vec::new();
     for column in columns {
         let Some((rule, origin)) = pick(table, &column.name, own, global)? else {
             continue;
@@ -165,78 +210,88 @@ pub(super) fn resolve(
                 column.name
             );
         }
-        chosen.push((column, rule, origin));
-    }
-
-    let mut sanitized = Vec::with_capacity(chosen.len());
-    for (column, rule, origin) in &chosen {
-        let name = &column.name;
-        let action = match &rule.replacement {
-            Replacement::Keep => continue,
-            Replacement::Null => Action::Literal(sql::NULL.to_vec()),
-            Replacement::Value(text) => {
-                if column.family.is_numeric() && text.parse::<f64>().is_err() {
-                    bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
-                }
-                let length = text.chars().count();
-                if let Some(max) = column.max_chars
-                    && length > max
-                {
-                    bail!(
-                        "{origin}: `{text}` has {length} characters, but {table}.{name} holds \
-                         {max}"
-                    );
-                }
-                Action::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
-            }
-            Replacement::Fake(fake) => {
-                if column.family.is_numeric() && !fake.is_digits() {
-                    bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
-                }
-                Action::Fake(*fake)
-            }
-            Replacement::Template(template) => {
-                if column.family.is_numeric() {
-                    bail!("{origin}: {table}.{name} holds numbers, but a template makes text");
-                }
-                let mut pieces = Vec::with_capacity(template.parts.len());
-                for part in &template.parts {
-                    pieces.push(match part {
-                        TemplatePart::Text(text) => {
-                            Piece::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
-                        }
-                        TemplatePart::Column(wanted) => {
-                            let Some(found) = columns
-                                .iter()
-                                .find(|column| column.name.eq_ignore_ascii_case(wanted))
-                            else {
-                                bail!("{origin}: the template uses {wanted}, which {table} lacks");
-                            };
-                            if chosen
-                                .iter()
-                                .any(|(column, _, _)| column.name == found.name)
-                            {
-                                bail!(
-                                    "{origin}: the template uses {wanted}, which is sanitized \
-                                     too, so its original value would leak"
-                                );
-                            }
-                            Piece::Column(found.name.clone())
-                        }
-                    });
-                }
-                Action::Template(pieces)
-            }
-        };
-        sanitized.push(Sanitized {
-            column: name.clone(),
-            action,
-            max_chars: column.max_chars,
-            family: column.family,
-            data_type: column.data_type.clone(),
+        chosen.push(Chosen {
+            column,
+            rule,
+            origin,
         });
     }
-    Ok(sanitized)
+    Ok(chosen)
+}
+
+/// Returns the literal `text` for `chosen`, once it fits the column.
+fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Result<Action> {
+    let Chosen { column, origin, .. } = chosen;
+    let name = &column.name;
+    if column.family.is_numeric() && text.parse::<f64>().is_err() {
+        bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
+    }
+    let length = text.chars().count();
+    if let Some(max) = column.max_chars
+        && length > max
+    {
+        bail!("{origin}: `{text}` has {length} characters, but {table}.{name} holds {max}");
+    }
+    Ok(Action::Literal(sql::literal(
+        dialect,
+        Kind::Text,
+        Some(text.as_bytes()),
+    )))
+}
+
+/// Returns `fake` for `chosen`, once the column can hold what it makes.
+fn fake_of(table: &str, chosen: &Chosen<'_>, fake: Fake) -> Result<Action> {
+    let Chosen { column, origin, .. } = chosen;
+    if column.family.is_numeric() && !fake.is_digits() {
+        bail!(
+            "{origin}: {table}.{} holds numbers, but fake {fake} makes text",
+            column.name
+        );
+    }
+    Ok(Action::Fake(fake))
+}
+
+/// Returns the pieces of a template made of `parts` for `chosen`. Fails when the column holds numbers, or the template
+/// reads a column the table lacks or one that is sanitized too.
+fn template_of(
+    dialect: Dialect,
+    table: &str,
+    chosen: &Chosen<'_>,
+    parts: &[TemplatePart],
+    all: &[Chosen<'_>],
+    columns: &[Column],
+) -> Result<Action> {
+    let Chosen { column, origin, .. } = chosen;
+    if column.family.is_numeric() {
+        bail!(
+            "{origin}: {table}.{} holds numbers, but a template makes text",
+            column.name
+        );
+    }
+    let mut pieces = Vec::with_capacity(parts.len());
+    for part in parts {
+        pieces.push(match part {
+            TemplatePart::Text(text) => {
+                Piece::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
+            }
+            TemplatePart::Column(wanted) => {
+                let Some(found) = columns
+                    .iter()
+                    .find(|column| column.name.eq_ignore_ascii_case(wanted))
+                else {
+                    bail!("{origin}: the template uses {wanted}, which {table} lacks");
+                };
+                if all.iter().any(|other| other.column.name == found.name) {
+                    bail!(
+                        "{origin}: the template uses {wanted}, which is sanitized too, so its \
+                         original value would leak"
+                    );
+                }
+                Piece::Column(found.name.clone())
+            }
+        });
+    }
+    Ok(Action::Template(pieces))
 }
 
 /// Picks the rule for `column`, and says where it's defined. The table's own rules win over
