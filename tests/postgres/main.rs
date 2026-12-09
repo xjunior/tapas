@@ -779,12 +779,20 @@ async fn a_failed_run_keeps_the_tables_it_finished_and_a_rerun_completes_the_sam
     target
         .batch_execute("ALTER TABLE users ADD CONSTRAINT no_top CHECK (id NOT BETWEEN 91 AND 100)")
         .await?;
+    // The users' cycle waits for countries, so countries commits before the target refuses a
+    // user. Without it the two run side by side, and when the refusal comes first, the run stops
+    // before countries' commit, which waited in the writer's queue. This sampler finds no user
+    // the first one doesn't.
+    let samplers = format!(
+        "{RERUN_SAMPLERS}  - table: users\n    where: id > 290\n    of:\n      country_id: countries.id\n"
+    );
+    let samplers = samplers.as_str();
 
     let run = Options {
         transaction: Transaction::Run,
         ..Options::default()
     };
-    rerun(&base, databases, RERUN_SAMPLERS, run)
+    rerun(&base, databases, samplers, run)
         .await
         .expect_err("the target refuses users 91-100");
     for table in ["countries", "users", "orders"] {
@@ -799,7 +807,7 @@ async fn a_failed_run_keeps_the_tables_it_finished_and_a_rerun_completes_the_sam
         transaction: Transaction::Table,
         ..Options::default()
     };
-    rerun(&base, databases, RERUN_SAMPLERS, per_table)
+    rerun(&base, databases, samplers, per_table)
         .await
         .expect_err("the target refuses users 91-100");
     assert_eq!(
@@ -818,7 +826,7 @@ async fn a_failed_run_keeps_the_tables_it_finished_and_a_rerun_completes_the_sam
     target
         .batch_execute("ALTER TABLE users DROP CONSTRAINT no_top")
         .await?;
-    rerun(&base, databases, RERUN_SAMPLERS, per_table).await?;
+    rerun(&base, databases, samplers, per_table).await?;
     for (table, expected) in [("countries", "5"), ("users", "30"), ("orders", "90")] {
         assert_eq!(
             count(&target, table).await?,
