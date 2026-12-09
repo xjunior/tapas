@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use super::sensitive::{self, Sensitive};
 use crate::db::Dialect;
 use crate::sanitize::{ReferenceEnd, followed_by};
-use crate::schema::{ForeignKey, Schema, SourceTable, TypeFamily};
+use crate::schema::{ForeignKey, Holds, Schema, SourceTable, TypeFamily};
 use crate::sql;
 
 /// The estimated rows up to which a table is kept whole with `limit: all`.
@@ -361,12 +361,10 @@ impl Proposal {
 
 /// Returns the proposal for a column that looks like `what`.
 fn proposal_for(what: Sensitive, column: &str, family: TypeFamily) -> Proposal {
-    let numeric = match family {
-        TypeFamily::Bit | TypeFamily::BitString => return Proposal::NullBits,
-        TypeFamily::WholeNumber | TypeFamily::Decimal | TypeFamily::Float | TypeFamily::Year => {
-            true
-        }
-        TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => false,
+    let numeric = match family.holds() {
+        Holds::NumberAsBits | Holds::Bits => return Proposal::NullBits,
+        Holds::Numbers => true,
+        Holds::Other => false,
     };
     let text = |kind: &'static str| {
         if numeric {

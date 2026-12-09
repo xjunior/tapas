@@ -81,21 +81,42 @@ pub enum TypeFamily {
     Other,
 }
 
+/// What a column's values are, to a rule that replaces them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// Numbers.
+    Numbers,
+    /// A number, kept as bits.
+    NumberAsBits,
+    /// A string of bits, which is neither a number nor text.
+    Bits,
+    /// Text, bytes, dates and everything else.
+    Other,
+}
+
 impl TypeFamily {
-    /// Whether the type holds numbers, so a text value can't fill it.
+    /// Returns what a column of the type holds.
     #[must_use]
-    pub fn is_numeric(self) -> bool {
+    pub fn holds(self) -> Holds {
         match self {
             TypeFamily::WholeNumber
             | TypeFamily::Decimal
             | TypeFamily::Float
-            | TypeFamily::Bit
-            | TypeFamily::Year => true,
-            TypeFamily::BitString
-            | TypeFamily::Text
-            | TypeFamily::Binary
-            | TypeFamily::DateTime
-            | TypeFamily::Other => false,
+            | TypeFamily::Year => Holds::Numbers,
+            TypeFamily::Bit => Holds::NumberAsBits,
+            TypeFamily::BitString => Holds::Bits,
+            TypeFamily::Text | TypeFamily::Binary | TypeFamily::DateTime | TypeFamily::Other => {
+                Holds::Other
+            }
+        }
+    }
+
+    /// Whether the type holds numbers, so a text value can't fill it.
+    #[must_use]
+    pub fn is_numeric(self) -> bool {
+        match self.holds() {
+            Holds::Numbers | Holds::NumberAsBits => true,
+            Holds::Bits | Holds::Other => false,
         }
     }
 }
