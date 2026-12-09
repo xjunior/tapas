@@ -177,9 +177,12 @@ and a full child points at only some of its parent's rows, so `users` is queried
 
 The log has a heartbeat (`heartbeat`): every 60 seconds a task prints what still runs, as
 [the command line](cli.md#progress-and-the-heartbeat) shows. `Progress` holds the samplers and cycles in flight, a
-count of queries and a count of rows written. A guard registers each sampler, cycle and query, and removes it when it
-ends, however it ends. Rows are added once per batch, never per row, and the lock on the list is never held across an
-`.await`. The task is dropped, and so stops, when the extraction ends.
+count of queries, a count of rows written, and what the writer does. A guard registers each sampler, cycle and query,
+and removes it when it ends, however it ends. Rows are added once per batch, never per row, and the lock on the list is
+never held across an `.await`. The writer's state is one atomic word that packs its task (a statement or a commit), its
+queue length and when it began; the writer's `WriterReport` stores it as each statement or commit begins and clears it
+as it ends. `run` makes the `Progress`, so the writer, which opens before the extraction, reports to the same one. The
+task is dropped, and so stops, when the extraction ends.
 
 Duplicates are found by hashing the primary key's values with 128-bit xxh3, or the whole row when the table has no
 key. A row that changed between two reads, such as one in a busy table, is still one row, and the first read is the
@@ -220,7 +223,7 @@ aren't part of it, which is what makes the same value's fake the same everywhere
 `board` keeps a few atomic counters per sampler: its state, its queries and how many finished, its cycle round,
 and the rows it returned and wrote. `extract` adds to them through its `RunReport`, once per query and per batch, never
 per row, with relaxed atomic adds that take no lock. Without `--tui` there is no board, so a run pays one branch per
-query and batch.
+query and batch, and for the heartbeat two relaxed atomic stores and a clock read per statement it writes.
 
 `activity` adds what the counters can't say: which queries run right now. `run_query`'s `QueryReport` takes a ticket
 when it starts, marks it as connected once it holds a source connection, and adds its rows once per batch. The ticket's `Drop`
@@ -235,7 +238,9 @@ holds it across an `.await`. The Writes section's table is the board's count of 
 the rows the writer ran for it, summed per table, so it needs no state of its own.
 
 The screen runs on its own thread, redraws every 100 ms from a snapshot of the counters, and can't hold up the
-extraction. Everything it shows comes from queries tapas runs anyway, so it adds none to the source. That is also why it
+extraction. `Tui::try_start` takes the terminal over before it starts the thread, so a screen that can't start fails
+the run before the output opens, instead of leaving it with no screen and no log. Everything it shows comes from
+queries tapas runs anyway, so it adds none to the source. That is also why it
 shows query counts, not row percentages: a row total would take a `COUNT(*)` per query. See
 [`--tui`](cli.md#--tui).
 

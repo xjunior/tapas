@@ -991,6 +991,19 @@ Error: --tui needs a terminal, but stdout isn't one; leave --tui out to run with
 
 `--tui` needs an interactive terminal. In CI or a pipe, leave it out.
 
+### The progress screen can't start
+
+```text
+Error: the progress screen can't start; leave --tui out to run without it
+
+Caused by:
+    Device not configured (os error 6)
+```
+
+stdout is a terminal, but tapas couldn't take it over, as when it runs with no controlling terminal. The run stops
+before it opens the output, so nothing was written. Leave `--tui` out; the log and its
+[heartbeat](cli.md#progress-and-the-heartbeat) say what the run does instead.
+
 ### Unexpected argument '--plan'
 
 ```text
