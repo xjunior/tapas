@@ -1,4 +1,4 @@
-//! What every subcommand but `init` starts from: the plan, and the foreign keys it follows.
+//! What `run`, `plan` and `validate` start from: the plan, and the foreign keys it follows.
 
 use anyhow::Result;
 
@@ -8,7 +8,7 @@ use crate::plan::Plan;
 use crate::schema::{ForeignKey, Schema};
 use crate::since::Since;
 
-/// What every subcommand but `init` starts from: the plan, the foreign keys it was made with, and
+/// What `run`, `plan` and `validate` start from: the plan, the foreign keys it was made with, and
 /// the source they came from.
 pub struct Prepared {
     /// The plan the configs and the source's foreign keys make.

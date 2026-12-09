@@ -86,8 +86,9 @@ pub async fn forecast(
     Ok(crate::advice::forecast::report(&estimated))
 }
 
-/// Asks `source`, which explains queries, how many rows each `since` query of `plan` that needs no values from
-/// a parent would return, by the sampler's origin. A query it has no estimate for is left out.
+/// Asks `source`, which explains queries, how many rows each `since` query of `plan` that needs no
+/// values from a parent would return, by the sampler's origin. A query it has no estimate for is
+/// left out.
 async fn since_estimates(
     plan: &Plan,
     source: &Source,
