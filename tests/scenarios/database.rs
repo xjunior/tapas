@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// The rows a query returned, each value as text, or `None` for NULL.
 pub type Rows = Vec<Vec<Option<String>>>;
@@ -21,6 +21,8 @@ pub trait Database: Sized {
     const SCHEME: &'static str;
     /// The character that quotes a table or column name.
     const QUOTE: char;
+    /// The type of an id the database numbers itself when a row comes without one.
+    const AUTO_ID: &'static str;
     /// The type of a date and time without a time zone.
     const DATETIME: &'static str;
     /// The type of a date and time with a time zone, or that the database stores in UTC.
@@ -31,6 +33,15 @@ pub trait Database: Sized {
     const VARCHAR: &'static str;
     /// What the database's error says when a user lacks the privilege to read a table.
     const PERMISSION_DENIED: &'static str;
+    /// Whether `--create` gives a table it makes the source's foreign keys. On Postgres it makes
+    /// the columns and the primary key only, as `docs/limitations.md` says.
+    const CREATE_KEEPS_FOREIGN_KEYS: bool;
+    /// The function that names the schema `information_schema` lists the tables of.
+    const CURRENT_SCHEMA: &'static str;
+    /// The statement that starts a transaction.
+    const BEGIN: &'static str;
+    /// What the database's error says when a row repeats a key.
+    const DUPLICATE_KEY: &'static str;
     /// What tapas adds to an error that says the source or the target has no tables, blank line
     /// included; empty if it adds nothing.
     const NO_TABLES_HINT: &'static str;
@@ -56,6 +67,16 @@ pub trait Database: Sized {
     /// The rows `query` returns.
     async fn rows(&mut self, query: &str) -> Result<Rows>;
 
+    /// The one value `query` returns, as text.
+    async fn scalar(&mut self, query: &str) -> Result<String> {
+        self.rows(query)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next().flatten())
+            .with_context(|| format!("`{query}` returned no value"))
+    }
+
     /// Creates `user`, with the password `pw`, who sees the tables of the database `name` but can
     /// read no row of them, and returns the URL of the database as that user.
     async fn create_user_who_cannot_read(base: &str, name: &str, user: &str) -> Result<String>;
@@ -65,6 +86,9 @@ pub trait Database: Sized {
 
     /// The estimates the catalogs may give of a table of `rows` rows, just analyzed.
     fn estimates(rows: u64) -> RangeInclusive<u64>;
+
+    /// The statements a SQL file of the sample empties `tables` with, in that order.
+    fn truncate(tables: &[&str]) -> String;
 
     /// A table of the numbers from 1 to `count`, in a column `i`, to seed rows from, as in
     /// `INSERT INTO users SELECT i FROM {series}`.

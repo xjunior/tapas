@@ -135,11 +135,16 @@ pub struct MySql(Conn);
 impl Database for MySql {
     const SCHEME: &'static str = "mysql";
     const QUOTE: char = '`';
+    const AUTO_ID: &'static str = "BIGINT AUTO_INCREMENT";
     const DATETIME: &'static str = "DATETIME";
     const DATETIME_WITH_ZONE: &'static str = "TIMESTAMP";
     const ANALYZE: &'static str = "ANALYZE TABLE";
     const VARCHAR: &'static str = "varchar";
     const PERMISSION_DENIED: &'static str = "SELECT command denied";
+    const CREATE_KEEPS_FOREIGN_KEYS: bool = true;
+    const CURRENT_SCHEMA: &'static str = "DATABASE()";
+    const BEGIN: &'static str = "START TRANSACTION";
+    const DUPLICATE_KEY: &'static str = "Duplicate entry";
     const NO_TABLES_HINT: &'static str = "";
 
     fn url() -> Option<String> {
@@ -219,6 +224,15 @@ impl Database for MySql {
     fn estimates(rows: u64) -> RangeInclusive<u64> {
         // InnoDB counts the rows of a sample of pages, so its estimate strays by a few percent.
         rows * 9 / 10..=rows * 11 / 10
+    }
+
+    fn truncate(tables: &[&str]) -> String {
+        // MySQL empties one table per statement.
+        let statements: Vec<String> = tables
+            .iter()
+            .map(|table| format!("TRUNCATE TABLE `{table}`;\n"))
+            .collect();
+        statements.concat()
     }
 
     fn series(count: u32) -> String {

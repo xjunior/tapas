@@ -209,11 +209,16 @@ pub struct Postgres(Client);
 impl Database for Postgres {
     const SCHEME: &'static str = "postgres";
     const QUOTE: char = '"';
+    const AUTO_ID: &'static str = "bigserial";
     const DATETIME: &'static str = "timestamp";
     const DATETIME_WITH_ZONE: &'static str = "timestamptz";
     const ANALYZE: &'static str = "ANALYZE";
     const VARCHAR: &'static str = "character varying";
     const PERMISSION_DENIED: &'static str = "permission denied";
+    const CREATE_KEEPS_FOREIGN_KEYS: bool = false;
+    const CURRENT_SCHEMA: &'static str = "current_schema()";
+    const BEGIN: &'static str = "BEGIN";
+    const DUPLICATE_KEY: &'static str = "duplicate key";
     const NO_TABLES_HINT: &'static str = "\n\nhint: tapas reads the tables of current_schema(); for \
                                           another schema, add ?options=-c%20search_path%3Dapp to \
                                           the URL";
@@ -281,6 +286,12 @@ impl Database for Postgres {
     fn estimates(rows: u64) -> RangeInclusive<u64> {
         // ANALYZE reads every row of a table this small.
         rows..=rows
+    }
+
+    fn truncate(tables: &[&str]) -> String {
+        // Postgres empties every table in one statement, so their foreign keys hold throughout.
+        let quoted: Vec<String> = tables.iter().map(|table| format!("\"{table}\"")).collect();
+        format!("TRUNCATE TABLE {};\n", quoted.join(", "))
     }
 
     fn series(count: u32) -> String {
