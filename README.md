@@ -64,10 +64,10 @@ docker run --rm -v "$PWD:/work" chjunior/tapas --help
 You can also download a build from the [releases](https://github.com/xjunior/tapas/releases). There are builds for
 Linux (x86_64 and arm64, static) and macOS (Apple silicon and Intel), and each one has a SHA-256 checksum.
 
-Or build it yourself with Rust 1.89 or newer.
+Or build it yourself with Rust 1.89 or newer. `--locked` builds it with the dependency versions CI tested.
 
 ```sh
-cargo install --git https://github.com/xjunior/tapas
+cargo install --locked --git https://github.com/xjunior/tapas
 ```
 
 ## Quick start

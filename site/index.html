@@ -154,10 +154,10 @@
     <div class="panel" id="panel-cargo">
       <h2>Build with Cargo</h2>
       <div class="install">
-        <code id="cmd-cargo">cargo install --git https://github.com/xjunior/tapas</code>
+        <code id="cmd-cargo">cargo install --locked --git https://github.com/xjunior/tapas</code>
         <button class="copy" type="button" data-copy="cmd-cargo" aria-label="Copy the Cargo command" hidden>Copy</button>
       </div>
-      <p class="hint">Builds tapas from source, with Rust 1.89 or newer.</p>
+      <p class="hint">Builds tapas from source, with Rust 1.89 or newer. <code class="inline">--locked</code> uses the dependency versions CI tested.</p>
     </div>
     <p class="hint">Or download a build for Linux or macOS from the <a href="https://github.com/xjunior/tapas/releases">releases</a>.</p>
     <p class="visually-hidden" role="status" id="copy-status"></p>
