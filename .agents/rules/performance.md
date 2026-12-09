@@ -4,10 +4,10 @@ tapas streams millions of rows through a few hot paths. Be conservative: a chang
 
 ## Hot paths
 Anything that runs per row or per value. Today that's:
-- reading: the row loops in `source.rs` (`mysql_rows`, `postgres_rows`) and `extract::run_query`;
+- reading: the row loops `mysql_rows` and `postgres_rows`, in each database's `db/<db>/rows.rs`, and `extract::run_query`;
 - batching: `Batcher::push_row`, `Batcher::write`, `build_statement`, `remember`, `identity_hash`, `row_hash` and `KeySet::insert`;
 - values: `sql::literal`, `sql::insert` and the sanitizer's `Placed::apply`;
-- writing: the output writers.
+- writing: `write_statements` in `output/file.rs`, the target's writer loop in `output/target.rs`, and the `write` it calls in each database's `db/<db>/session.rs`.
 
 Code that runs once per sampler, query or table is cold by comparison. When a hot function moves or is renamed, update this list in the same PR.
 

@@ -6,7 +6,8 @@ Keep tapas easy to change: each piece has one job, and pieces depend on small, s
 Each module has one reason to change. Keep this split:
 - `config` reads and validates YAML.
 - `plan` decides what to extract and in what order. It does no I/O.
-- `sql` builds SQL text and does no I/O.
+- `sql` builds SQL text and does no I/O. It asks `Dialect` how each database spells it.
+- `db` holds everything one database does differently, and nothing else: one folder per database, and the types that pick one.
 - `extract` runs queries and tracks state.
 - `output` writes the sample.
 - `run` wires them together.
