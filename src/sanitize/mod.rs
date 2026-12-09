@@ -3,47 +3,34 @@
 //! Rules are checked against the source's columns once, before anything is extracted, so a typo
 //! or a rule that would break a reference stops the run before it writes a row.
 
+pub mod fake;
+mod rules;
+mod seed;
+mod values;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{BuildHasher, RandomState};
-use std::io::Write;
-use std::mem;
-use std::str::FromStr;
-use std::time::SystemTime;
 
-use anyhow::{Result, anyhow, bail};
-use xxhash_rust::xxh3;
+use anyhow::{Result, bail};
 
-use crate::config::{Columns, Replacement, Rule, Sampler, Sanitize, TemplatePart};
+use self::rules::{Action, Piece, Sanitized, resolve};
+use crate::config::{Rule, Sanitize};
 use crate::db::Dialect;
-use crate::fake::Fake;
 use crate::plan::Plan;
-use crate::schema::{Column, ForeignKey, TypeFamily};
-use crate::sql::{self, Kind};
+use crate::schema::{Column, TypeFamily};
+use crate::sql;
 
-/// Where fake values start from. The same seed turns the same original value into the same fake
-/// one, run after run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Seed(u64);
+pub use self::rules::followed_columns;
+pub use self::seed::Seed;
+pub use self::values::{Placed, Scratch};
 
-impl Seed {
-    /// Returns a seed no other run shares.
-    #[must_use]
-    pub fn random() -> Self {
-        Self(RandomState::new().hash_one(SystemTime::now()))
-    }
-}
-
-/// Any text, such as a passphrase from a secret store.
-impl FromStr for Seed {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text.is_empty() {
-            return Err("the seed can't be empty".to_string());
-        }
-        Ok(Self(xxh3::xxh3_64(text.as_bytes())))
-    }
-}
+#[cfg(test)]
+use self::fake::Fake;
+#[cfg(test)]
+use crate::config::Replacement;
+#[cfg(test)]
+use crate::schema::ForeignKey;
+#[cfg(test)]
+use crate::sql::Kind;
 
 /// A column an in-place sanitize rewrites, and the SQL expression that makes its new value.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,34 +39,6 @@ pub struct Assignment {
     pub column: String,
     /// The new value, which can read the row's current values.
     pub expression: String,
-}
-
-/// What a sanitized column's values become.
-#[derive(Debug, Clone, PartialEq)]
-enum Action {
-    /// This literal: NULL, or a configured value.
-    Literal(Vec<u8>),
-    /// A made-up value, from the original one.
-    Fake(Fake),
-    /// `CONCAT` of these pieces.
-    Template(Vec<Piece>),
-}
-
-/// A piece of a template.
-#[derive(Debug, Clone, PartialEq)]
-enum Piece {
-    Literal(Vec<u8>),
-    Column(String),
-}
-
-/// One sanitized column of a table.
-#[derive(Debug, Clone, PartialEq)]
-struct Sanitized {
-    column: String,
-    action: Action,
-    max_chars: Option<usize>,
-    family: TypeFamily,
-    data_type: String,
 }
 
 /// Every table's sanitized columns, and the seed fakes start from.
@@ -229,369 +188,6 @@ impl Sanitizer {
             format!("{name} IS NULL")
         };
         format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
-    }
-
-    /// Finds `table`'s sanitized columns among a query's column `names`, whose values are
-    /// written as `kinds`.
-    pub fn place(&self, table: &str, names: &[String], kinds: &[Kind]) -> Result<Placed<'_>> {
-        let position = |column: &str| {
-            names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(column))
-                .ok_or_else(|| {
-                    anyhow!("{table} has no column {column} any more, which a sanitize rule needs")
-                })
-        };
-        let mut columns = Vec::new();
-        for sanitized in self.tables.get(table).map_or(&[][..], Vec::as_slice) {
-            let at = position(&sanitized.column)?;
-            let action = match &sanitized.action {
-                Action::Literal(literal) => PlacedAction::Literal(literal),
-                Action::Fake(fake) => PlacedAction::Fake {
-                    fake: *fake,
-                    // Mixing in the fake's name, not the column's, keeps a value's fake the same
-                    // in every column that uses that fake.
-                    seed: self.seed.0 ^ xxh3::xxh3_64(fake.as_str().as_bytes()),
-                },
-                Action::Template(pieces) => {
-                    let mut placed = Vec::with_capacity(pieces.len());
-                    for piece in pieces {
-                        placed.push(match piece {
-                            Piece::Literal(literal) => PlacedPiece::Literal(literal),
-                            Piece::Column(column) => PlacedPiece::Column(position(column)?),
-                        });
-                    }
-                    PlacedAction::Template(placed)
-                }
-            };
-            columns.push(PlacedColumn {
-                position: at,
-                kind: kinds[at],
-                action,
-                max_chars: sanitized.max_chars,
-            });
-        }
-        Ok(Placed {
-            dialect: self.dialect,
-            columns,
-        })
-    }
-}
-
-/// Returns the columns each table has that a reference follows, from either side: the source's
-/// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
-/// A reference to a named sampler is to the table that sampler takes rows from.
-#[must_use]
-pub fn followed_columns(
-    samplers: &[Sampler],
-    foreign_keys: &[ForeignKey],
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut followed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut add = |table: &str, columns: &Columns| {
-        followed
-            .entry(table.to_string())
-            .or_default()
-            .extend(columns.iter().cloned());
-    };
-    for key in foreign_keys {
-        add(&key.table, &key.columns);
-        add(&key.parent.table, &key.parent.columns);
-    }
-    for sampler in samplers {
-        for (columns, parent) in sampler.of.iter().chain(&sampler.deps) {
-            add(&sampler.table, columns);
-            let named = samplers
-                .iter()
-                .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
-            add(
-                named.map_or(parent.table.as_str(), |other| &other.table),
-                &parent.columns,
-            );
-        }
-    }
-    followed
-}
-
-/// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
-fn resolve(
-    dialect: Dialect,
-    table: &str,
-    own: &[Rule],
-    global: &[Rule],
-    references: &BTreeSet<&str>,
-    columns: &[Column],
-) -> Result<Vec<Sanitized>> {
-    for rule in own.iter().filter(|rule| rule.pattern.is_exact()) {
-        if !columns
-            .iter()
-            .any(|column| rule.pattern.matches(&column.name))
-        {
-            bail!(
-                "{}: {table} has no column {}",
-                origin(rule, Some(table)),
-                rule.pattern
-            );
-        }
-    }
-
-    let mut chosen: Vec<(&Column, &Rule, String)> = Vec::new();
-    for column in columns {
-        let Some((rule, origin)) = pick(table, &column.name, own, global)? else {
-            continue;
-        };
-        match rule.replacement {
-            Replacement::Keep => continue,
-            Replacement::Null
-            | Replacement::Value(_)
-            | Replacement::Fake(_)
-            | Replacement::Template(_) => {}
-        }
-        if references
-            .iter()
-            .any(|reference| reference.eq_ignore_ascii_case(&column.name))
-        {
-            bail!(
-                "{origin}: {table}.{} can't be sanitized, because a reference follows it. Add \
-                 `{}: keep` under sanitize.tables.{table}",
-                column.name,
-                column.name
-            );
-        }
-        chosen.push((column, rule, origin));
-    }
-
-    let mut sanitized = Vec::with_capacity(chosen.len());
-    for (column, rule, origin) in &chosen {
-        let name = &column.name;
-        let action = match &rule.replacement {
-            Replacement::Keep => continue,
-            Replacement::Null => Action::Literal(sql::NULL.to_vec()),
-            Replacement::Value(text) => {
-                if column.family.is_numeric() && text.parse::<f64>().is_err() {
-                    bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
-                }
-                let length = text.chars().count();
-                if let Some(max) = column.max_chars
-                    && length > max
-                {
-                    bail!(
-                        "{origin}: `{text}` has {length} characters, but {table}.{name} holds \
-                         {max}"
-                    );
-                }
-                Action::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
-            }
-            Replacement::Fake(fake) => {
-                if column.family.is_numeric() && !fake.is_digits() {
-                    bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
-                }
-                Action::Fake(*fake)
-            }
-            Replacement::Template(template) => {
-                if column.family.is_numeric() {
-                    bail!("{origin}: {table}.{name} holds numbers, but a template makes text");
-                }
-                let mut pieces = Vec::with_capacity(template.parts.len());
-                for part in &template.parts {
-                    pieces.push(match part {
-                        TemplatePart::Text(text) => {
-                            Piece::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
-                        }
-                        TemplatePart::Column(wanted) => {
-                            let Some(found) = columns
-                                .iter()
-                                .find(|column| column.name.eq_ignore_ascii_case(wanted))
-                            else {
-                                bail!("{origin}: the template uses {wanted}, which {table} lacks");
-                            };
-                            if chosen
-                                .iter()
-                                .any(|(column, _, _)| column.name == found.name)
-                            {
-                                bail!(
-                                    "{origin}: the template uses {wanted}, which is sanitized \
-                                     too, so its original value would leak"
-                                );
-                            }
-                            Piece::Column(found.name.clone())
-                        }
-                    });
-                }
-                Action::Template(pieces)
-            }
-        };
-        sanitized.push(Sanitized {
-            column: name.clone(),
-            action,
-            max_chars: column.max_chars,
-            family: column.family,
-            data_type: column.data_type.clone(),
-        });
-    }
-    Ok(sanitized)
-}
-
-/// Picks the rule for `column`, and says where it's defined. The table's own rules win over
-/// global ones, and a rule naming the column wins over a glob. Among globs, the first listed
-/// wins; globs from two files that match the same column are an error, since nothing orders them.
-fn pick<'rules>(
-    table: &str,
-    column: &str,
-    own: &'rules [Rule],
-    global: &'rules [Rule],
-) -> Result<Option<(&'rules Rule, String)>> {
-    let exact = |rule: &&Rule| rule.pattern.is_exact() && rule.pattern.matches(column);
-    let glob = |rule: &&Rule| !rule.pattern.is_exact() && rule.pattern.matches(column);
-
-    if let Some(rule) = own.iter().find(exact) {
-        return Ok(Some((rule, origin(rule, Some(table)))));
-    }
-    let mut globs = own.iter().filter(glob);
-    if let Some(first) = globs.next() {
-        if let Some(other) = globs.find(|other| other.file != first.file) {
-            bail!(
-                "{table}.{column} matches `{}` in {} and `{}` in {}; name the column in one of \
-                 them",
-                first.pattern,
-                first.file,
-                other.pattern,
-                other.file
-            );
-        }
-        return Ok(Some((first, origin(first, Some(table)))));
-    }
-    let rule = global
-        .iter()
-        .find(exact)
-        .or_else(|| global.iter().find(glob));
-    Ok(rule.map(|rule| (rule, origin(rule, None))))
-}
-
-/// Says where a rule is defined: `shop.yml sanitize.tables.users.email`.
-#[must_use]
-fn origin(rule: &Rule, table: Option<&str>) -> String {
-    match table {
-        Some(table) => format!("{} sanitize.tables.{table}.{}", rule.file, rule.pattern),
-        None => format!("{} sanitize.columns.{}", rule.file, rule.pattern),
-    }
-}
-
-/// A table's sanitized columns, found among one query's columns.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Placed<'a> {
-    dialect: Dialect,
-    columns: Vec<PlacedColumn<'a>>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct PlacedColumn<'a> {
-    position: usize,
-    kind: Kind,
-    action: PlacedAction<'a>,
-    max_chars: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum PlacedAction<'a> {
-    Literal(&'a [u8]),
-    Fake { fake: Fake, seed: u64 },
-    Template(Vec<PlacedPiece<'a>>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum PlacedPiece<'a> {
-    Literal(&'a [u8]),
-    Column(usize),
-}
-
-/// Buffers `Placed::apply` reuses from one value to the next.
-#[derive(Debug, Clone, Default)]
-pub struct Scratch {
-    raw: Vec<u8>,
-    text: String,
-}
-
-impl Placed<'_> {
-    /// Returns whether no column of the query is sanitized.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.columns.is_empty()
-    }
-
-    /// Replaces the sanitized values of `row`, a row of literals, in place. NULL and empty
-    /// values stay as they are.
-    pub fn apply(&self, row: &mut [Vec<u8>], scratch: &mut Scratch) {
-        for column in &self.columns {
-            // Taken out, so a template can read the row's other values while this one is built.
-            let mut value = mem::take(&mut row[column.position]);
-            if !is_blank(&value) {
-                write_replacement(self.dialect, column, &mut value, row, scratch);
-            }
-            row[column.position] = value;
-        }
-    }
-}
-
-/// Returns whether a literal is NULL or empty.
-#[must_use]
-fn is_blank(literal: &[u8]) -> bool {
-    literal == sql::NULL || literal == b"''" || literal == b"X''"
-}
-
-/// Replaces `value`, the literal of `column` in `row`, with its sanitized literal.
-fn write_replacement(
-    dialect: Dialect,
-    column: &PlacedColumn<'_>,
-    value: &mut Vec<u8>,
-    row: &[Vec<u8>],
-    scratch: &mut Scratch,
-) {
-    match &column.action {
-        PlacedAction::Literal(literal) => {
-            value.clear();
-            value.extend_from_slice(literal);
-        }
-        PlacedAction::Fake { fake, seed } => {
-            scratch.raw.clear();
-            sql::push_raw(&mut scratch.raw, dialect, column.kind, value);
-            // MySQL's usual collations ignore case, so `Ana@x.com` and `ana@x.com` are the same
-            // value to it, and get the same fake. Postgres values are treated alike, so a value's
-            // fake doesn't depend on which database it came from.
-            scratch.raw.make_ascii_lowercase();
-            scratch.text.clear();
-            fake.write(
-                xxh3::xxh3_128_with_seed(&scratch.raw, *seed),
-                &mut scratch.text,
-            );
-            if let Some(max) = column.max_chars {
-                // Fakes are ASCII, so this cuts between characters.
-                scratch.text.truncate(max);
-            }
-            value.clear();
-            sql::push_literal(value, dialect, Kind::Text, scratch.text.as_bytes());
-        }
-        PlacedAction::Template(pieces) => {
-            value.clear();
-            if column.max_chars.is_some() {
-                value.extend_from_slice(b"LEFT(");
-            }
-            let (open, separator, close) = dialect.concat();
-            value.extend_from_slice(open);
-            for (index, piece) in pieces.iter().enumerate() {
-                if index > 0 {
-                    value.extend_from_slice(separator);
-                }
-                match piece {
-                    PlacedPiece::Literal(literal) => value.extend_from_slice(literal),
-                    PlacedPiece::Column(position) => value.extend_from_slice(&row[*position]),
-                }
-            }
-            value.extend_from_slice(close);
-            if let Some(max) = column.max_chars {
-                // Writing to a `Vec` can't fail.
-                let _ = write!(value, ", {max})");
-            }
-        }
     }
 }
 

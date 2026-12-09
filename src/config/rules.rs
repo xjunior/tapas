@@ -9,7 +9,7 @@ use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
-use crate::fake::Fake;
+use crate::sanitize::fake::Fake;
 
 /// The `sanitize:` sections of every file, merged.
 #[derive(Debug, Clone, Default, PartialEq)]

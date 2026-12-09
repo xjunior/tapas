@@ -1,0 +1,237 @@
+//! From the config's rules to a decision per column.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Result, bail};
+
+use super::fake::Fake;
+use crate::config::{Columns, Replacement, Rule, Sampler, TemplatePart};
+use crate::db::Dialect;
+use crate::schema::{Column, ForeignKey, TypeFamily};
+use crate::sql::{self, Kind};
+
+/// What a sanitized column's values become.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Action {
+    /// This literal: NULL, or a configured value.
+    Literal(Vec<u8>),
+    /// A made-up value, from the original one.
+    Fake(Fake),
+    /// `CONCAT` of these pieces.
+    Template(Vec<Piece>),
+}
+
+/// A piece of a template.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Piece {
+    Literal(Vec<u8>),
+    Column(String),
+}
+
+/// One sanitized column of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Sanitized {
+    pub(super) column: String,
+    pub(super) action: Action,
+    pub(super) max_chars: Option<usize>,
+    pub(super) family: TypeFamily,
+    pub(super) data_type: String,
+}
+
+/// Returns the columns each table has that a reference follows, from either side: the source's
+/// `foreign_keys`, and the `deps` and `of` of `samplers`. Changing one would break a join.
+/// A reference to a named sampler is to the table that sampler takes rows from.
+#[must_use]
+pub fn followed_columns(
+    samplers: &[Sampler],
+    foreign_keys: &[ForeignKey],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut followed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |table: &str, columns: &Columns| {
+        followed
+            .entry(table.to_string())
+            .or_default()
+            .extend(columns.iter().cloned());
+    };
+    for key in foreign_keys {
+        add(&key.table, &key.columns);
+        add(&key.parent.table, &key.parent.columns);
+    }
+    for sampler in samplers {
+        for (columns, parent) in sampler.of.iter().chain(&sampler.deps) {
+            add(&sampler.table, columns);
+            let named = samplers
+                .iter()
+                .find(|other| other.name.as_deref() == Some(parent.table.as_str()));
+            add(
+                named.map_or(parent.table.as_str(), |other| &other.table),
+                &parent.columns,
+            );
+        }
+    }
+    followed
+}
+
+/// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
+pub(super) fn resolve(
+    dialect: Dialect,
+    table: &str,
+    own: &[Rule],
+    global: &[Rule],
+    references: &BTreeSet<&str>,
+    columns: &[Column],
+) -> Result<Vec<Sanitized>> {
+    for rule in own.iter().filter(|rule| rule.pattern.is_exact()) {
+        if !columns
+            .iter()
+            .any(|column| rule.pattern.matches(&column.name))
+        {
+            bail!(
+                "{}: {table} has no column {}",
+                origin(rule, Some(table)),
+                rule.pattern
+            );
+        }
+    }
+
+    let mut chosen: Vec<(&Column, &Rule, String)> = Vec::new();
+    for column in columns {
+        let Some((rule, origin)) = pick(table, &column.name, own, global)? else {
+            continue;
+        };
+        match rule.replacement {
+            Replacement::Keep => continue,
+            Replacement::Null
+            | Replacement::Value(_)
+            | Replacement::Fake(_)
+            | Replacement::Template(_) => {}
+        }
+        if references
+            .iter()
+            .any(|reference| reference.eq_ignore_ascii_case(&column.name))
+        {
+            bail!(
+                "{origin}: {table}.{} can't be sanitized, because a reference follows it. Add \
+                 `{}: keep` under sanitize.tables.{table}",
+                column.name,
+                column.name
+            );
+        }
+        chosen.push((column, rule, origin));
+    }
+
+    let mut sanitized = Vec::with_capacity(chosen.len());
+    for (column, rule, origin) in &chosen {
+        let name = &column.name;
+        let action = match &rule.replacement {
+            Replacement::Keep => continue,
+            Replacement::Null => Action::Literal(sql::NULL.to_vec()),
+            Replacement::Value(text) => {
+                if column.family.is_numeric() && text.parse::<f64>().is_err() {
+                    bail!("{origin}: {table}.{name} holds numbers, but `{text}` isn't one");
+                }
+                let length = text.chars().count();
+                if let Some(max) = column.max_chars
+                    && length > max
+                {
+                    bail!(
+                        "{origin}: `{text}` has {length} characters, but {table}.{name} holds \
+                         {max}"
+                    );
+                }
+                Action::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
+            }
+            Replacement::Fake(fake) => {
+                if column.family.is_numeric() && !fake.is_digits() {
+                    bail!("{origin}: {table}.{name} holds numbers, but fake {fake} makes text");
+                }
+                Action::Fake(*fake)
+            }
+            Replacement::Template(template) => {
+                if column.family.is_numeric() {
+                    bail!("{origin}: {table}.{name} holds numbers, but a template makes text");
+                }
+                let mut pieces = Vec::with_capacity(template.parts.len());
+                for part in &template.parts {
+                    pieces.push(match part {
+                        TemplatePart::Text(text) => {
+                            Piece::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes())))
+                        }
+                        TemplatePart::Column(wanted) => {
+                            let Some(found) = columns
+                                .iter()
+                                .find(|column| column.name.eq_ignore_ascii_case(wanted))
+                            else {
+                                bail!("{origin}: the template uses {wanted}, which {table} lacks");
+                            };
+                            if chosen
+                                .iter()
+                                .any(|(column, _, _)| column.name == found.name)
+                            {
+                                bail!(
+                                    "{origin}: the template uses {wanted}, which is sanitized \
+                                     too, so its original value would leak"
+                                );
+                            }
+                            Piece::Column(found.name.clone())
+                        }
+                    });
+                }
+                Action::Template(pieces)
+            }
+        };
+        sanitized.push(Sanitized {
+            column: name.clone(),
+            action,
+            max_chars: column.max_chars,
+            family: column.family,
+            data_type: column.data_type.clone(),
+        });
+    }
+    Ok(sanitized)
+}
+
+/// Picks the rule for `column`, and says where it's defined. The table's own rules win over
+/// global ones, and a rule naming the column wins over a glob. Among globs, the first listed
+/// wins; globs from two files that match the same column are an error, since nothing orders them.
+fn pick<'rules>(
+    table: &str,
+    column: &str,
+    own: &'rules [Rule],
+    global: &'rules [Rule],
+) -> Result<Option<(&'rules Rule, String)>> {
+    let exact = |rule: &&Rule| rule.pattern.is_exact() && rule.pattern.matches(column);
+    let glob = |rule: &&Rule| !rule.pattern.is_exact() && rule.pattern.matches(column);
+
+    if let Some(rule) = own.iter().find(exact) {
+        return Ok(Some((rule, origin(rule, Some(table)))));
+    }
+    let mut globs = own.iter().filter(glob);
+    if let Some(first) = globs.next() {
+        if let Some(other) = globs.find(|other| other.file != first.file) {
+            bail!(
+                "{table}.{column} matches `{}` in {} and `{}` in {}; name the column in one of \
+                 them",
+                first.pattern,
+                first.file,
+                other.pattern,
+                other.file
+            );
+        }
+        return Ok(Some((first, origin(first, Some(table)))));
+    }
+    let rule = global
+        .iter()
+        .find(exact)
+        .or_else(|| global.iter().find(glob));
+    Ok(rule.map(|rule| (rule, origin(rule, None))))
+}
+
+/// Says where a rule is defined: `shop.yml sanitize.tables.users.email`.
+#[must_use]
+fn origin(rule: &Rule, table: Option<&str>) -> String {
+    match table {
+        Some(table) => format!("{} sanitize.tables.{table}.{}", rule.file, rule.pattern),
+        None => format!("{} sanitize.columns.{}", rule.file, rule.pattern),
+    }
+}

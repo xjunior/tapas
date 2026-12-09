@@ -7,7 +7,6 @@ pub mod command;
 pub(crate) mod config;
 pub mod db;
 pub mod extract;
-pub mod fake;
 pub(crate) mod interrupt;
 mod lock;
 pub mod output;
@@ -28,6 +27,9 @@ pub use plan::{Plan, SamplerId};
 pub use schema::ForeignKey;
 pub use since::Since;
 
+/// A bridge to [`sanitize::fake`], until the tests move to it.
+pub use sanitize::fake;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -38,9 +40,8 @@ mod tests {
         "config",
         "plan",
         "schema.rs",
-        "sanitize.rs",
+        "sanitize",
         "sql",
-        "fake.rs",
         "since.rs",
         "advice",
         "report.rs",

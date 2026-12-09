@@ -1,10 +1,10 @@
 //! Writes a fake as a SQL expression, so the database can make it from a value in place.
 //!
 //! The expression hashes the session's secret, the fake's name and the lowercased value, then
-//! picks from the same lists [`crate::fake`] uses. The same value and secret give the same fake
-//! in every row, column and table, with no `RAND()`.
+//! picks from the same lists [`crate::sanitize::fake`] uses. The same value and secret give the
+//! same fake in every row, column and table, with no `RAND()`.
 
-use crate::fake::{
+use crate::sanitize::fake::{
     CITIES, COMPANY_SUFFIXES, FIRST_NAMES, Fake, LAST_NAMES, LOREM, STATES, STREET_SUFFIXES,
     STREETS,
 };
