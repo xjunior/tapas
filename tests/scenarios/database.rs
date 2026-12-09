@@ -1,0 +1,32 @@
+//! The database a scenario runs on, as each test binary provides it.
+
+use anyhow::Result;
+
+/// A kind of database server, and a connection to one of its databases. `tests/mysql/` and
+/// `tests/postgres/` each implement it in their `support.rs`, and run every scenario through it.
+///
+/// Where the databases really differ, in a type's name or an error's words, this trait says so,
+/// so that no scenario asks which database it runs on.
+#[allow(
+    async_fn_in_trait,
+    reason = "the scenarios use it through generics, never `Send` bounds"
+)]
+pub trait Database: Sized {
+    /// The URL of the test server, with a user that can create databases and no database in the
+    /// path; or nothing, when the tests should skip. A missing URL fails under CI.
+    fn url() -> Option<String>;
+
+    /// Drops the database `name` on the server at `base` if it exists, creates it afresh, runs
+    /// `sql` in it, and returns a connection to it.
+    async fn create(base: &str, name: &str, sql: &str) -> Result<Self>;
+
+    /// Drops the database `name` on the server at `base`, closing whatever is still connected
+    /// to it.
+    async fn drop_database(base: &str, name: &str) -> Result<()>;
+
+    /// Runs `sql`, one statement or several, in this connection's database.
+    async fn execute(&mut self, sql: &str) -> Result<()>;
+
+    /// A `where` condition that holds once the database has waited `seconds`.
+    fn sleep(seconds: u32) -> String;
+}

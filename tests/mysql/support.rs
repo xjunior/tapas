@@ -10,6 +10,8 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts};
 use tapas::{Config, Options, Output, Plan, Since};
 
+use super::scenarios::Database;
+
 const URL: &str = "TAPAS_TEST_DATABASE_URL";
 
 /// The URL of the test server, or nothing when the tests should skip. A missing URL fails under
@@ -147,5 +149,40 @@ impl Sample {
             .await?;
         self.connection.disconnect().await?;
         Ok(())
+    }
+}
+
+/// A connection to a database of the MySQL test server, for the scenarios both databases share.
+pub struct MySql(Conn);
+
+impl Database for MySql {
+    fn url() -> Option<String> {
+        url()
+    }
+
+    async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
+        let mut connection = connect(base).await?;
+        recreate(&mut connection, name).await?;
+        connection.query_drop(format!("USE {name}; {sql}")).await?;
+        Ok(Self(connection))
+    }
+
+    async fn drop_database(base: &str, name: &str) -> Result<()> {
+        let mut connection = connect(base).await?;
+        connection
+            .query_drop(format!("DROP DATABASE {name}"))
+            .await?;
+        connection.disconnect().await?;
+        Ok(())
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<()> {
+        self.0.query_drop(sql).await?;
+        Ok(())
+    }
+
+    fn sleep(seconds: u32) -> String {
+        // SLEEP returns 0 once it has waited.
+        format!("SLEEP({seconds}) = 0")
     }
 }

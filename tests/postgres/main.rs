@@ -23,6 +23,8 @@ mod lint;
 mod make_ready;
 mod sanitize_command;
 mod sanitize_fakes;
+#[path = "../scenarios/mod.rs"]
+mod scenarios;
 mod support;
 
 // Users 291-300 bring their managers 191-200, who bring 91-100.

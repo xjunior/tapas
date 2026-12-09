@@ -11,6 +11,8 @@ use anyhow::{Context, Result, bail};
 use tapas::{Config, Options, Output, Plan};
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
+use super::scenarios::Database;
+
 const SCHEMA: &str = r#"
 CREATE TYPE mood AS ENUM ('happy', 'sad');
 CREATE TABLE countries (id integer PRIMARY KEY, code char(2) NOT NULL);
@@ -222,4 +224,46 @@ pub async fn rerun(
 /// The number of rows of `table`.
 pub async fn count(client: &Client, table: &str) -> Result<String> {
     scalar(client, &format!("SELECT count(*) FROM {table}")).await
+}
+
+/// A connection to a database of the Postgres test server, for the scenarios both databases share.
+pub struct Postgres(Client);
+
+impl Database for Postgres {
+    fn url() -> Option<String> {
+        url()
+    }
+
+    async fn create(base: &str, name: &str, sql: &str) -> Result<Self> {
+        let admin = connect(&format!("{base}/postgres")).await?;
+        // One statement per call: Postgres won't drop or create a database inside the implicit
+        // transaction of several.
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .await?;
+        admin
+            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .await?;
+        let client = connect(&format!("{base}/{name}")).await?;
+        client.batch_execute(sql).await?;
+        Ok(Self(client))
+    }
+
+    async fn drop_database(base: &str, name: &str) -> Result<()> {
+        connect(&format!("{base}/postgres"))
+            .await?
+            .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+            .await?;
+        Ok(())
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<()> {
+        self.0.batch_execute(sql).await?;
+        Ok(())
+    }
+
+    fn sleep(seconds: u32) -> String {
+        // pg_sleep returns void, which is not NULL.
+        format!("pg_sleep({seconds}) IS NOT NULL")
+    }
 }
