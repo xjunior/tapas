@@ -794,7 +794,7 @@ Caused by:
     0: running INSERT INTO "users" ("id", "email", "admin") OVERRIDING SYSTEM VALUE VALUES …
     1: FATAL: terminating connection due to idle-in-transaction timeout
 
-hint: tapas keeps a transaction open on the target while it waits for the other side, and the idle_in_transaction_session_timeout the --target URL sets ended it. Raise it there, or leave it out and tapas turns it off
+hint: tapas keeps a transaction open on the target while it waits for the other side, and the idle_in_transaction_session_timeout the target URL sets ended it. Raise it there, or leave it out and tapas turns it off
 hint: the target kept countries, committed before the run stopped, and rolled back the rest
 ```
 

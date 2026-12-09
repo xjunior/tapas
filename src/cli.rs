@@ -156,9 +156,9 @@ pub struct RunArgs {
 
     /// When --target commits. `table` commits as each table finishes, and the tables of a
     /// dependency cycle together, so a failed run keeps the tables already finished and a re-run
-    /// completes the sample. The default, since a run-long transaction holds its locks for the
-    /// whole run. It needs --sanitize-seed when the config has `fake` rules. `run` commits once,
-    /// when the whole sample worked, and a failure leaves the target as it was.
+    /// completes the sample. `table` needs --sanitize-seed when the config has `fake` rules. It is
+    /// the default, since a run-long transaction holds its locks for the whole run. `run` commits
+    /// once, when the whole sample worked, and a failure leaves the target as it was.
     #[arg(long, value_enum, default_value_t = Transaction::Table, conflicts_with = "output")]
     pub transaction: Transaction,
 
