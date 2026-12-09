@@ -249,6 +249,14 @@ fn value(dialect: Dialect, table: &str, chosen: &Chosen<'_>, text: &str) -> Resu
         bail!("{origin}: `{text}` has {length} characters, but {table}.{name} holds {max}");
     }
     let kind = value_kind(column.family);
+    debug_assert!(
+        kind != Kind::Number
+            || text
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E')),
+        "`{text}` is written without quotes, where anything but a number's digits, sign, point \
+         and exponent could read as a column's name"
+    );
     Ok(Action::Literal(sql::literal(
         dialect,
         kind,
