@@ -1,15 +1,64 @@
-//! Writes a fake as a SQL expression, so the database can make it from a value in place.
+//! Writes a fake as a SQL expression, so the database can make it from a value in place, and
+//! the expression that `tapas sanitize` assigns to each sanitized column.
 //!
 //! The expression hashes the session's secret, the fake's name and the lowercased value, then
 //! picks from the same lists [`crate::sanitize::fake`] uses. The same value and secret give the
 //! same fake in every row, column and table, with no `RAND()`.
 
+use crate::db::Dialect;
 use crate::sanitize::fake::{
     CITIES, COMPANY_SUFFIXES, FIRST_NAMES, Fake, LAST_NAMES, LOREM, STATES, STREET_SUFFIXES,
     STREETS,
 };
+use crate::sanitize::{Action, Piece, Sanitized};
+use crate::schema::TypeFamily;
+use crate::sql;
 
-use crate::db::Dialect;
+/// Writes what a sanitized `column`'s values become, as an expression over the row's current
+/// values. NULL and empty values stay as they are.
+#[must_use]
+pub(crate) fn assignment(dialect: Dialect, column: &Sanitized) -> String {
+    let name = sql::identifier(dialect, &column.column);
+    let body = match &column.action {
+        Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
+        Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
+        Action::Fake(fake) => {
+            let made = sql::fake_expression(dialect, *fake, &name);
+            // Fakes are ASCII, so this cuts between characters. A strict database refuses
+            // what is too long instead.
+            match column.max_chars {
+                Some(max) => format!("LEFT({made}, {max})"),
+                None => made,
+            }
+        }
+        Action::Template(pieces) => {
+            let (open, separator, close) = dialect.concat();
+            let mut text = String::from_utf8_lossy(open).into_owned();
+            for (index, piece) in pieces.iter().enumerate() {
+                if index > 0 {
+                    text.push_str(&String::from_utf8_lossy(separator));
+                }
+                match piece {
+                    Piece::Literal(literal) => text.push_str(&String::from_utf8_lossy(literal)),
+                    Piece::Column(other) => text.push_str(&sql::identifier(dialect, other)),
+                }
+            }
+            text.push_str(&String::from_utf8_lossy(close));
+            match column.max_chars {
+                Some(max) => format!("LEFT({text}, {max})"),
+                None => text,
+            }
+        }
+    };
+    let body = dialect.assigned(body, column.family, &column.data_type);
+    // Comparing a number, date or UUID with '' fails or means something else.
+    let blank = if matches!(column.family, TypeFamily::Text | TypeFamily::Binary) {
+        format!("{name} IS NULL OR {name} = ''")
+    } else {
+        format!("{name} IS NULL")
+    };
+    format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
+}
 
 /// Returns the expression that makes `fake` from `value`, a quoted column name or any other
 /// expression. NULL makes NULL.

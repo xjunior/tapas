@@ -12,7 +12,7 @@ use crate::sql::{self, Kind};
 
 /// What a sanitized column's values become.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Action {
+pub(crate) enum Action {
     /// This literal: NULL, or a configured value.
     Literal(Vec<u8>),
     /// A made-up value, from the original one.
@@ -23,19 +23,19 @@ pub(super) enum Action {
 
 /// A piece of a template.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Piece {
+pub(crate) enum Piece {
     Literal(Vec<u8>),
     Column(String),
 }
 
 /// One sanitized column of a table.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Sanitized {
-    pub(super) column: String,
-    pub(super) action: Action,
-    pub(super) max_chars: Option<usize>,
-    pub(super) family: TypeFamily,
-    pub(super) data_type: String,
+pub(crate) struct Sanitized {
+    pub(crate) column: String,
+    pub(crate) action: Action,
+    pub(crate) max_chars: Option<usize>,
+    pub(crate) family: TypeFamily,
+    pub(crate) data_type: String,
 }
 
 /// Returns the columns each table has that a reference follows, from either side: the source's

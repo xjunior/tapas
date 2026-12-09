@@ -13,16 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
-use self::rules::{Action, Piece, Sanitized, resolve};
+use self::rules::resolve;
 use crate::config::{Rule, Sanitize};
 use crate::db::Dialect;
 use crate::plan::Plan;
-use crate::schema::{Column, TypeFamily};
+use crate::schema::Column;
 use crate::sql;
 
 pub use self::rules::followed_columns;
+pub(crate) use self::rules::{Action, Piece, Sanitized};
 pub use self::seed::Seed;
 pub use self::values::{Placed, Scratch};
+pub(crate) use self::values::{PlacedAction, PlacedColumn, PlacedPiece};
 
 #[cfg(test)]
 use self::fake::Fake;
@@ -141,54 +143,9 @@ impl Sanitizer {
             .iter()
             .map(|column| Assignment {
                 column: column.column.clone(),
-                expression: self.expression(column),
+                expression: sql::assignment(self.dialect, column),
             })
             .collect()
-    }
-
-    /// Writes what `column`'s values become as an expression.
-    fn expression(&self, column: &Sanitized) -> String {
-        let dialect = self.dialect;
-        let name = sql::identifier(dialect, &column.column);
-        let body = match &column.action {
-            Action::Literal(literal) if literal == sql::NULL => return "NULL".to_string(),
-            Action::Literal(literal) => String::from_utf8_lossy(literal).into_owned(),
-            Action::Fake(fake) => {
-                let made = sql::fake_expression(dialect, *fake, &name);
-                // Fakes are ASCII, so this cuts between characters. A strict database refuses
-                // what is too long instead.
-                match column.max_chars {
-                    Some(max) => format!("LEFT({made}, {max})"),
-                    None => made,
-                }
-            }
-            Action::Template(pieces) => {
-                let (open, separator, close) = dialect.concat();
-                let mut text = String::from_utf8_lossy(open).into_owned();
-                for (index, piece) in pieces.iter().enumerate() {
-                    if index > 0 {
-                        text.push_str(&String::from_utf8_lossy(separator));
-                    }
-                    match piece {
-                        Piece::Literal(literal) => text.push_str(&String::from_utf8_lossy(literal)),
-                        Piece::Column(other) => text.push_str(&sql::identifier(dialect, other)),
-                    }
-                }
-                text.push_str(&String::from_utf8_lossy(close));
-                match column.max_chars {
-                    Some(max) => format!("LEFT({text}, {max})"),
-                    None => text,
-                }
-            }
-        };
-        let body = dialect.assigned(body, column.family, &column.data_type);
-        // Comparing a number, date or UUID with '' fails or means something else.
-        let blank = if matches!(column.family, TypeFamily::Text | TypeFamily::Binary) {
-            format!("{name} IS NULL OR {name} = ''")
-        } else {
-            format!("{name} IS NULL")
-        };
-        format!("CASE WHEN {blank} THEN {name} ELSE {body} END")
     }
 }
 

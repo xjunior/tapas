@@ -4,6 +4,7 @@ mod ddl;
 mod fake;
 mod insert;
 mod kind;
+mod replacement;
 mod select;
 mod since;
 #[cfg(test)]
@@ -17,9 +18,11 @@ pub use crate::db::{
 };
 pub(crate) use ddl::identifiers;
 pub use ddl::{create_if_missing, drop_tables, truncate_tables};
+pub(crate) use fake::assignment;
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};
 pub use kind::Kind;
+pub(crate) use replacement::write_replacement;
 pub use select::{Allowed, Dep, push_limit, sampler_outline, sampler_queries};
 pub use since::since_condition;
 pub use transaction::{COMMIT, ROLLBACK, ROLLBACK_TO_SAVEPOINT, SAVEPOINT, begin};
