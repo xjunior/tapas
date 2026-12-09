@@ -42,8 +42,8 @@ impl Plan {
     }
 
     /// Returns the columns of `table` that references follow, from either side: the columns
-    /// children follow, and the table's own `of` and `deps` columns. Sanitizing one would break a
-    /// reference.
+    /// children follow, the table's own `of` and `deps` columns, and both ends of the foreign keys
+    /// the plan follows. Sanitizing one would break a reference.
     #[must_use]
     pub fn references(&self, table: &str) -> BTreeSet<&str> {
         let Some((table, plan)) = self.tables.get_key_value(table) else {
@@ -76,7 +76,13 @@ impl Plan {
             .flat_map(|sampler| sampler.deps.values())
             .filter(|parent| &parent.table == table)
             .map(|parent| end(&parent.columns));
-        let ends = kept.chain(own).chain(deps).chain(parents);
+        // Nor does a foreign key to such a table, so neither of its ends is above.
+        let keys = self
+            .followed_keys
+            .iter()
+            .flat_map(ReferenceEnd::of_foreign_key)
+            .filter(|end| end.table == table);
+        let ends = kept.chain(own).chain(deps).chain(parents).chain(keys);
         followed_by(ends).remove(table.as_str()).unwrap_or_default()
     }
 }
@@ -99,18 +105,21 @@ struct Reference {
 /// A foreign key counts when its table is one the sample reaches, whether a sampler names it or a
 /// reference leads to it. It adds to the declared deps: one that says the same needs no second
 /// pull, and one that says the columns point at another table is an error.
+///
+/// Returns the foreign keys that count and that no dep declares, whether or not they pull
+/// anything in.
 pub(super) fn pull_referenced_rows(
     samplers: &mut Vec<Sampler>,
     since: Option<Since>,
     foreign_keys: &[ForeignKey],
-) -> Result<()> {
+) -> Result<Vec<ForeignKey>> {
     let full: BTreeSet<&str> = samplers
         .iter()
         .filter(|sampler| keeps_every_row(sampler, since))
         .map(|sampler| sampler.table.as_str())
         .collect();
     let edges = declared_edges(samplers)?;
-    let from_keys = foreign_key_references(samplers, &edges, foreign_keys)?;
+    let keys = reached_foreign_keys(samplers, &edges, foreign_keys)?;
 
     let declared = edges
         .into_iter()
@@ -120,13 +129,19 @@ pub(super) fn pull_referenced_rows(
             columns,
             parent,
         });
+    let from_keys = keys.iter().map(|key| Reference {
+        table: key.table.clone(),
+        columns: key.columns.clone(),
+        parent: key.parent.clone(),
+        source: format!("foreign key {}", key.name),
+    });
     let pulls: Vec<Sampler> = declared
         .chain(from_keys)
         .filter(|reference| !full.contains(reference.parent.table.as_str()))
         .map(pulled_sampler)
         .collect();
     samplers.extend(pulls);
-    Ok(())
+    Ok(keys.into_iter().cloned().collect())
 }
 
 /// A `deps` entry: the parent its columns point at, and a sampler that declares it.
@@ -179,14 +194,14 @@ fn declared_edges(samplers: &[Sampler]) -> Result<BTreeMap<(String, Columns), De
     Ok(edges)
 }
 
-/// Returns the references of the `foreign_keys` whose table the sample reaches, through a
-/// sampler, a dep or another such key, that no dep in `edges` declares already. Fails when a dep
-/// says a key's columns point at another table.
-fn foreign_key_references(
+/// Returns the `foreign_keys` whose table the sample reaches, through a sampler, a dep or another
+/// such key, that no dep in `edges` declares already. Keys that say the same come back once.
+/// Fails when a dep says a key's columns point at another table.
+fn reached_foreign_keys<'keys>(
     samplers: &[Sampler],
     edges: &BTreeMap<(String, Columns), Declared<'_>>,
-    foreign_keys: &[ForeignKey],
-) -> Result<Vec<Reference>> {
+    foreign_keys: &'keys [ForeignKey],
+) -> Result<Vec<&'keys ForeignKey>> {
     let mut reached: BTreeSet<String> = samplers
         .iter()
         .map(|sampler| sampler.table.clone())
@@ -197,7 +212,7 @@ fn foreign_key_references(
     for key in foreign_keys {
         keys_of.entry(key.table.as_str()).or_default().push(key);
     }
-    let mut from_keys: Vec<Reference> = Vec::new();
+    let mut keys: Vec<&ForeignKey> = Vec::new();
     while let Some(table) = to_visit.pop() {
         for key in keys_of.get(table.as_str()).into_iter().flatten() {
             match edges.get(&(key.table.clone(), key.columns.clone())) {
@@ -213,18 +228,13 @@ fn foreign_key_references(
                 ),
                 Some(_) => {}
                 None => {
-                    let seen = from_keys.iter().any(|reference| {
-                        reference.table == key.table
-                            && reference.columns == key.columns
-                            && reference.parent == key.parent
+                    let seen = keys.iter().any(|other| {
+                        other.table == key.table
+                            && other.columns == key.columns
+                            && other.parent == key.parent
                     });
                     if !seen {
-                        from_keys.push(Reference {
-                            table: key.table.clone(),
-                            columns: key.columns.clone(),
-                            parent: key.parent.clone(),
-                            source: format!("foreign key {}", key.name),
-                        });
+                        keys.push(key);
                     }
                 }
             }
@@ -233,7 +243,7 @@ fn foreign_key_references(
             }
         }
     }
-    Ok(from_keys)
+    Ok(keys)
 }
 
 /// Returns the sampler that fetches the parent rows `reference` points at: its `of` names the
