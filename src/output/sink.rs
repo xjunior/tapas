@@ -141,7 +141,7 @@ pub enum Checkpoint {
 pub(super) const QUEUE: usize = 256;
 
 /// Tells the heartbeat's [`Progress`], and an [`Activity`] when there is one, what a writer is
-/// doing. The heartbeat costs two relaxed atomic stores and a clock read per statement, which
+/// doing. The heartbeat costs three relaxed atomic stores and a clock read per statement, which
 /// holds hundreds of rows; an activity adds a few more.
 #[derive(Debug, Clone, Default)]
 pub struct WriterReport {
@@ -175,9 +175,16 @@ impl WriterReport {
     /// Says the writer finished `statement`.
     pub(super) fn ended(&self, statement: &Statement) {
         self.progress.writer_idle();
+        self.progress.statement_written();
         if let Some(activity) = &self.activity {
             activity.writer_ended(statement.sampler, statement.rows);
         }
+    }
+
+    /// Says a target ran the statements that make its tables ready, and committed them when it
+    /// commits per table.
+    pub(super) fn prepared(&self) {
+        self.progress.tables_prepared();
     }
 
     /// Says the writer started a commit, with `queued` statements waiting behind it.

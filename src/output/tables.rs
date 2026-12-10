@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::mpsc;
+use tokio::time;
 
 use crate::db::Dialect;
 use crate::db::Source;
@@ -34,6 +35,51 @@ impl Pace {
             self.last = now;
         }
         due
+    }
+}
+
+/// How often a run that waits for the target looks at how far it got.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// Returns the log line for a source that read `read` of `all` table definitions.
+fn read_so_far(read: usize, all: usize) -> String {
+    format!("read {read} of {all} table definitions")
+}
+
+/// Returns the log line for a target that ran `ran` of the `all` statements on its tables.
+fn ran_so_far(ran: usize, all: usize) -> String {
+    format!("ran {ran} of {all} statements on the target")
+}
+
+/// The statements a target runs on its tables, counted as the writer finishes them.
+struct TargetStep<'run> {
+    report: &'run RunReport,
+    /// The statements the writer had finished when the step started.
+    before: u64,
+    all: usize,
+    pace: Pace,
+}
+
+impl<'run> TargetStep<'run> {
+    /// Starts the step of `all` statements, and tells `report` so.
+    fn start(report: &'run RunReport, all: usize) -> Self {
+        report.steps(Phase::PreparingTables, 0, all);
+        Self {
+            report,
+            before: report.statements_written(),
+            all,
+            pace: Pace::new(Instant::now()),
+        }
+    }
+
+    /// Tells the report how many statements the target ran so far, and logs it when a line is
+    /// due.
+    fn look(&mut self) {
+        let ran = (self.report.statements_written() - self.before) as usize;
+        self.report.steps(Phase::PreparingTables, ran, self.all);
+        if ran < self.all && self.pace.due(Instant::now()) {
+            self.report.log(&ran_so_far(ran, self.all));
+        }
     }
 }
 
@@ -68,8 +114,7 @@ async fn read_definitions(
     report: &RunReport,
 ) -> Result<Vec<String>> {
     let all = tables.len();
-    report.phase(Phase::ReadingDefinitions);
-    report.steps(0, all);
+    report.steps(Phase::ReadingDefinitions, 0, all);
     report.log(&format!(
         "reading the definitions of {} from the source",
         counted(all)
@@ -77,9 +122,9 @@ async fn read_definitions(
     let mut pace = Pace::new(Instant::now());
     source
         .definitions(tables, |read| {
-            report.steps(read, all);
+            report.steps(Phase::ReadingDefinitions, read, all);
             if read < all && pace.due(Instant::now()) {
-                report.log(&format!("read {read} of {all} table definitions"));
+                report.log(&read_so_far(read, all));
             }
         })
         .await
@@ -194,33 +239,33 @@ pub(crate) async fn make_ready(
             if statements.is_empty() {
                 return Ok(());
             }
-            let all = statements.len();
-            report.phase(Phase::PreparingTables);
-            report.steps(0, all);
+            let mut step = TargetStep::start(report, statements.len());
             if let Some(line) = preparing(create, truncate, tables.len()) {
                 report.log(&line);
             }
-            let mut pace = Pace::new(Instant::now());
-            for (sent, statement) in statements.into_iter().enumerate() {
+            for statement in statements {
                 sender
                     .send(Message::Statement(Statement::without_rows(
                         statement.into_bytes(),
                     )))
                     .await
                     .map_err(|_| OutputStopped)?;
-                // The queue is full while the target is the slow one, so what was sent and no
-                // longer waits is what the target took.
-                let waiting = sender.max_capacity() - sender.capacity();
-                let ran = (sent + 1).saturating_sub(waiting);
-                report.steps(ran, all);
-                if pace.due(Instant::now()) {
-                    report.log(&format!("ran {ran} of {all} statements on the target"));
-                }
+                step.look();
             }
             sender
                 .send(Message::Checkpoint(Checkpoint::Prepared))
                 .await
-                .map_err(|_| OutputStopped.into())
+                .map_err(|_| OutputStopped)?;
+            // The queue holds more statements than a small plan has, so they are sent long
+            // before the target ran them. The first row waits until it did.
+            loop {
+                tokio::select! {
+                    () = report.tables_prepared() => break,
+                    () = time::sleep(LOOK_EVERY) => step.look(),
+                }
+            }
+            report.log("the target's tables are ready");
+            Ok(())
         }
     }
 }
@@ -258,6 +303,15 @@ mod tests {
             line(Create::Replace, false, 1).as_deref(),
             Some("dropping and creating 1 table in the target"),
             "one table isn't `1 tables`"
+        );
+    }
+
+    #[test]
+    fn the_log_says_how_far_a_long_step_got() {
+        assert_eq!(read_so_far(71, 1743), "read 71 of 1743 table definitions");
+        assert_eq!(
+            ran_so_far(1162, 1745),
+            "ran 1162 of 1745 statements on the target"
         );
     }
 

@@ -281,16 +281,21 @@ impl Source {
     /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
     /// constraint.
     ///
-    /// MySQL answers a table at a time, and `read` hears how many it has answered after each, so
-    /// a source with many tables can show how far it got. Postgres answers them all at once.
+    /// `read` hears how many tables were read so far, and all of them at the end, so a source
+    /// with many tables can show how far it got. MySQL answers a table at a time. Postgres
+    /// answers them all at once, so it says so once.
     pub async fn definitions(
         &self,
         tables: &[&str],
-        read: impl FnMut(usize),
+        mut read: impl FnMut(usize),
     ) -> Result<Vec<String>> {
         match &self.pools {
             Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables, read).await,
-            Pools::Postgres(_) => postgres::catalog::definitions(self, tables).await,
+            Pools::Postgres(_) => {
+                let definitions = postgres::catalog::definitions(self, tables).await?;
+                read(definitions.len());
+                Ok(definitions)
+            }
         }
     }
 

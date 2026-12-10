@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 
 use crate::plan::SamplerId;
 
+const PHASE_BITS: u32 = 8;
+const STEP_BITS: u32 = 28;
+/// The most steps a phase counts, far above the tables of any plan.
+const MOST_STEPS: usize = (1 << STEP_BITS) - 1;
+
 /// How many of the slowest finished queries are kept.
 const SLOWEST: usize = 5;
 
@@ -200,9 +205,10 @@ struct Flight {
 /// The run's activity. Written by extraction tasks, read by the display.
 #[derive(Debug, Default)]
 pub struct Activity {
-    phase: AtomicU8,
-    steps_done: AtomicUsize,
-    steps_of: AtomicUsize,
+    /// The phase and how far it got, in one word so a display never reads one phase's words
+    /// with another's count: the phase in the low [`PHASE_BITS`], then `done` and `of` in
+    /// [`STEP_BITS`] each.
+    phase: AtomicU64,
     waiting: AtomicUsize,
     capacity: AtomicUsize,
     written: AtomicU64,
@@ -240,15 +246,17 @@ impl Activity {
         }
     }
 
-    /// Records what the run as a whole is doing.
+    /// Records what the run as a whole is doing, in a phase that counts no steps.
     pub fn set_phase(&self, phase: Phase) {
-        self.phase.store(phase.to_u8(), Ordering::Relaxed);
+        self.set_steps(phase, 0, 0);
     }
 
-    /// Records that the phase got `done` of its `of` steps done.
-    pub fn set_steps(&self, done: usize, of: usize) {
-        self.steps_done.store(done, Ordering::Relaxed);
-        self.steps_of.store(of, Ordering::Relaxed);
+    /// Records that the run is in `phase`, and got `done` of its `of` steps done.
+    pub fn set_steps(&self, phase: Phase, done: usize, of: usize) {
+        let done = done.min(MOST_STEPS) as u64;
+        let of = of.min(MOST_STEPS) as u64;
+        let word = of << (PHASE_BITS + STEP_BITS) | done << PHASE_BITS | u64::from(phase.to_u8());
+        self.phase.store(word, Ordering::Relaxed);
     }
 
     /// Records how many statements wait for the writer, out of the `capacity` its queue holds. The
@@ -408,11 +416,12 @@ impl Activity {
                 rows: flight.rows.load(Ordering::Relaxed),
             })
             .collect();
+        let phase = self.phase.load(Ordering::Relaxed);
         Snapshot {
-            phase: Phase::from_u8(self.phase.load(Ordering::Relaxed)),
+            phase: Phase::from_u8((phase & ((1 << PHASE_BITS) - 1)) as u8),
             steps: Steps {
-                done: self.steps_done.load(Ordering::Relaxed),
-                of: self.steps_of.load(Ordering::Relaxed),
+                done: (phase >> PHASE_BITS) as usize & MOST_STEPS,
+                of: (phase >> (PHASE_BITS + STEP_BITS)) as usize & MOST_STEPS,
             },
             writer: Writer {
                 waiting: self.waiting.load(Ordering::Relaxed),
@@ -751,15 +760,26 @@ mod tests {
         let activity = Activity::default();
         assert_eq!(activity.snapshot(Instant::now()).steps, Steps::default());
 
-        activity.set_steps(645, 1743);
+        activity.set_steps(Phase::PreparingTables, 645, 1743);
 
-        let steps = activity.snapshot(Instant::now()).steps;
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.phase, Phase::PreparingTables);
         assert_eq!(
-            steps,
+            seen.steps,
             Steps {
                 done: 645,
                 of: 1743
             }
+        );
+
+        activity.set_phase(Phase::ReadingKeys);
+
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.phase, Phase::ReadingKeys);
+        assert_eq!(
+            seen.steps,
+            Steps::default(),
+            "the next phase starts its own count"
         );
     }
 

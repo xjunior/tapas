@@ -1,13 +1,16 @@
 //! `--truncate`, `--create` and `--force-create` make the target's tables ready before the rows
 //! go in.
 
+use std::process::Stdio;
+use std::time::Duration;
 use std::{env, fs, process};
 
 use anyhow::{Context, Result};
+use tapas::db::{Side, Source};
 use tapas::output::{Conflict, Create, Transaction};
 use tapas::{Config, Options, Output, Plan};
 
-use super::{Database, finish, tapas_command};
+use super::{Database, finish, tapas_command, wait_for};
 
 /// The source's tables, and the tables of a target that has them all.
 fn schema<D: Database>() -> String {
@@ -475,6 +478,83 @@ pub async fn a_run_says_what_it_does_to_the_tables_before_the_first_row<D: Datab
     assert!(
         !plain.contains("definitions") && !plain.contains("in the target"),
         "it leaves the tables alone: {plain}"
+    );
+    finish::<D>(&base, name).await
+}
+
+pub async fn a_run_waits_for_the_target_to_prepare_its_tables_before_it_extracts<D: Database>()
+-> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let name = "prep_wait";
+    let target_name = format!("tapas_{name}_target");
+    drop(databases::<D>(&base, name, &schema::<D>()).await?);
+    let mut watcher = D::connect(&format!("{base}/tapas_{name}_source")).await?;
+    // An uncommitted row, which holds up the statement that empties `users`.
+    let mut blocker = D::connect(&format!("{base}/{target_name}")).await?;
+    blocker
+        .execute(&format!(
+            "{}; INSERT INTO users VALUES (99, 'held')",
+            D::BEGIN
+        ))
+        .await?;
+    let config = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
+    fs::write(&config, SAMPLERS)?;
+    let tapas = tapas_command()
+        .arg(&config)
+        .args(["--source", &format!("{base}/tapas_{name}_source")])
+        .args(["--target", &format!("{base}/{target_name}")])
+        .arg("--truncate")
+        .stderr(Stdio::piped())
+        .spawn()?;
+    wait_for(
+        &mut watcher,
+        &D::sessions(&target_name, Some("TRUNCATE%")),
+        |emptying| emptying > 0,
+    )
+    .await?;
+    // Long enough for a run that didn't wait to start its first query.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    blocker.execute("ROLLBACK").await?;
+
+    let output = tapas.wait_with_output()?;
+    fs::remove_file(&config)?;
+    let log = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "{log}");
+    let ready = line_at(&log, "the target's tables are ready")?;
+    assert!(
+        line_at(&log, "emptying 2 tables in the target")? < ready,
+        "{log}"
+    );
+    assert!(
+        ready < line_at(&log, "running 1 queries")?,
+        "no query runs while the target still empties its tables: {log}"
+    );
+    drop(blocker);
+    drop(watcher);
+    finish::<D>(&base, name).await
+}
+
+pub async fn reading_the_definitions_says_how_many_were_read<D: Database>() -> Result<()> {
+    let Some(base) = D::url() else {
+        return Ok(());
+    };
+    let name = "prep_count";
+    drop(databases::<D>(&base, name, &schema::<D>()).await?);
+    let source = Source::open(Side::Source, &format!("{base}/tapas_{name}_source"), 1)?;
+
+    let mut counts = Vec::new();
+    let definitions = source
+        .definitions(&["users", "orders"], |read| counts.push(read))
+        .await?;
+    source.disconnect().await;
+
+    assert_eq!(definitions.len(), 2);
+    assert_eq!(
+        counts.last(),
+        Some(&2),
+        "the last count is every table, so a display never ends short of the total"
     );
     finish::<D>(&base, name).await
 }

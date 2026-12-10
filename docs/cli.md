@@ -248,7 +248,10 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --fo
   …
   [ 250.70s] dropping and creating 1743 tables in the target
   [ 260.71s] ran 1162 of 1745 statements on the target
+  [ 271.30s] the target's tables are ready
   ```
+
+  No query for rows starts before the target's tables are ready.
 
   `--create` logs `creating 1743 tables in the target, unless they exist`, and `--truncate`
   `emptying 1743 tables in the target`. A SQL file gets the statements at once, so it logs only the reading.

@@ -165,9 +165,15 @@ impl Target {
                                         return Err(abandon(session, error).await);
                                     }
                                     report.committed();
-                                    if let Checkpoint::Tables(tables) = checkpoint {
-                                        committed.extend(tables);
+                                }
+                                match checkpoint {
+                                    Checkpoint::Tables(tables) => {
+                                        if transaction == Transaction::Table {
+                                            committed.extend(tables);
+                                        }
                                     }
+                                    // The run waits for this before it asks for the first row.
+                                    Checkpoint::Prepared => report.prepared(),
                                 }
                                 continue;
                             }
