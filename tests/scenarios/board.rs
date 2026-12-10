@@ -231,7 +231,7 @@ pub async fn the_activity_shows_a_query_while_the_source_holds_it_and_none_once_
         "nothing is in flight once the run is over: {done:?}"
     );
     assert_eq!(done.finished, 1);
-    assert_eq!(done.phase, Phase::Finishing, "the run ends finishing");
+    assert_eq!(done.phase, Phase::Finished, "the run ends finished");
     assert_eq!(done.slowest.len(), 1, "{done:?}");
     assert!(
         done.slowest[0].took >= Duration::from_secs(2),

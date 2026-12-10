@@ -86,6 +86,7 @@ fn phase_words(phase: Phase, steps: Steps) -> String {
         Phase::Finishing => {
             "finishing: the writer empties its queue, and a target commits".to_string()
         }
+        Phase::Finished => "finished".to_string(),
     }
 }
 

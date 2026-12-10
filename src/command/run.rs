@@ -243,6 +243,13 @@ async fn run_on(
     }
     let (written, committed) = finish_output(sink, extracted.is_ok(), &mut interrupt).await;
     drop(heartbeat);
+    // A failed run stays `Finishing`: its screen closes at once, and it didn't finish.
+    if let Some(board) = &board
+        && extracted.is_ok()
+        && written.is_ok()
+    {
+        board.activity().set_phase(Phase::Finished);
+    }
     close_source(source, extracted.is_ok()).await;
     close_display(
         display,
