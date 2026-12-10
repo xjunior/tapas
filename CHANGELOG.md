@@ -2,6 +2,13 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1](https://github.com/xjunior/tapas/compare/v3.0.0...v3.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* say what a run does to the tables before the first row ([#120](https://github.com/xjunior/tapas/issues/120)) ([6bbd6a2](https://github.com/xjunior/tapas/commit/6bbd6a2e5b5b4c2ab60d46c4731703f316a49c2e))
+
 ## [3.0.0](https://github.com/xjunior/tapas/compare/v2.1.0...v3.0.0) (2026-12-09)
 
 
