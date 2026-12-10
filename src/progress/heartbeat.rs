@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time;
 
@@ -28,6 +29,10 @@ pub struct Progress {
     /// otherwise the task in the low [`TASK_BITS`], the queue in the next [`QUEUE_BITS`], and in
     /// the rest the millisecond after `started` that the task began.
     writer: AtomicU64,
+    /// The statements the writer finished.
+    statements: AtomicU64,
+    /// Told once a target ran the statements that make its tables ready.
+    prepared: Notify,
     started: Instant,
 }
 
@@ -38,6 +43,8 @@ impl Default for Progress {
             queries: AtomicUsize::new(0),
             rows: AtomicU64::new(0),
             writer: AtomicU64::new(0),
+            statements: AtomicU64::new(0),
+            prepared: Notify::new(),
             started: Instant::now(),
         }
     }
@@ -128,6 +135,28 @@ impl Progress {
     /// Notes that the writer finished what it was doing.
     pub fn writer_idle(&self) {
         self.writer.store(0, Ordering::Relaxed);
+    }
+
+    /// Notes that the writer finished a statement.
+    pub fn statement_written(&self) {
+        self.statements.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns how many statements the writer finished.
+    #[must_use]
+    pub fn statements(&self) -> u64 {
+        self.statements.load(Ordering::Relaxed)
+    }
+
+    /// Notes that a target ran the statements that make its tables ready.
+    pub fn tables_prepared(&self) {
+        self.prepared.notify_one();
+    }
+
+    /// Waits until a target ran the statements that make its tables ready. It returns at once
+    /// when that already happened.
+    pub async fn prepared(&self) {
+        self.prepared.notified().await;
     }
 
     fn writer_began(&self, task: u64, queued: usize) {

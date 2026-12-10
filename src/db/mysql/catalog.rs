@@ -67,10 +67,12 @@ pub(crate) async fn estimated_rows(
 }
 
 /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as MySQL has it.
+/// Tells `read` how many it has after each one.
 pub(crate) async fn definitions(
     source: &Source,
     pool: &super::Pool,
     tables: &[&str],
+    mut read: impl FnMut(usize),
 ) -> Result<Vec<String>> {
     let mut connection = pool
         .get()
@@ -88,6 +90,7 @@ pub(crate) async fn definitions(
             .at(|| source.at(Step::Catalog(Catalog::Definitions)))?;
         let (_, definition) = row.with_context(|| source.missing(table))?;
         definitions.push(definition);
+        read(definitions.len());
     }
     Ok(definitions)
 }

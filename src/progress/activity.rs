@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 
 use crate::plan::SamplerId;
 
+const PHASE_BITS: u32 = 8;
+const STEP_BITS: u32 = 28;
+/// The most steps a phase counts, far above the tables of any plan.
+const MOST_STEPS: usize = (1 << STEP_BITS) - 1;
+
 /// How many of the slowest finished queries are kept.
 const SLOWEST: usize = 5;
 
@@ -23,6 +28,10 @@ pub enum Phase {
     /// Connecting and reading what the run needs before it asks for any rows.
     #[default]
     Starting,
+    /// Reading each table's definition from the source, for the tables the run creates.
+    ReadingDefinitions,
+    /// A target creates, replaces or empties its tables.
+    PreparingTables,
     /// Reading the primary keys that tell duplicate rows apart.
     ReadingKeys,
     /// Running the samplers' queries.
@@ -35,8 +44,10 @@ impl Phase {
     fn from_u8(value: u8) -> Self {
         match value {
             0 => Self::Starting,
-            1 => Self::ReadingKeys,
-            2 => Self::Extracting,
+            1 => Self::ReadingDefinitions,
+            2 => Self::PreparingTables,
+            3 => Self::ReadingKeys,
+            4 => Self::Extracting,
             _ => Self::Finishing,
         }
     }
@@ -44,11 +55,21 @@ impl Phase {
     fn to_u8(self) -> u8 {
         match self {
             Self::Starting => 0,
-            Self::ReadingKeys => 1,
-            Self::Extracting => 2,
-            Self::Finishing => 3,
+            Self::ReadingDefinitions => 1,
+            Self::PreparingTables => 2,
+            Self::ReadingKeys => 3,
+            Self::Extracting => 4,
+            Self::Finishing => 5,
         }
     }
+}
+
+/// How far a phase that counts its steps got: the definitions read, or the statements a target
+/// ran on its tables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Steps {
+    pub done: usize,
+    pub of: usize,
 }
 
 /// Where a query is in its life.
@@ -155,6 +176,8 @@ pub struct Finished {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Phase,
+    /// How far the phase got, when it counts its steps.
+    pub steps: Steps,
     pub writer: Writer,
     /// The rows the writer has run, by index into `Plan::samplers`. Empty when the activity
     /// doesn't know its samplers.
@@ -182,7 +205,10 @@ struct Flight {
 /// The run's activity. Written by extraction tasks, read by the display.
 #[derive(Debug, Default)]
 pub struct Activity {
-    phase: AtomicU8,
+    /// The phase and how far it got, in one word so a display never reads one phase's words
+    /// with another's count: the phase in the low [`PHASE_BITS`], then `done` and `of` in
+    /// [`STEP_BITS`] each.
+    phase: AtomicU64,
     waiting: AtomicUsize,
     capacity: AtomicUsize,
     written: AtomicU64,
@@ -220,9 +246,17 @@ impl Activity {
         }
     }
 
-    /// Records what the run as a whole is doing.
+    /// Records what the run as a whole is doing, in a phase that counts no steps.
     pub fn set_phase(&self, phase: Phase) {
-        self.phase.store(phase.to_u8(), Ordering::Relaxed);
+        self.set_steps(phase, 0, 0);
+    }
+
+    /// Records that the run is in `phase`, and got `done` of its `of` steps done.
+    pub fn set_steps(&self, phase: Phase, done: usize, of: usize) {
+        let done = done.min(MOST_STEPS) as u64;
+        let of = of.min(MOST_STEPS) as u64;
+        let word = of << (PHASE_BITS + STEP_BITS) | done << PHASE_BITS | u64::from(phase.to_u8());
+        self.phase.store(word, Ordering::Relaxed);
     }
 
     /// Records how many statements wait for the writer, out of the `capacity` its queue holds. The
@@ -382,8 +416,13 @@ impl Activity {
                 rows: flight.rows.load(Ordering::Relaxed),
             })
             .collect();
+        let phase = self.phase.load(Ordering::Relaxed);
         Snapshot {
-            phase: Phase::from_u8(self.phase.load(Ordering::Relaxed)),
+            phase: Phase::from_u8((phase & ((1 << PHASE_BITS) - 1)) as u8),
+            steps: Steps {
+                done: (phase >> PHASE_BITS) as usize & MOST_STEPS,
+                of: (phase >> (PHASE_BITS + STEP_BITS)) as usize & MOST_STEPS,
+            },
             writer: Writer {
                 waiting: self.waiting.load(Ordering::Relaxed),
                 capacity: self.capacity.load(Ordering::Relaxed),
@@ -717,9 +756,39 @@ mod tests {
     }
 
     #[test]
+    fn it_reports_how_far_a_phase_got() {
+        let activity = Activity::default();
+        assert_eq!(activity.snapshot(Instant::now()).steps, Steps::default());
+
+        activity.set_steps(Phase::PreparingTables, 645, 1743);
+
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.phase, Phase::PreparingTables);
+        assert_eq!(
+            seen.steps,
+            Steps {
+                done: 645,
+                of: 1743
+            }
+        );
+
+        activity.set_phase(Phase::ReadingKeys);
+
+        let seen = activity.snapshot(Instant::now());
+        assert_eq!(seen.phase, Phase::ReadingKeys);
+        assert_eq!(
+            seen.steps,
+            Steps::default(),
+            "the next phase starts its own count"
+        );
+    }
+
+    #[test]
     fn every_phase_survives_the_trip_through_its_atomic() {
         for phase in [
             Phase::Starting,
+            Phase::ReadingDefinitions,
+            Phase::PreparingTables,
             Phase::ReadingKeys,
             Phase::Extracting,
             Phase::Finishing,

@@ -202,18 +202,19 @@ async fn run_on(
     // A writer that fails closes its queue. Watching for that stops the run at once, even while
     // every query is still busy on the source and has nothing to send yet.
     let watch = sender.clone();
-    // Before the first row, so every table is ready for it.
-    let ready = tokio::select! {
-        ready = make_ready(
-            &source, &tables, options.create, options.truncate, output, &sender,
-        ) => ready,
-        () = interrupt.first() => Err(Interrupted::default().into()),
-        () = watch.closed() => Err(OutputStopped.into()),
-    };
+    // Its clock starts before the tables are made ready, which can take minutes.
     let report = RunReport::new_with_progress(board.clone(), counters);
     if let Some(unasked) = unasked {
         report.log(&unasked.to_string());
     }
+    // Before the first row, so every table is ready for it.
+    let ready = tokio::select! {
+        ready = make_ready(
+            &source, &tables, options.create, options.truncate, output, &sender, &report,
+        ) => ready,
+        () = interrupt.first() => Err(Interrupted::default().into()),
+        () = watch.closed() => Err(OutputStopped.into()),
+    };
     // Runs until the output finishes, so a writer still draining its queue or committing after
     // the extraction ended shows in the log.
     let heartbeat = report.heartbeat(options.heartbeat);

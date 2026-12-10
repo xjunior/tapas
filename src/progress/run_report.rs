@@ -55,6 +55,23 @@ impl RunReport {
         }
     }
 
+    /// Says the run is in `phase`, and got `done` of its `of` steps done.
+    pub(crate) fn steps(&self, phase: Phase, done: usize, of: usize) {
+        if let Some(board) = &self.board {
+            board.activity().set_steps(phase, done, of);
+        }
+    }
+
+    /// Returns how many statements the writer finished.
+    pub(crate) fn statements_written(&self) -> u64 {
+        self.progress.statements()
+    }
+
+    /// Waits until a target ran the statements that make its tables ready.
+    pub(crate) async fn tables_prepared(&self) {
+        self.progress.prepared().await;
+    }
+
     /// Says how full the writer's `queue` is. The writer reports it as it takes a statement,
     /// which a long statement leaves stale, so a query that adds one does too.
     pub(crate) fn writer_queue<T>(&self, queue: &mpsc::Sender<T>) {

@@ -280,10 +280,22 @@ impl Source {
     /// has it. MySQL says so itself; for Postgres it is built from the catalogs and holds the
     /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
     /// constraint.
-    pub async fn definitions(&self, tables: &[&str]) -> Result<Vec<String>> {
+    ///
+    /// `read` hears how many tables were read so far, and all of them at the end, so a source
+    /// with many tables can show how far it got. MySQL answers a table at a time. Postgres
+    /// answers them all at once, so it says so once.
+    pub async fn definitions(
+        &self,
+        tables: &[&str],
+        mut read: impl FnMut(usize),
+    ) -> Result<Vec<String>> {
         match &self.pools {
-            Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables).await,
-            Pools::Postgres(_) => postgres::catalog::definitions(self, tables).await,
+            Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables, read).await,
+            Pools::Postgres(_) => {
+                let definitions = postgres::catalog::definitions(self, tables).await?;
+                read(definitions.len());
+                Ok(definitions)
+            }
         }
     }
 

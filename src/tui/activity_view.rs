@@ -13,7 +13,7 @@ use super::format::thousands;
 use super::view::Report;
 use crate::duration;
 use crate::plan::SamplerId;
-use crate::progress::activity::{Busy, Commits, InFlight, Phase, QueryState, Work, Writer};
+use crate::progress::activity::{Busy, Commits, InFlight, Phase, QueryState, Steps, Work, Writer};
 
 /// From this many columns, Reads and Writes sit side by side; below it, one above the other.
 const SIDE_BY_SIDE: u16 = 120;
@@ -71,12 +71,21 @@ fn marker_of(state: QueryState) -> (char, Color) {
 
 /// Describes what the run as a whole is doing.
 #[must_use]
-fn phase_words(phase: Phase) -> &'static str {
+fn phase_words(phase: Phase, steps: Steps) -> String {
+    let Steps { done, of } = steps;
     match phase {
-        Phase::Starting => "starting",
-        Phase::ReadingKeys => "reading primary keys",
-        Phase::Extracting => "extracting",
-        Phase::Finishing => "finishing: the writer empties its queue, and a target commits",
+        Phase::Starting => "starting".to_string(),
+        Phase::ReadingDefinitions => {
+            format!("reading table definitions from the source: {done} of {of}")
+        }
+        Phase::PreparingTables => {
+            format!("preparing the target's tables: {done} of {of} statements run")
+        }
+        Phase::ReadingKeys => "reading primary keys".to_string(),
+        Phase::Extracting => "extracting".to_string(),
+        Phase::Finishing => {
+            "finishing: the writer empties its queue, and a target commits".to_string()
+        }
     }
 }
 
@@ -85,7 +94,10 @@ fn phase_words(phase: Phase) -> &'static str {
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, report: &Report) {
     let [phase, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(4)]).areas(area);
     frame.render_widget(
-        Paragraph::new(format!(" Phase   {}", phase_words(report.activity.phase))),
+        Paragraph::new(format!(
+            " Phase   {}",
+            phase_words(report.activity.phase, report.activity.steps)
+        )),
         phase,
     );
     if area.width >= SIDE_BY_SIDE {

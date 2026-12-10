@@ -167,3 +167,19 @@ async fn a_failed_run_in_one_transaction_puts_the_old_tables_back() -> Result<()
     assert_eq!(target.scalar("SELECT name FROM users").await?, "keep me");
     finish::<Postgres>(&base, name).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_says_what_it_does_to_the_tables_before_the_first_row() -> Result<()> {
+    make_ready::a_run_says_what_it_does_to_the_tables_before_the_first_row::<Postgres>().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_the_target_to_prepare_its_tables_before_it_extracts() -> Result<()> {
+    make_ready::a_run_waits_for_the_target_to_prepare_its_tables_before_it_extracts::<Postgres>()
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_the_definitions_says_how_many_were_read() -> Result<()> {
+    make_ready::reading_the_definitions_says_how_many_were_read::<Postgres>().await
+}
