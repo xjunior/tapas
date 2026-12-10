@@ -38,6 +38,8 @@ pub enum Phase {
     Extracting,
     /// Every query is done. The writer finishes its queue, and a target commits.
     Finishing,
+    /// The run worked: the output has every row, and a target committed.
+    Finished,
 }
 
 impl Phase {
@@ -48,7 +50,8 @@ impl Phase {
             2 => Self::PreparingTables,
             3 => Self::ReadingKeys,
             4 => Self::Extracting,
-            _ => Self::Finishing,
+            5 => Self::Finishing,
+            _ => Self::Finished,
         }
     }
 
@@ -60,6 +63,7 @@ impl Phase {
             Self::ReadingKeys => 3,
             Self::Extracting => 4,
             Self::Finishing => 5,
+            Self::Finished => 6,
         }
     }
 }
@@ -792,6 +796,7 @@ mod tests {
             Phase::ReadingKeys,
             Phase::Extracting,
             Phase::Finishing,
+            Phase::Finished,
         ] {
             assert_eq!(Phase::from_u8(phase.to_u8()), phase);
         }

@@ -1033,6 +1033,11 @@ mod tests {
             phase(Phase::Finishing).contains("finishing"),
             "it is the writer emptying its queue, and a target committing"
         );
+        assert_eq!(
+            phase(Phase::Finished).trim(),
+            "Phase   finished",
+            "a run that is over says nothing about a writer still at work"
+        );
     }
 
     #[test]

@@ -514,8 +514,9 @@ one the slowest finished queries make room for the running ones.
 - Phase: `starting` while tapas opens the output and reads the sanitized columns, `reading table definitions from the
   source: 71 of 1743` and `preparing the target's tables: 1162 of 1745 statements run` while it
   [prepares the tables](#preparing-the-tables), `reading primary keys` while it reads
-  the keys of the tables that drop duplicates, `extracting`, and `finishing` while the writer empties its queue and a
-  target commits. A long `finishing` means the target is still working through the rows.
+  the keys of the tables that drop duplicates, `extracting`, `finishing` while the writer empties its queue and a
+  target commits, and `finished` once the run worked. A long `finishing` means the target is still working through the
+  rows.
 - Reads: one line per query, oldest first, the running ones before the queued ones. A marker and its colour give the
   state: `●` (yellow) is running, `○` (grey) is queued for one of the `--connections` source connections, and `■`
   (magenta) is waiting for the writer. The name is the table, then `(chunk/chunks)` of its sampler. A query stays
