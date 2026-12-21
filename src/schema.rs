@@ -126,6 +126,15 @@ pub struct ForeignKey {
     pub parent: ColumnRef,
 }
 
+/// How the source defines a table, for `--create` and `--force-create` to make it again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableDefinition {
+    /// The table's name.
+    pub table: String,
+    /// Its `CREATE TABLE` statement.
+    pub create: String,
+}
+
 /// One row of a schema query: a column of a table, and the table's estimated rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaRow {

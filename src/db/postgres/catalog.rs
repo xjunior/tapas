@@ -8,12 +8,13 @@ use anyhow::{Context, Result};
 use crate::db::Dialect;
 use crate::db::source::Source;
 use crate::report::Catalog;
+use crate::schema::TableDefinition;
 use crate::sql::{identifier, identifiers};
 
-/// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, built from the
-/// catalogs: the columns, their types, defaults and NOT NULL, and the primary key, and no other
-/// index or constraint.
-pub(crate) async fn definitions(source: &Source, tables: &[&str]) -> Result<Vec<String>> {
+/// Returns the definition of each of `tables`, in the same order: its `CREATE TABLE`, built from
+/// the catalogs with the columns, their types, defaults and NOT NULL, and the primary key, and no
+/// other index or constraint.
+pub(crate) async fn definitions(source: &Source, tables: &[&str]) -> Result<Vec<TableDefinition>> {
     let rows = source
         .text_rows(POSTGRES_DEFINITIONS_QUERY, Catalog::Definitions)
         .await?;
@@ -35,7 +36,10 @@ pub(crate) async fn definitions(source: &Source, tables: &[&str]) -> Result<Vec<
         .map(|table| {
             let columns = columns.get(*table).with_context(|| source.missing(table))?;
             let key = primary_keys.get(*table).map_or(&[][..], Vec::as_slice);
-            Ok(postgres_definition(table, columns, key))
+            Ok(TableDefinition {
+                table: (*table).to_string(),
+                create: postgres_definition(table, columns, key),
+            })
         })
         .collect()
 }

@@ -13,7 +13,7 @@ use crate::db::identity::Identity;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
-use crate::schema::{Column, ForeignKey, Schema, SchemaRow};
+use crate::schema::{Column, ForeignKey, Schema, SchemaRow, TableDefinition};
 use crate::sql::{self, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
@@ -276,8 +276,8 @@ impl Source {
         }
     }
 
-    /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as the source
-    /// has it. MySQL says so itself; for Postgres it is built from the catalogs and holds the
+    /// Returns the definition of each of `tables`, in the same order, as the source has it.
+    /// MySQL says its `CREATE TABLE` itself; for Postgres it is built from the catalogs and holds the
     /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
     /// constraint.
     ///
@@ -288,7 +288,7 @@ impl Source {
         &self,
         tables: &[&str],
         mut read: impl FnMut(usize),
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<TableDefinition>> {
         match &self.pools {
             Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables, read).await,
             Pools::Postgres(_) => {

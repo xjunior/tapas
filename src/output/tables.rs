@@ -11,6 +11,7 @@ use crate::db::Source;
 use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
 use crate::progress::activity::Phase;
 use crate::progress::run_report::RunReport;
+use crate::schema::TableDefinition;
 use crate::sql;
 
 /// How often a long step logs how far it got.
@@ -112,7 +113,7 @@ async fn read_definitions(
     source: &Source,
     tables: &[&str],
     report: &RunReport,
-) -> Result<Vec<String>> {
+) -> Result<Vec<TableDefinition>> {
     let all = tables.len();
     report.steps(Phase::ReadingDefinitions, 0, all);
     report.log(&format!(
@@ -135,7 +136,7 @@ const FILE_NOTE: &str =
     "-- tapas: these statements drop, create or empty tables when this file is loaded.\n";
 
 /// Returns the statements that make `tables` ready, in the order to run them. `definitions` holds
-/// each table's `CREATE TABLE`, in the order of `tables`, and is only read when `create` asks for
+/// each table's definition, in the order of `tables`, and is only read when `create` asks for
 /// tables to be made.
 #[must_use]
 pub fn statements(
@@ -143,7 +144,7 @@ pub fn statements(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<String> {
     let mut statements = ready(dialect, tables, create, truncate, definitions);
     // A database that commits as it runs any of these ends the transaction the run's rows belong
@@ -163,7 +164,7 @@ pub fn file_statements(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<u8> {
     let statements = ready(dialect, tables, create, truncate, definitions);
     if statements.is_empty() {
@@ -183,15 +184,15 @@ fn ready(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<String> {
     let mut statements = Vec::new();
     match create {
         Create::Never => {}
-        Create::Missing => statements.extend(definitions.iter().map(|d| sql::create_if_missing(d))),
+        Create::Missing => statements.extend(dialect.create_missing_tables(definitions)),
         Create::Replace => {
             statements.push(sql::drop_tables(dialect, tables));
-            statements.extend(definitions.iter().cloned());
+            statements.extend(dialect.create_tables(definitions));
         }
     }
     // A table made just now is empty.
@@ -274,13 +275,12 @@ pub(crate) async fn make_ready(
 mod tests {
     use super::*;
 
-    const DEFINITIONS: [&str; 2] = [
-        "CREATE TABLE `users` (id int)",
-        "CREATE TABLE `orders` (id int)",
-    ];
-
-    fn definitions() -> Vec<String> {
-        DEFINITIONS.iter().map(ToString::to_string).collect()
+    fn definitions() -> Vec<TableDefinition> {
+        let definition = |table: &str| TableDefinition {
+            table: table.to_string(),
+            create: format!("CREATE TABLE `{table}` (id int)"),
+        };
+        vec![definition("users"), definition("orders")]
     }
 
     #[test]

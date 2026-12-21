@@ -44,7 +44,9 @@ mod tests {
         "report.rs",
         "duration.rs",
         "db/dialect.rs",
+        "db/mysql/ddl.rs",
         "db/mysql/syntax.rs",
+        "db/postgres/ddl.rs",
         "db/postgres/syntax.rs",
         "db/timeouts.rs",
     ];
