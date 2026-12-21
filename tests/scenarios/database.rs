@@ -67,9 +67,6 @@ pub trait Database: Sized {
     const VARCHAR: &'static str;
     /// What the database's error says when a user lacks the privilege to read a table.
     const PERMISSION_DENIED: &'static str;
-    /// Whether `--create` gives a table it makes the source's foreign keys. On Postgres it makes
-    /// the columns and the primary key only, as `docs/limitations.md` says.
-    const CREATE_KEEPS_FOREIGN_KEYS: bool;
     /// The function that names the schema `information_schema` lists the tables of.
     const CURRENT_SCHEMA: &'static str;
     /// The statement that starts a transaction.
@@ -172,6 +169,10 @@ pub trait Database: Sized {
 
     /// The statement that sets the secret the fakes are made with to the literal `secret`.
     fn set_secret(secret: &str) -> String;
+
+    /// What the statement that creates `table` unless it exists holds, in a SQL file of the
+    /// sample.
+    fn creates_if_missing(table: &str) -> String;
 
     /// The statements a SQL file of the sample empties `tables` with, in that order.
     fn truncate(tables: &[&str]) -> String;

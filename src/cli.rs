@@ -177,9 +177,9 @@ pub struct RunArgs {
     pub truncate: bool,
 
     /// Create the tables of --target that don't exist, as the source has them, before the rows go
-    /// in. Tables that exist are kept as they are. On Postgres a table gets its columns and primary
-    /// key, but no other index or constraint. With --output, the SQL file gets the CREATE TABLE IF
-    /// NOT EXISTS statements.
+    /// in, with their indexes, constraints and foreign keys, and on Postgres their triggers.
+    /// Tables that exist are kept as they are, and get none of those. With --output, the SQL file
+    /// gets the statements, which create only what is missing where the file is loaded.
     #[arg(long)]
     pub create: bool,
 

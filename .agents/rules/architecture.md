@@ -29,5 +29,5 @@ Keep this split:
 - `command::dispatch` prints every error with `report::render`. An error never shows a URL's user or password, and shows a row's values only when `--debug` asks. A driver message that quotes a value is hidden in that database's `errors.rs`.
 
 ## One folder per database
-- `db/mysql/` and `db/postgres/` hold the same files: `connect.rs`, `pool.rs`, `syntax.rs`, `rows.rs`, `catalog.rs`, `session.rs` and `errors.rs`. Code for one database goes in the file of that name, so comparing the databases is a diff of two files. A new kind of difference adds the same file to both.
+- `db/mysql/` and `db/postgres/` hold the same files: `connect.rs`, `pool.rs`, `syntax.rs`, `rows.rs`, `catalog.rs`, `ddl.rs`, `session.rs` and `errors.rs`. Code for one database goes in the file of that name, so comparing the databases is a diff of two files. A new kind of difference adds the same file to both.
 - What the databases share is written once, outside those folders: one `Source`, one `Session`, one writer loop, one `schema::Column`. Before copying a loop to the second database, split it into the shared part and the facts that differ, and put only those facts in each folder.
