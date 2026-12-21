@@ -26,17 +26,6 @@ pub fn truncate_tables(dialect: Dialect, tables: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Returns a `CREATE TABLE` statement that does nothing when the table exists.
-#[must_use]
-pub fn create_if_missing(definition: &str) -> String {
-    match definition.strip_prefix(CREATE_TABLE) {
-        Some(rest) => format!("{CREATE_TABLE}IF NOT EXISTS {rest}"),
-        None => definition.to_string(),
-    }
-}
-
-const CREATE_TABLE: &str = "CREATE TABLE ";
-
 pub(crate) fn identifiers(dialect: Dialect, names: &[&str]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| identifier(dialect, name)).collect();
     quoted.join(", ")

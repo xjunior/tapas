@@ -17,7 +17,7 @@ pub use crate::db::{
     primary_keys_query, push_literal, push_raw, schema_query, split_insert,
 };
 pub(crate) use ddl::identifiers;
-pub use ddl::{create_if_missing, drop_tables, truncate_tables};
+pub use ddl::{drop_tables, truncate_tables};
 pub(crate) use fake::assignment;
 pub use fake::fake_expression;
 pub use insert::{OnConflict, insert};

@@ -790,15 +790,3 @@ fn mysql_truncates_one_table_per_statement_and_postgres_all_in_one() {
     );
     assert!(truncate_tables(Dialect::Postgres, &[]).is_empty());
 }
-
-#[test]
-fn creates_a_table_only_when_it_is_missing() {
-    assert_eq!(
-        create_if_missing("CREATE TABLE `users` (\n  `id` bigint NOT NULL\n)"),
-        "CREATE TABLE IF NOT EXISTS `users` (\n  `id` bigint NOT NULL\n)"
-    );
-    assert_eq!(
-        create_if_missing(r#"CREATE TABLE "users" ("id" bigint)"#),
-        r#"CREATE TABLE IF NOT EXISTS "users" ("id" bigint)"#
-    );
-}
