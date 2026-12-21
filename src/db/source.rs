@@ -13,7 +13,7 @@ use crate::db::identity::Identity;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
-use crate::schema::{Column, ForeignKey, Schema, SchemaRow, Trigger};
+use crate::schema::{Column, ForeignKey, Schema, SchemaRow, TableDefinition, Trigger};
 use crate::sql::{self, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
@@ -233,9 +233,10 @@ impl Source {
         Ok(group_foreign_keys(rows))
     }
 
-    /// Returns the triggers of `tables` that their `CREATE TABLE` leaves out, in the order to
-    /// create them. MySQL keeps a table's triggers apart from its definition. A Postgres table
-    /// is created without its triggers, so it has none here.
+    /// Returns the triggers of `tables` to create once their rows are in, in that order. A
+    /// MySQL trigger fires on every row that goes in, so it can't come with its table. A
+    /// Postgres trigger can't fire while a sample loads, so it comes in the table's definition,
+    /// and there is none here.
     pub async fn triggers(&self, tables: &[&str]) -> Result<Vec<Trigger>> {
         match &self.pools {
             Pools::MySql(pool) => mysql::catalog::triggers(self, pool, tables).await,
@@ -286,10 +287,10 @@ impl Source {
         }
     }
 
-    /// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as the source
-    /// has it. MySQL says so itself; for Postgres it is built from the catalogs and holds the
-    /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
-    /// constraint.
+    /// Returns the definition of each of `tables`, in the same order, as the source has it.
+    /// MySQL says its `CREATE TABLE` itself, with every index, key and constraint. For Postgres it
+    /// is built from the catalogs, with the statements that add the indexes, constraints,
+    /// foreign keys and triggers.
     ///
     /// `read` hears how many tables were read so far, and all of them at the end, so a source
     /// with many tables can show how far it got. MySQL answers a table at a time. Postgres
@@ -298,7 +299,7 @@ impl Source {
         &self,
         tables: &[&str],
         mut read: impl FnMut(usize),
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<TableDefinition>> {
         match &self.pools {
             Pools::MySql(pool) => mysql::catalog::definitions(self, pool, tables, read).await,
             Pools::Postgres(_) => {

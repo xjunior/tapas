@@ -203,7 +203,6 @@ impl Database for Postgres {
     const ANALYZE: &'static str = "ANALYZE";
     const VARCHAR: &'static str = "character varying";
     const PERMISSION_DENIED: &'static str = "permission denied";
-    const CREATE_KEEPS_FOREIGN_KEYS: bool = false;
     const CURRENT_SCHEMA: &'static str = "current_schema()";
     const BEGIN: &'static str = "BEGIN";
     const DUPLICATE_KEY: &'static str = "ERROR: duplicate key";
@@ -352,6 +351,10 @@ impl Database for Postgres {
 
     fn set_secret(secret: &str) -> String {
         format!("SELECT set_config('tapas.secret', {secret}, false)")
+    }
+
+    fn creates_if_missing(table: &str) -> String {
+        format!("IF NOT EXISTS (SELECT FROM pg_class WHERE relname = '{table}'")
     }
 
     fn truncate(tables: &[&str]) -> String {

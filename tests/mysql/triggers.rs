@@ -1,5 +1,6 @@
 //! `--create` and `--force-create` bring a MySQL table's triggers over, once its rows are in.
-//! Postgres tables are created without their triggers, so no scenario shares these.
+//! Postgres makes them with the table, where they can't fire on the sample, so no scenario shares
+//! these.
 
 use anyhow::Result;
 use tapas::Options;

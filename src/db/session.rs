@@ -174,6 +174,15 @@ impl Session {
         self.execute(sql::COMMIT, Step::CommittingRun).await
     }
 
+    /// Returns what the server warned of since the last call, in order. Postgres sends its
+    /// warnings as it raises them; MySQL only counts them, and tapas doesn't ask it for them.
+    pub(crate) fn take_warnings(&mut self) -> Vec<String> {
+        match &mut self.connection {
+            Connection::MySql(_) => Vec::new(),
+            Connection::Postgres(client) => client.take_warnings(),
+        }
+    }
+
     /// Rolls back the transaction, and ignores a failure: the connection may be gone.
     pub(crate) async fn roll_back(&mut self) {
         match &mut self.connection {

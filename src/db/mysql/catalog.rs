@@ -11,7 +11,7 @@ use super::syntax::MySql;
 use crate::db::Dialect;
 use crate::db::source::Source;
 use crate::report::{AtExt, Catalog, Purpose, Step};
-use crate::schema::Trigger;
+use crate::schema::{TableDefinition, Trigger};
 use crate::sql;
 
 /// Asks the source how it would run `query`, which it only plans and never runs, and returns
@@ -70,14 +70,15 @@ pub(crate) async fn estimated_rows(
     Ok(rows.map(|rows| (rows as f64 * share).ceil() as u64))
 }
 
-/// Returns the `CREATE TABLE` statement of each of `tables`, in the same order, as MySQL has it.
+/// Returns the definition of each of `tables`, in the same order: its `CREATE TABLE`, as MySQL
+/// has it.
 /// Tells `read` how many it has after each one.
 pub(crate) async fn definitions(
     source: &Source,
     pool: &super::Pool,
     tables: &[&str],
     mut read: impl FnMut(usize),
-) -> Result<Vec<String>> {
+) -> Result<Vec<TableDefinition>> {
     let mut connection = pool
         .get()
         .await
@@ -92,8 +93,17 @@ pub(crate) async fn definitions(
             .query_first(query)
             .await
             .at(|| source.at(Step::Catalog(Catalog::Definitions)))?;
-        let (_, definition) = row.with_context(|| source.missing(table))?;
-        definitions.push(definition);
+        let (_, create) = row.with_context(|| source.missing(table))?;
+        definitions.push(TableDefinition {
+            table: (*table).to_string(),
+            create,
+            // MySQL's own statement holds every index, constraint and foreign key.
+            additions: Vec::new(),
+            // These are created with the table. MySQL's would fire on the sample's rows, so
+            // `triggers` reads them apart, for the end of the run.
+            triggers: Vec::new(),
+            foreign_keys: Vec::new(),
+        });
         read(definitions.len());
     }
     Ok(definitions)

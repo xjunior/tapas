@@ -168,12 +168,7 @@ pub async fn create_makes_the_missing_tables_and_keeps_the_existing_ones<D: Data
         ))
         .await?;
     let keys: Vec<String> = keys.into_iter().flatten().flatten().collect();
-    let made: &[&str] = if D::CREATE_KEEPS_FOREIGN_KEYS {
-        &["orders_user_fk"]
-    } else {
-        &[]
-    };
-    assert_eq!(keys, made, "the table came with the keys --create makes");
+    assert_eq!(keys, ["orders_user_fk"], "the new table has its key");
     finish::<D>(&base, name).await
 }
 
@@ -342,11 +337,7 @@ pub async fn a_file_with_create_makes_the_missing_tables_and_keeps_the_existing_
     // An empty database: both tables are made.
     let mut target = databases::<D>(&base, name, "").await?;
     let sql = file(&base, name, options).await?;
-    let quote = D::QUOTE;
-    assert!(
-        sql.contains(&format!("CREATE TABLE IF NOT EXISTS {quote}users{quote}")),
-        "{sql}"
-    );
+    assert!(sql.contains(&D::creates_if_missing("users")), "{sql}");
     load(&mut target, &sql).await?;
     assert_eq!(target.count("users").await?, 2);
     assert_eq!(target.count("orders").await?, 2);
@@ -416,7 +407,7 @@ pub async fn a_file_with_force_create_replaces_the_tables_and_leaves_the_others_
 }
 
 /// What `tapas run` logs with `flags`, sampling `tapas_{name}_source` into `tapas_{name}_target`.
-fn log_of_a_run(base: &str, name: &str, flags: &[&str]) -> Result<String> {
+pub fn log_of_a_run(base: &str, name: &str, flags: &[&str]) -> Result<String> {
     let config = env::temp_dir().join(format!("tapas-{name}-{}.yml", process::id()));
     fs::write(&config, SAMPLERS)?;
     let output = tapas_command()

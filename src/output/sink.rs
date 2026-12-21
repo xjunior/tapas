@@ -182,9 +182,9 @@ impl WriterReport {
     }
 
     /// Says a target ran the statements that make its tables ready, and committed them when it
-    /// commits per table.
-    pub(super) fn prepared(&self) {
-        self.progress.tables_prepared();
+    /// commits per table, with what it warned of as it did.
+    pub(super) fn prepared(&self, warnings: Vec<String>) {
+        self.progress.tables_prepared(warnings);
     }
 
     /// Says the writer started a commit, with `queued` statements waiting behind it.

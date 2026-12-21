@@ -12,7 +12,7 @@ use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statemen
 use crate::progress::activity::Phase;
 use crate::progress::run_report::RunReport;
 use crate::report::{Catalog, Purpose, Step};
-use crate::schema::Trigger;
+use crate::schema::{TableDefinition, Trigger};
 use crate::sql;
 
 /// How often a long step logs how far it got.
@@ -51,6 +51,11 @@ fn read_so_far(read: usize, all: usize) -> String {
 /// Returns the log line for a target that ran `ran` of the `all` statements on its tables.
 fn ran_so_far(ran: usize, all: usize) -> String {
     format!("ran {ran} of {all} statements on the target")
+}
+
+/// Returns the log line for a `warning` the target gave as it ran the statements on its tables.
+fn warned(warning: &str) -> String {
+    format!("the target warns: {warning}")
 }
 
 /// The statements a target runs on its tables, counted as the writer finishes them.
@@ -114,7 +119,7 @@ async fn read_definitions(
     source: &Source,
     tables: &[&str],
     report: &RunReport,
-) -> Result<Vec<String>> {
+) -> Result<Vec<TableDefinition>> {
     let all = tables.len();
     report.steps(Phase::ReadingDefinitions, 0, all);
     report.log(&format!(
@@ -137,7 +142,7 @@ const FILE_NOTE: &str =
     "-- tapas: these statements drop, create or empty tables when this file is loaded.\n";
 
 /// Returns the statements that make `tables` ready, in the order to run them. `definitions` holds
-/// each table's `CREATE TABLE`, in the order of `tables`, and is only read when `create` asks for
+/// each table's definition, in the order of `tables`, and is only read when `create` asks for
 /// tables to be made.
 #[must_use]
 pub fn statements(
@@ -145,7 +150,7 @@ pub fn statements(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<String> {
     let mut statements = ready(dialect, tables, create, truncate, definitions);
     // A database that commits as it runs any of these ends the transaction the run's rows belong
@@ -165,7 +170,7 @@ pub fn file_statements(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<u8> {
     let statements = ready(dialect, tables, create, truncate, definitions);
     if statements.is_empty() {
@@ -185,15 +190,15 @@ fn ready(
     tables: &[&str],
     create: Create,
     truncate: bool,
-    definitions: &[String],
+    definitions: &[TableDefinition],
 ) -> Vec<String> {
     let mut statements = Vec::new();
     match create {
         Create::Never => {}
-        Create::Missing => statements.extend(definitions.iter().map(|d| sql::create_if_missing(d))),
+        Create::Missing => statements.extend(dialect.create_missing_tables(definitions)),
         Create::Replace => {
             statements.push(sql::drop_tables(dialect, tables));
-            statements.extend(definitions.iter().cloned());
+            statements.extend(dialect.create_tables(definitions));
         }
     }
     // A table made just now is empty.
@@ -415,11 +420,15 @@ pub(crate) async fn make_ready(
                 .map_err(|_| OutputStopped)?;
             // The queue holds more statements than a small plan has, so they are sent long
             // before the target ran them. The first row waits until it did.
-            loop {
+            let warnings = loop {
                 tokio::select! {
-                    () = report.tables_prepared() => break,
+                    warnings = report.tables_prepared() => break warnings,
                     () = time::sleep(LOOK_EVERY) => step.look(),
                 }
+            };
+            // What the target skipped, such as a trigger whose function it lacks.
+            for warning in &warnings {
+                report.log(&warned(warning));
             }
             report.log("the target's tables are ready");
         }
@@ -431,13 +440,15 @@ pub(crate) async fn make_ready(
 mod tests {
     use super::*;
 
-    const DEFINITIONS: [&str; 2] = [
-        "CREATE TABLE `users` (id int)",
-        "CREATE TABLE `orders` (id int)",
-    ];
-
-    fn definitions() -> Vec<String> {
-        DEFINITIONS.iter().map(ToString::to_string).collect()
+    fn definitions() -> Vec<TableDefinition> {
+        let definition = |table: &str| TableDefinition {
+            table: table.to_string(),
+            create: format!("CREATE TABLE `{table}` (id int)"),
+            additions: Vec::new(),
+            triggers: Vec::new(),
+            foreign_keys: Vec::new(),
+        };
+        vec![definition("users"), definition("orders")]
     }
 
     #[test]
@@ -469,6 +480,10 @@ mod tests {
         assert_eq!(
             ran_so_far(1162, 1745),
             "ran 1162 of 1745 statements on the target"
+        );
+        assert_eq!(
+            warned("tapas skipped the trigger audit of the table users: no function"),
+            "the target warns: tapas skipped the trigger audit of the table users: no function"
         );
     }
 
@@ -643,6 +658,10 @@ mod tests {
 
     #[test]
     fn creates_the_missing_tables_and_then_empties_all_of_them() {
+        // Each database's `ddl.rs` pins how it creates a missing table.
+        let mut expected = Dialect::Postgres.create_missing_tables(&definitions());
+        assert!(!expected.is_empty());
+        expected.push(r#"TRUNCATE TABLE "users", "orders""#.to_string());
         assert_eq!(
             statements(
                 Dialect::Postgres,
@@ -651,11 +670,7 @@ mod tests {
                 true,
                 &definitions()
             ),
-            [
-                "CREATE TABLE IF NOT EXISTS `users` (id int)",
-                "CREATE TABLE IF NOT EXISTS `orders` (id int)",
-                r#"TRUNCATE TABLE "users", "orders""#
-            ]
+            expected
         );
     }
 

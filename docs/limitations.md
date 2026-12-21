@@ -26,10 +26,12 @@ What tapas doesn't do, and what works differently than you might expect. Read it
 - A table with no unique key, such as a log table with no primary key, can't clash, so each re-run onto a target adds
   its rows again. [`--on-conflict`](cli.md#--on-conflict) can only skip or overwrite a row that clashes on a key. Empty
   those tables first.
-- `--create` and `--force-create` on Postgres make tables with columns and a primary key only. Add the other indexes,
-  foreign keys, constraints and triggers with your own migrations. A column of a type the
-  target lacks, such as an enum or an extension's type, makes the `CREATE TABLE` fail. A partitioned table is created
-  as a plain table.
+- `--create` and `--force-create` on Postgres make tables, not what they need from elsewhere. A trigger whose
+  function the target lacks is [skipped with a warning](cli.md#preparing-the-tables), and so is a foreign key to a
+  table outside the plan that the target lacks. A column, default, index or check that needs a type or function the
+  target lacks, such as an enum or an extension's type, makes its statement fail. A partitioned table is created as a
+  plain table. A trigger comes enabled the ordinary way, whatever `ENABLE ALWAYS`, `ENABLE REPLICA` or `DISABLE` the
+  source gave it. Comments, privileges, owners and row security policies stay behind.
 - `--create` and `--force-create` on MySQL bring the source's triggers over, but not into a SQL file written with
   `--create`, not onto a table `--create` keeps, and without their `DEFINER`. A trigger that names a table outside
   the plan fails when it fires. See [MySQL triggers](cli.md#mysql-triggers).

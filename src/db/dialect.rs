@@ -5,7 +5,8 @@ use std::fmt::{self, Display, Formatter};
 
 use super::mysql::syntax::MySql;
 use super::postgres::syntax::Postgres;
-use crate::schema::{Trigger, TypeFamily};
+use super::{mysql, postgres};
+use crate::schema::{TableDefinition, Trigger, TypeFamily};
 use crate::sql::{Kind, OnConflict};
 
 /// The SQL literal for a missing value.
@@ -336,6 +337,27 @@ impl Dialect {
         match self {
             Dialect::MySql => MySql::TRUNCATES_TOGETHER,
             Dialect::Postgres => Postgres::TRUNCATES_TOGETHER,
+        }
+    }
+
+    /// Returns the statements that create the tables of `definitions`, none of which exists, in
+    /// the order to run them. MySQL's own definition of a table is one statement; Postgres has
+    /// none, so each database builds its own.
+    #[must_use]
+    pub fn create_tables(self, definitions: &[TableDefinition]) -> Vec<String> {
+        match self {
+            Dialect::MySql => mysql::ddl::create_tables(definitions),
+            Dialect::Postgres => postgres::ddl::create_tables(definitions),
+        }
+    }
+
+    /// Returns the statements that create the tables of `definitions` that don't exist, and
+    /// leave the others as they are, in the order to run them.
+    #[must_use]
+    pub fn create_missing_tables(self, definitions: &[TableDefinition]) -> Vec<String> {
+        match self {
+            Dialect::MySql => mysql::ddl::create_missing_tables(definitions),
+            Dialect::Postgres => postgres::ddl::create_missing_tables(definitions),
         }
     }
 
