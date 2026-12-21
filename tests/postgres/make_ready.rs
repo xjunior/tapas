@@ -278,43 +278,50 @@ async fn names(database: &mut Postgres) -> Result<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn force_create_makes_each_table_with_everything_the_source_has() -> Result<()> {
+async fn a_created_table_has_everything_the_source_has_and_no_trigger_fires_on_the_sample()
+-> Result<()> {
     let Some(base) = Postgres::url() else {
         return Ok(());
     };
     let name = "pg_prep_complete";
+    let ways = [
+        (Create::Replace, false),
+        (Create::Missing, false),
+        (Create::Missing, true),
+    ];
     for transaction in [Transaction::Run, Transaction::Table] {
-        let (mut source, mut target) = complete(&base, name, &format!("{SHOUT}{REGIONS}")).await?;
+        for (create, truncate) in ways {
+            let (mut source, mut target) =
+                complete(&base, name, &format!("{SHOUT}{REGIONS}")).await?;
+            let said = format!("with {create:?}, {transaction:?} and truncate {truncate}");
 
-        let options = Options {
-            create: Create::Replace,
-            transaction,
-            ..Options::default()
-        };
-        run(&base, name, options).await?;
+            let options = Options {
+                create,
+                truncate,
+                transaction,
+                ..Options::default()
+            };
+            run(&base, name, options).await?;
 
-        for table in ["users", "orders"] {
+            for table in ["users", "orders"] {
+                assert_eq!(
+                    described(&mut target, table).await?,
+                    described(&mut source, table).await?,
+                    "{table} {said}"
+                );
+            }
             assert_eq!(
-                described(&mut target, table).await?,
-                described(&mut source, table).await?,
-                "{table} with {transaction:?}"
+                names(&mut target).await?,
+                "ana,bo",
+                "the trigger exists and didn't fire on the sample's rows, {said}"
             );
+            assert_eq!(target.count("orders").await?, 2, "{said}");
+            // Once the sample is in, the trigger fires as it does on the source.
+            target
+                .execute("INSERT INTO users (id, name) VALUES (3, 'cy')")
+                .await?;
+            assert_eq!(names(&mut target).await?, "ana,bo,CY", "{said}");
         }
-        assert_eq!(
-            names(&mut target).await?,
-            "ana,bo",
-            "the trigger exists and didn't fire on the sample's rows, with {transaction:?}"
-        );
-        assert_eq!(target.count("orders").await?, 2);
-        // Once the sample is in, the trigger fires as it does on the source.
-        target
-            .execute("INSERT INTO users (id, name) VALUES (3, 'cy')")
-            .await?;
-        assert_eq!(
-            names(&mut target).await?,
-            "ana,bo,CY",
-            "with {transaction:?}"
-        );
     }
     finish::<Postgres>(&base, name).await
 }
