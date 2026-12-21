@@ -94,6 +94,10 @@ pub(crate) async fn definitions(
         definitions.push(TableDefinition {
             table: (*table).to_string(),
             create,
+            // MySQL's own statement holds every index, constraint and foreign key.
+            additions: Vec::new(),
+            triggers: Vec::new(),
+            foreign_keys: Vec::new(),
         });
         read(definitions.len());
     }

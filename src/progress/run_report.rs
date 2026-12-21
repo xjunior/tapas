@@ -67,9 +67,10 @@ impl RunReport {
         self.progress.statements()
     }
 
-    /// Waits until a target ran the statements that make its tables ready.
-    pub(crate) async fn tables_prepared(&self) {
-        self.progress.prepared().await;
+    /// Waits until a target ran the statements that make its tables ready, and returns what it
+    /// warned of as it did.
+    pub(crate) async fn tables_prepared(&self) -> Vec<String> {
+        self.progress.prepared().await
     }
 
     /// Says how full the writer's `queue` is. The writer reports it as it takes a statement,

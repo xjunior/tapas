@@ -1,16 +1,20 @@
 //! Reading a Postgres URL, and connecting to the server it names: over TLS when the server offers
 //! it, keeping the reason the server gives for closing.
 
+use std::future;
+use std::mem;
 use std::ops::Deref;
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, ready};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::sync::oneshot;
 use tokio::time;
 use tokio_postgres::config::Host;
-use tokio_postgres::{Client, Config};
+use tokio_postgres::error::{DbError, Severity};
+use tokio_postgres::{AsyncMessage, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::Pool;
@@ -124,30 +128,72 @@ pub(crate) async fn connect(
 /// Connects with `config`, over TLS if the server offers it, unless its `sslmode` says
 /// otherwise. The connection closes once the client is dropped.
 pub async fn open(config: &Config) -> Result<Connected> {
-    let (client, connection) = config
+    let (client, mut connection) = config
         .connect(MakeRustlsConnect::with_webpki_roots())
         .await?;
     let (sender, ended) = oneshot::channel();
+    let warnings: Arc<Mutex<Vec<String>>> = Arc::default();
     // A query on a connection that ended fails with only "connection closed"; the connection
-    // itself has the server's reason, such as an idle timeout or a terminated backend.
-    tokio::spawn(async move {
-        if let Err(error) = connection.await {
-            let _ = sender.send(error);
+    // itself has the server's reason, such as an idle timeout or a terminated backend. It also
+    // has what the server says besides its answers, which reaches no query.
+    tokio::spawn({
+        let warnings = Arc::clone(&warnings);
+        async move {
+            let run = future::poll_fn(|context| {
+                loop {
+                    match ready!(connection.poll_message(context)) {
+                        Some(Ok(AsyncMessage::Notice(notice))) => keep_warning(&warnings, &notice),
+                        Some(Ok(_)) => {}
+                        Some(Err(error)) => return Poll::Ready(Err(error)),
+                        None => return Poll::Ready(Ok(())),
+                    }
+                }
+            });
+            if let Err(error) = run.await {
+                let _ = sender.send(error);
+            }
         }
     });
     Ok(Connected {
         client,
         ended: Mutex::new(Some(ended)),
+        warnings,
     })
 }
 
-/// A client, and the reason its connection ended once it has.
+/// The most warnings a connection keeps until they are taken, so a server that warns of every
+/// statement doesn't fill memory.
+const WARNINGS_KEPT: usize = 100;
+
+/// Keeps the message of `notice` in `warnings` when it is a warning, and there is room. The
+/// server also sends notices and hints, such as a `DROP TABLE IF EXISTS` that found no table,
+/// which say nothing a user has to act on.
+fn keep_warning(warnings: &Mutex<Vec<String>>, notice: &DbError) {
+    if notice.parsed_severity() != Some(Severity::Warning) {
+        return;
+    }
+    let mut warnings = lock(warnings);
+    if warnings.len() < WARNINGS_KEPT {
+        warnings.push(notice.message().to_string());
+    }
+}
+
+/// A client, the reason its connection ended once it has, and what the server warned of.
 pub struct Connected {
     client: Client,
     ended: Mutex<Option<oneshot::Receiver<tokio_postgres::Error>>>,
+    // Shared with the task that drives the connection, which is where the server's warnings
+    // arrive.
+    warnings: Arc<Mutex<Vec<String>>>,
 }
 
 impl Connected {
+    /// Returns what the server warned of since the last call, in order: the first
+    /// [`WARNINGS_KEPT`] of them. A statement's warnings are here once it returned.
+    pub(crate) fn take_warnings(&self) -> Vec<String> {
+        mem::take(&mut lock(&self.warnings))
+    }
+
     /// Returns the reason the server gave for ending the connection, if `error` says the
     /// connection closed and the server gave one; otherwise `error`.
     pub async fn why_closed(&self, error: tokio_postgres::Error) -> tokio_postgres::Error {

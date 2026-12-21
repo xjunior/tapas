@@ -52,6 +52,11 @@ fn ran_so_far(ran: usize, all: usize) -> String {
     format!("ran {ran} of {all} statements on the target")
 }
 
+/// Returns the log line for a `warning` the target gave as it ran the statements on its tables.
+fn warned(warning: &str) -> String {
+    format!("the target warns: {warning}")
+}
+
 /// The statements a target runs on its tables, counted as the writer finishes them.
 struct TargetStep<'run> {
     report: &'run RunReport,
@@ -259,11 +264,15 @@ pub(crate) async fn make_ready(
                 .map_err(|_| OutputStopped)?;
             // The queue holds more statements than a small plan has, so they are sent long
             // before the target ran them. The first row waits until it did.
-            loop {
+            let warnings = loop {
                 tokio::select! {
-                    () = report.tables_prepared() => break,
+                    warnings = report.tables_prepared() => break warnings,
                     () = time::sleep(LOOK_EVERY) => step.look(),
                 }
+            };
+            // What the target skipped, such as a trigger whose function it lacks.
+            for warning in &warnings {
+                report.log(&warned(warning));
             }
             report.log("the target's tables are ready");
             Ok(())
@@ -279,6 +288,9 @@ mod tests {
         let definition = |table: &str| TableDefinition {
             table: table.to_string(),
             create: format!("CREATE TABLE `{table}` (id int)"),
+            additions: Vec::new(),
+            triggers: Vec::new(),
+            foreign_keys: Vec::new(),
         };
         vec![definition("users"), definition("orders")]
     }
@@ -312,6 +324,10 @@ mod tests {
         assert_eq!(
             ran_so_far(1162, 1745),
             "ran 1162 of 1745 statements on the target"
+        );
+        assert_eq!(
+            warned("tapas skipped the trigger audit of the table users: no function"),
+            "the target warns: tapas skipped the trigger audit of the table users: no function"
         );
     }
 
@@ -437,6 +453,10 @@ mod tests {
 
     #[test]
     fn creates_the_missing_tables_and_then_empties_all_of_them() {
+        // Each database's `ddl.rs` pins how it creates a missing table.
+        let mut expected = Dialect::Postgres.create_missing_tables(&definitions());
+        assert!(!expected.is_empty());
+        expected.push(r#"TRUNCATE TABLE "users", "orders""#.to_string());
         assert_eq!(
             statements(
                 Dialect::Postgres,
@@ -445,11 +465,7 @@ mod tests {
                 true,
                 &definitions()
             ),
-            [
-                "CREATE TABLE IF NOT EXISTS `users` (id int)",
-                "CREATE TABLE IF NOT EXISTS `orders` (id int)",
-                r#"TRUNCATE TABLE "users", "orders""#
-            ]
+            expected
         );
     }
 

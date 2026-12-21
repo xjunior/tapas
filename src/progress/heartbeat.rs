@@ -2,6 +2,7 @@
 //! the log silent.
 
 use std::fmt::Write;
+use std::mem;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time;
 
 use crate::duration;
+use crate::lock::lock;
 
 /// How often the heartbeat speaks.
 pub const INTERVAL: Duration = Duration::from_secs(60);
@@ -33,6 +35,8 @@ pub struct Progress {
     statements: AtomicU64,
     /// Told once a target ran the statements that make its tables ready.
     prepared: Notify,
+    /// What the target warned of as it ran them.
+    warnings: Mutex<Vec<String>>,
     started: Instant,
 }
 
@@ -45,6 +49,7 @@ impl Default for Progress {
             writer: AtomicU64::new(0),
             statements: AtomicU64::new(0),
             prepared: Notify::new(),
+            warnings: Mutex::default(),
             started: Instant::now(),
         }
     }
@@ -148,15 +153,18 @@ impl Progress {
         self.statements.load(Ordering::Relaxed)
     }
 
-    /// Notes that a target ran the statements that make its tables ready.
-    pub fn tables_prepared(&self) {
+    /// Notes that a target ran the statements that make its tables ready, and what it warned of
+    /// as it did.
+    pub fn tables_prepared(&self, warnings: Vec<String>) {
+        *lock(&self.warnings) = warnings;
         self.prepared.notify_one();
     }
 
-    /// Waits until a target ran the statements that make its tables ready. It returns at once
-    /// when that already happened.
-    pub async fn prepared(&self) {
+    /// Waits until a target ran the statements that make its tables ready, and returns what it
+    /// warned of as it did. It returns at once when that already happened.
+    pub async fn prepared(&self) -> Vec<String> {
         self.prepared.notified().await;
+        mem::take(&mut lock(&self.warnings))
     }
 
     fn writer_began(&self, task: u64, queued: usize) {

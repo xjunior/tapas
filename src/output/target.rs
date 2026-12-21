@@ -173,7 +173,9 @@ impl Target {
                                         }
                                     }
                                     // The run waits for this before it asks for the first row.
-                                    Checkpoint::Prepared => report.prepared(),
+                                    Checkpoint::Prepared => {
+                                        report.prepared(session.take_warnings());
+                                    }
                                 }
                                 continue;
                             }

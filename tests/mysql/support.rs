@@ -147,7 +147,6 @@ impl Database for MySql {
     const ANALYZE: &'static str = "ANALYZE TABLE";
     const VARCHAR: &'static str = "varchar";
     const PERMISSION_DENIED: &'static str = "SELECT command denied";
-    const CREATE_KEEPS_FOREIGN_KEYS: bool = true;
     const CURRENT_SCHEMA: &'static str = "DATABASE()";
     const BEGIN: &'static str = "START TRANSACTION";
     const DUPLICATE_KEY: &'static str = "ERROR 1062 (23000): Duplicate entry";
@@ -298,6 +297,10 @@ impl Database for MySql {
 
     fn set_secret(secret: &str) -> String {
         format!("SET @tapas_secret = {secret}")
+    }
+
+    fn creates_if_missing(table: &str) -> String {
+        format!("CREATE TABLE IF NOT EXISTS `{table}`")
     }
 
     fn truncate(tables: &[&str]) -> String {

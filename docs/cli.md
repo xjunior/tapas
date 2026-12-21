@@ -230,9 +230,26 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --fo
 ```
 
 - MySQL tables come from `SHOW CREATE TABLE`, so they have every index and foreign key.
-- Postgres tables are built from the catalogs and have the columns, their types, defaults and `NOT NULL`, identity
-  columns (a `serial` becomes one) and the primary key. They don't have other indexes, foreign keys, unique or check
-  constraints, or triggers. See [Limitations](limitations.md#output).
+- Postgres tables are built from the catalogs: the columns, their types, defaults and `NOT NULL`, identity columns (a
+  `serial` becomes one) and the primary key, then the other indexes, the unique, check and exclusion constraints and
+  the triggers, as `pg_get_indexdef`, `pg_get_constraintdef` and `pg_get_triggerdef` define them. The foreign keys go
+  in once every table exists, since tables reference each other. All of it is there before the first row.
+- On Postgres the rows go in under [`session_replication_role = replica`](#--target), so a trigger tapas made never
+  fires on the sample's rows and no foreign key is checked. Every value lands as the source has it.
+- tapas creates tables, not functions. Where the target lacks a trigger's function, it skips that trigger, makes the
+  rest and logs what it skipped. It does the same with a foreign key to a table outside the plan that the target
+  lacks, which takes [`foreign_keys: false`](configuration.md#foreign-keys) or a key into another schema:
+
+  ```text
+  [   0.03s] the target warns: tapas skipped the trigger users_audit of the table users: function audit() does not exist
+  ```
+
+  Loading a SQL file skips them the same way, and the client shows the line as a `WARNING`. Create the function and
+  run with `--force-create` again to get the trigger. See [Limitations](limitations.md#output) for what else a
+  Postgres table lacks.
+- `--create` on Postgres adds nothing to a table that exists: no index, constraint, trigger or foreign key. A new
+  table's foreign key to a table that was kept needs that table to hold the unique key it references, or the run
+  fails.
 - Postgres refuses to drop or truncate a table that a table outside the plan references, whether tapas runs the
   statement or you load the file. Add that table to the plan, or drop its foreign key first.
 - With `--target`, MySQL commits `CREATE`, `DROP` and `TRUNCATE` as they run. With [`--transaction run`](#--transaction), a failed run
@@ -272,6 +289,8 @@ CREATE TABLE `users` (...);
   unless you give [`--on-conflict`](#--on-conflict). [Limitations](limitations.md#output) has the rest.
 - The file has no `START TRANSACTION` or commit of its own: how the statements commit is up to the client that loads
   it.
+- A Postgres file made with `--create` creates each table in a `DO` block, and notes the ones it made in a temporary
+  table, `_tapas_created`, so that only those get foreign keys. Load the file over one session.
 
 ### Stuck transactions
 

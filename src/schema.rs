@@ -133,6 +133,34 @@ pub struct TableDefinition {
     pub table: String,
     /// Its `CREATE TABLE` statement.
     pub create: String,
+    /// The statements that add what `create` leaves out and nothing else has to exist for: its
+    /// indexes, and its unique, check and exclusion constraints. Empty where `create` holds them.
+    pub additions: Vec<String>,
+    /// Its triggers, where `create` leaves them out.
+    pub triggers: Vec<TriggerDefinition>,
+    /// Its foreign keys, where `create` leaves them out.
+    pub foreign_keys: Vec<KeyDefinition>,
+}
+
+/// A trigger of a table. It needs its function, which the database it is made in may lack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriggerDefinition {
+    /// The trigger's name.
+    pub name: String,
+    /// The statement that creates it.
+    pub statement: String,
+}
+
+/// A foreign key of a table. It needs the table it references, which the database it is made
+/// in may lack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyDefinition {
+    /// The constraint's name.
+    pub name: String,
+    /// The table it references, or nothing when that table is in another schema.
+    pub parent: Option<String>,
+    /// The statement that adds it.
+    pub statement: String,
 }
 
 /// One row of a schema query: a column of a table, and the table's estimated rows.

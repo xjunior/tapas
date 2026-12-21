@@ -277,9 +277,9 @@ impl Source {
     }
 
     /// Returns the definition of each of `tables`, in the same order, as the source has it.
-    /// MySQL says its `CREATE TABLE` itself; for Postgres it is built from the catalogs and holds the
-    /// columns, their types, defaults and NOT NULL, and the primary key: no other index or
-    /// constraint.
+    /// MySQL says its `CREATE TABLE` itself, with every index, key and constraint. For Postgres it
+    /// is built from the catalogs, with the statements that add the indexes, constraints,
+    /// foreign keys and triggers.
     ///
     /// `read` hears how many tables were read so far, and all of them at the end, so a source
     /// with many tables can show how far it got. MySQL answers a table at a time. Postgres
