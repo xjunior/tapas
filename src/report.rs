@@ -311,6 +311,9 @@ pub enum Kept {
     /// `--create`, `--force-create` or `--truncate` had already changed stays changed, since
     /// MySQL commits those at once.
     PreparedTables,
+    /// A target in one transaction that refused a trigger once every row was in: it kept the
+    /// rows, since creating a trigger commits them, as it does the tables.
+    RowsWithoutTriggers,
     /// A `tapas sanitize` stopped before its first `UPDATE`: it changed no row, though it may
     /// have made the table that notes the finished tables.
     Unchanged,
@@ -334,6 +337,10 @@ impl Display for Kept {
             Kept::PreparedTables => f.write_str(
                 "the target rolled back the rows, but a table that --create, --force-create or \
                  --truncate had already changed stays changed, since MySQL commits those at once",
+            ),
+            Kept::RowsWithoutTriggers => f.write_str(
+                "the target kept every row, and the triggers created before this one: creating a \
+                 trigger commits the rows",
             ),
             Kept::Unchanged => f.write_str("no row was changed"),
             Kept::Sanitized(progress) => progress.fmt(f),
@@ -508,6 +515,13 @@ pub fn side(error: &anyhow::Error) -> Option<Side> {
         link.downcast_ref::<NoTables>()
             .map(|no_tables| no_tables.side)
     })
+}
+
+/// Returns whether `error` says it happened at a step that `is` the one asked about. Of two
+/// failures, only the first counts.
+#[must_use]
+pub fn happened_at(error: &anyhow::Error, is: impl Fn(&Step) -> bool) -> bool {
+    located(&links_of(error).links).is_some_and(|at| is(&at.step))
 }
 
 /// What tapas recognises as the reason for a failure.

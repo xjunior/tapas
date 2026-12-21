@@ -1,16 +1,18 @@
 //! Makes a target database's tables ready for the sample: creates, replaces or empties them.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::sync::mpsc;
 use tokio::time;
 
-use crate::db::Dialect;
-use crate::db::Source;
+use crate::db::{Dialect, Session, Source};
 use crate::output::{Checkpoint, Create, Message, Output, OutputStopped, Statement};
 use crate::progress::activity::Phase;
 use crate::progress::run_report::RunReport;
+use crate::report::{Catalog, Purpose, Step};
+use crate::schema::Trigger;
 use crate::sql;
 
 /// How often a long step logs how far it got.
@@ -201,9 +203,160 @@ fn ready(
     statements
 }
 
+/// The line that opens the triggers in a SQL file.
+const FILE_TRIGGERS_NOTE: &str = "\n-- tapas: these statements create the triggers of the tables above, now that their rows \
+     are in.\n";
+
+/// Returns the statements that create `triggers` as the text of a SQL file, for the end of the
+/// file: the same statements a target runs, each ended as the database's client needs, under a
+/// note. Empty when there is none.
+#[must_use]
+pub fn file_triggers(dialect: Dialect, triggers: &[Trigger]) -> Vec<u8> {
+    let statements = sql::create_triggers(dialect, triggers);
+    if statements.is_empty() {
+        return Vec::new();
+    }
+    let mut text = String::from(FILE_TRIGGERS_NOTE);
+    for statement in &statements {
+        sql::end_in_file(dialect, &mut text, statement);
+    }
+    text.into_bytes()
+}
+
+/// Counts `triggers`, as in `1 trigger` or `2 triggers`.
+fn counted_triggers(triggers: usize) -> String {
+    let noun = if triggers == 1 { "trigger" } else { "triggers" };
+    format!("{triggers} {noun}")
+}
+
+/// Returns what a SQL file written with `--create` says of the `triggers` triggers it leaves
+/// out. Only the database that loads the file knows which tables the file makes, and no statement
+/// creates a trigger only then.
+fn left_out_of_a_file(triggers: usize) -> String {
+    format!(
+        "leaving out {} of the source: a SQL file written with --create can't tell which \
+         tables it makes. --force-create writes them, and so does --create with --target",
+        counted_triggers(triggers)
+    )
+}
+
+/// Returns the `triggers` of the tables a target makes, given the tables it `has` before the run
+/// prepares any: `--create` keeps those as they are, triggers included.
+fn of_made_tables(triggers: Vec<Trigger>, has: &HashSet<String>) -> Vec<Trigger> {
+    let made = triggers
+        .into_iter()
+        .filter(|trigger| !has.contains(&trigger.table));
+    made.collect()
+}
+
+/// Asks the `dialect` target at `url` which tables it has, on a connection of its own: the one
+/// that writes the sample only runs what it is sent.
+async fn target_tables(dialect: Dialect, url: &str) -> Result<HashSet<String>> {
+    let reading = Catalog::Tables;
+    let mut session = Session::connect(dialect, url, Purpose::Catalog(reading)).await?;
+    let tables = session
+        .column_of(sql::schema_query(dialect), Step::Catalog(reading))
+        .await;
+    session.close().await;
+    Ok(tables?.into_iter().collect())
+}
+
+/// What a run sends its output once every row is in: the statements that create the triggers of
+/// the tables it made. A trigger that exists while the rows go in fires on each of them, and can
+/// rewrite a value or add rows to another table, so the sample would no longer be the source's.
+#[derive(Debug, Default)]
+#[must_use = "send them once every row is in"]
+pub(crate) struct AfterRows {
+    statements: Vec<Statement>,
+    /// What the log says as they are sent.
+    line: Option<String>,
+}
+
+impl AfterRows {
+    /// Works out what follows the rows of a run that reads `triggers` from the source of
+    /// `dialect`, and tells `report` when it leaves them out. With `--create` a target is asked
+    /// which tables it has, before the run makes any: only the others get their triggers.
+    async fn try_new(
+        dialect: Dialect,
+        create: Create,
+        output: &Output,
+        mut triggers: Vec<Trigger>,
+        report: &RunReport,
+    ) -> Result<Self> {
+        if triggers.is_empty() {
+            return Ok(Self::default());
+        }
+        match (output, create) {
+            (Output::File(_), Create::Missing) => {
+                let line = left_out_of_a_file(triggers.len());
+                report.log(&line);
+                let note = format!("\n-- tapas: {line}.\n").into_bytes();
+                Ok(Self {
+                    statements: vec![Statement::without_rows(note)],
+                    line: None,
+                })
+            }
+            (Output::File(_), Create::Never | Create::Replace) => Ok(Self {
+                statements: vec![Statement::without_rows(file_triggers(dialect, &triggers))],
+                line: None,
+            }),
+            (Output::Database(url), Create::Missing) => {
+                let has = target_tables(dialect, url).await?;
+                triggers = of_made_tables(triggers, &has);
+                Ok(Self::for_target(dialect, &triggers))
+            }
+            (Output::Database(_), Create::Never | Create::Replace) => {
+                Ok(Self::for_target(dialect, &triggers))
+            }
+        }
+    }
+
+    /// The statements a target runs to create `triggers`.
+    fn for_target(dialect: Dialect, triggers: &[Trigger]) -> Self {
+        if triggers.is_empty() {
+            return Self::default();
+        }
+        let statements = sql::create_triggers(dialect, triggers);
+        Self {
+            statements: statements
+                .into_iter()
+                .map(|statement| Statement::without_rows(statement.into_bytes()))
+                .collect(),
+            line: Some(format!(
+                "creating {} in the target",
+                counted_triggers(triggers.len())
+            )),
+        }
+    }
+
+    /// Returns whether there is nothing to send.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.statements.is_empty()
+    }
+
+    /// Sends the output the statements, after the last row.
+    pub(crate) async fn send(
+        self,
+        sender: &mpsc::Sender<Message>,
+        report: &RunReport,
+    ) -> Result<(), OutputStopped> {
+        if let Some(line) = &self.line {
+            report.log(line);
+        }
+        for statement in self.statements {
+            sender
+                .send(Message::Statement(statement))
+                .await
+                .map_err(|_| OutputStopped)?;
+        }
+        Ok(())
+    }
+}
+
 /// Sends the output the statements that make `tables` ready. A database also gets a checkpoint,
 /// so a target that commits per table keeps them. Reads each table's definition from `source`
-/// when `create` asks for tables to be made. Sends nothing when there is nothing to do.
+/// when `create` asks for tables to be made, and its triggers, which it returns as the statements
+/// to send once every row is in. Sends nothing when there is nothing to do.
 ///
 /// A source with many tables takes minutes to read, and a target as long to run the statements,
 /// so `report` hears what goes on: a log line as each step starts, how far it got every
@@ -216,28 +369,32 @@ pub(crate) async fn make_ready(
     output: &Output,
     sender: &mpsc::Sender<Message>,
     report: &RunReport,
-) -> Result<()> {
-    let definitions = match create {
-        Create::Never => Vec::new(),
-        Create::Missing | Create::Replace => read_definitions(source, tables, report).await?,
+) -> Result<AfterRows> {
+    let (definitions, triggers) = match create {
+        Create::Never => (Vec::new(), Vec::new()),
+        Create::Missing | Create::Replace => (
+            read_definitions(source, tables, report).await?,
+            source.triggers(tables).await?,
+        ),
     };
+    // Before any table is made, so a target still says which ones it had.
+    let after_rows = AfterRows::try_new(source.dialect(), create, output, triggers, report).await?;
     match output {
         // A SQL file gets them as text between its header and the first INSERT.
         Output::File(_) => {
             let text = file_statements(source.dialect(), tables, create, truncate, &definitions);
-            if text.is_empty() {
-                return Ok(());
+            if !text.is_empty() {
+                sender
+                    .send(Message::Statement(Statement::without_rows(text)))
+                    .await
+                    .map_err(|_| OutputStopped)?;
             }
-            sender
-                .send(Message::Statement(Statement::without_rows(text)))
-                .await
-                .map_err(|_| OutputStopped.into())
         }
         // A target database runs them, then commits.
         Output::Database(_) => {
             let statements = statements(source.dialect(), tables, create, truncate, &definitions);
             if statements.is_empty() {
-                return Ok(());
+                return Ok(after_rows);
             }
             let mut step = TargetStep::start(report, statements.len());
             if let Some(line) = preparing(create, truncate, tables.len()) {
@@ -265,9 +422,9 @@ pub(crate) async fn make_ready(
                 }
             }
             report.log("the target's tables are ready");
-            Ok(())
         }
     }
+    Ok(after_rows)
 }
 
 #[cfg(test)]
@@ -324,6 +481,55 @@ mod tests {
         assert!(pace.due(after(10)));
         assert!(!pace.due(after(19)), "it counts from the last line");
         assert!(pace.due(after(20)));
+    }
+
+    fn trigger(table: &str, definition: &str) -> Trigger {
+        Trigger {
+            table: table.to_string(),
+            definition: definition.to_string(),
+            modes: "ANSI_QUOTES".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_file_ends_with_the_statements_a_target_runs_to_create_the_triggers() {
+        let triggers = [
+            trigger("users", "CREATE TRIGGER `trim` SET @a = 1"),
+            trigger("orders", "CREATE TRIGGER `audit` BEGIN SET @a = 1; END"),
+        ];
+        let target = sql::create_triggers(Dialect::MySql, &triggers);
+        assert_eq!(
+            String::from_utf8(file_triggers(Dialect::MySql, &triggers))
+                .expect("the statements are UTF-8"),
+            format!(
+                "{FILE_TRIGGERS_NOTE}\
+                 {};\n\
+                 {};\n\
+                 {};\n\
+                 DELIMITER $$\n{}\n$$\nDELIMITER ;\n\
+                 {};\n",
+                target[0], target[1], target[2], target[3], target[4]
+            ),
+            "only the body of several statements needs a delimiter of its own"
+        );
+        assert!(file_triggers(Dialect::MySql, &[]).is_empty());
+    }
+
+    #[test]
+    fn create_gives_triggers_only_to_the_tables_the_target_lacks() {
+        let triggers = vec![trigger("users", "a"), trigger("orders", "b")];
+        let has = HashSet::from(["users".to_string(), "unrelated".to_string()]);
+        assert_eq!(of_made_tables(triggers, &has), [trigger("orders", "b")]);
+    }
+
+    #[test]
+    fn a_file_written_with_create_says_which_triggers_it_leaves_out() {
+        assert_eq!(
+            left_out_of_a_file(1),
+            "leaving out 1 trigger of the source: a SQL file written with --create can't tell \
+             which tables it makes. --force-create writes them, and so does --create with --target"
+        );
+        assert!(left_out_of_a_file(2).starts_with("leaving out 2 triggers of the source"));
     }
 
     #[test]

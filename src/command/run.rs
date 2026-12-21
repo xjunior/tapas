@@ -22,7 +22,7 @@ use crate::progress::activity::Phase;
 use crate::progress::board::Board;
 use crate::progress::heartbeat::Progress as Counters;
 use crate::progress::run_report::RunReport;
-use crate::report::{self, Kept, Note, TwoFailures};
+use crate::report::{self, Kept, Note, Step, TwoFailures};
 use crate::sanitize::{Sanitizer, Seed};
 use crate::tui::Tui;
 
@@ -218,19 +218,30 @@ async fn run_on(
     // Runs until the output finishes, so a writer still draining its queue or committing after
     // the extraction ended shows in the log.
     let heartbeat = report.heartbeat(options.heartbeat);
+    let mut creates_triggers = false;
     let extracted = match ready {
-        Ok(()) => tokio::select! {
-            extracted = extract::extract_reporting(
-                plan,
-                source.clone(),
-                options,
-                sanitizer,
-                sender,
-                report,
-            ) => extracted,
-            () = interrupt.first() => Err(Interrupted::default().into()),
-            () = watch.closed() => Err(OutputStopped.into()),
-        },
+        Ok(after_rows) => {
+            creates_triggers = !after_rows.is_empty();
+            let extracting = async {
+                let rows = extract::extract_reporting(
+                    plan,
+                    source.clone(),
+                    options,
+                    sanitizer,
+                    sender,
+                    report.clone(),
+                )
+                .await?;
+                // Only now, so no trigger fires on a row of the sample.
+                after_rows.send(&watch, &report).await?;
+                Ok(rows)
+            };
+            tokio::select! {
+                extracted = extracting => extracted,
+                () = interrupt.first() => Err(Interrupted::default().into()),
+                () = watch.closed() => Err(OutputStopped.into()),
+            }
+        }
         Err(error) => {
             drop(sender);
             Err(error)
@@ -258,8 +269,16 @@ async fn run_on(
     )
     .await;
     // The dispatch prints the error after `close_display` gave the terminal back.
-    combine(written, extracted)
-        .map_err(|error| with_what_was_kept(error, committed, output, dialect, &options))
+    combine(written, extracted).map_err(|error| {
+        // The tables were ready before the first row, so what failed on them since is a trigger.
+        let on_triggers =
+            creates_triggers && report::happened_at(&error, |step| matches!(step, Step::Preparing));
+        let failed = Failed {
+            committed,
+            on_triggers,
+        };
+        with_what_was_kept(error, failed, output, dialect, &options)
+    })
 }
 
 /// Checks the run, then takes the source the command `opened`, or opens the one at `source_url`
@@ -377,19 +396,28 @@ async fn close_source(source: Source, succeeded: bool) {
     }
 }
 
+/// How far a failed run's output got.
+struct Failed {
+    /// The tables a target that commits per table committed; nothing when the run gave up
+    /// waiting for its output to say.
+    committed: Option<Vec<String>>,
+    /// Whether it failed creating the triggers, once every row was in.
+    on_triggers: bool,
+}
+
 /// Adds to the `error` a run failed with what its output kept, once the output said which tables
 /// it `committed`. Ctrl+C gets an error of its own that says it.
 fn with_what_was_kept(
     error: anyhow::Error,
-    committed: Option<Vec<String>>,
+    failed: Failed,
     output: &Output,
     dialect: Dialect,
     options: &Options,
 ) -> anyhow::Error {
-    let Some(committed) = committed else {
+    let Some(committed) = failed.committed else {
         return error;
     };
-    let kept = kept(output, dialect, options, committed);
+    let kept = kept(output, dialect, options, committed, failed.on_triggers);
     match (error.downcast_ref::<Interrupted>(), output) {
         (Some(_), Output::File(_) | Output::Database(_)) => Interrupted { kept: Some(kept) }.into(),
         (None, Output::Database(_)) => report::note(error, Note::Kept(kept)),
@@ -422,13 +450,24 @@ fn combine<T>(written: Result<()>, extracted: Result<T>) -> Result<T> {
 }
 
 /// What a run that failed kept of what it wrote to `output`, given the tables a target that
-/// commits per table had `committed`.
+/// commits per table had `committed`, and whether it failed `on_triggers`, once every row was in.
 #[must_use]
-fn kept(output: &Output, dialect: Dialect, options: &Options, committed: Vec<String>) -> Kept {
+fn kept(
+    output: &Output,
+    dialect: Dialect,
+    options: &Options,
+    committed: Vec<String>,
+    on_triggers: bool,
+) -> Kept {
     let made_tables = options.create != Create::Never || options.truncate;
     match (output, options.transaction) {
         (Output::File(path), _) => Kept::File(path.display().to_string()),
         (Output::Database(_), Transaction::Table) => Kept::Committed(committed),
+        // A database that commits a CREATE TABLE at once does the same for a trigger, and the
+        // rows that wait in the transaction go with it.
+        (Output::Database(_), Transaction::Run) if on_triggers && dialect.ddl_commits() => {
+            Kept::RowsWithoutTriggers
+        }
         // A database that commits a DROP, CREATE or TRUNCATE at once keeps them, whatever the
         // transaction.
         (Output::Database(_), Transaction::Run) if made_tables && dialect.ddl_commits() => {
@@ -677,7 +716,9 @@ mod tests {
             let committed = vec!["users".to_string()];
             format!(
                 "interrupted by Ctrl+C; {}",
-                kept(output, dialect, &options, committed)
+                kept(
+                    output, dialect, &options, committed, /* on_triggers */ false
+                )
             )
         };
         let file = Output::File(PathBuf::from("sample.sql"));
@@ -732,6 +773,38 @@ mod tests {
                  MySQL commits those at once"
             );
         }
+    }
+
+    #[test]
+    fn a_refused_trigger_says_the_rows_stay_where_creating_one_commits_them() {
+        let said = |dialect, transaction| {
+            let options = Options {
+                transaction,
+                create: Create::Replace,
+                ..Options::default()
+            };
+            let target = Output::Database("mysql://db/copy".to_string());
+            let committed = vec!["users".to_string()];
+            kept(
+                &target, dialect, &options, committed, /* on_triggers */ true,
+            )
+            .to_string()
+        };
+        assert_eq!(
+            said(Dialect::MySql, Transaction::Run),
+            "the target kept every row, and the triggers created before this one: creating a \
+             trigger commits the rows"
+        );
+        assert_eq!(
+            said(Dialect::MySql, Transaction::Table),
+            "the target kept users, committed before the run stopped, and rolled back the rest",
+            "every table had committed before the first trigger"
+        );
+        assert_eq!(
+            said(Dialect::Postgres, Transaction::Run),
+            "the target rolled back the whole run",
+            "Postgres rolls back DDL too"
+        );
     }
 
     #[tokio::test]

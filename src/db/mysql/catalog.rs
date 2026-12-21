@@ -1,13 +1,17 @@
-//! What only MySQL answers about a query or a table: how it would run a query, and each
-//! table's own `CREATE TABLE`.
+//! What only MySQL answers about a query or a table: how it would run a query, each table's own
+//! `CREATE TABLE`, and its triggers.
+
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use mysql_async::Row;
 use mysql_async::prelude::Queryable;
 
+use super::syntax::MySql;
 use crate::db::Dialect;
 use crate::db::source::Source;
 use crate::report::{AtExt, Catalog, Purpose, Step};
+use crate::schema::Trigger;
 use crate::sql;
 
 /// Asks the source how it would run `query`, which it only plans and never runs, and returns
@@ -93,4 +97,45 @@ pub(crate) async fn definitions(
         read(definitions.len());
     }
     Ok(definitions)
+}
+
+/// Lists the triggers of the current database: table, name, when it fires, its body and the
+/// `sql_mode` it was created under. Those of one table and one event come in the order they
+/// fire, which creating them in that order keeps. A user sees only the triggers of the tables it
+/// has the `TRIGGER` privilege on.
+const TRIGGERS_QUERY: &str = "SELECT EVENT_OBJECT_TABLE, TRIGGER_NAME, ACTION_TIMING, \
+     EVENT_MANIPULATION, ACTION_STATEMENT, SQL_MODE \
+     FROM information_schema.TRIGGERS \
+     WHERE EVENT_OBJECT_SCHEMA = DATABASE() \
+     ORDER BY EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_ORDER";
+
+/// Returns the triggers of `tables`, which `SHOW CREATE TABLE` leaves out, in the order to
+/// create them. One query reads them all.
+pub(crate) async fn triggers(
+    source: &Source,
+    pool: &super::Pool,
+    tables: &[&str],
+) -> Result<Vec<Trigger>> {
+    let mut connection = pool
+        .get()
+        .await
+        .at(|| source.connecting_for(Catalog::Definitions))?;
+    let rows = super::session::text_rows(&mut connection, TRIGGERS_QUERY)
+        .await
+        .at(|| source.at(Step::Catalog(Catalog::Definitions)))?;
+    let tables: HashSet<&str> = tables.iter().copied().collect();
+    let mut triggers = Vec::new();
+    for row in rows {
+        let text = |index: usize| row.get(index).and_then(Option::as_deref).unwrap_or("");
+        let table = text(0);
+        if !tables.contains(table) {
+            continue;
+        }
+        triggers.push(Trigger {
+            table: table.to_string(),
+            definition: MySql::trigger_definition(text(1), text(2), text(3), table, text(4)),
+            modes: text(5).to_string(),
+        });
+    }
+    Ok(triggers)
 }

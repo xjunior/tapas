@@ -268,7 +268,7 @@ async fn rows_if_created<D: Database>(target: &mut D, table: &str) -> Result<u64
 }
 
 /// Samples the source into a SQL file, and returns what the file holds.
-async fn file(base: &str, name: &str, options: Options) -> Result<String> {
+pub async fn file(base: &str, name: &str, options: Options) -> Result<String> {
     let config: Config = SAMPLERS.parse()?;
     let output = env::temp_dir().join(format!("tapas-{name}-{}.sql", process::id()));
     tapas::command::run(

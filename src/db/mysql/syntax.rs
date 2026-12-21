@@ -1,11 +1,34 @@
 //! What MySQL's SQL looks like.
 
 use crate::db::dialect::Syntax;
-use crate::schema::TypeFamily;
+use crate::schema::{Trigger, TypeFamily};
 use crate::sql::OnConflict;
 
 /// MySQL's [`Syntax`].
 pub(crate) struct MySql;
+
+impl MySql {
+    /// Returns the statement that creates the trigger `name` on `table`, from what the catalog
+    /// keeps of it: when it fires (`timing` and `event`, both keywords) and its `body`. It
+    /// leaves out the `DEFINER` the source has, so the trigger belongs to the user who creates
+    /// it: the source's may not exist on another server, and naming another user takes a
+    /// privilege that user may lack.
+    pub(crate) fn trigger_definition(
+        name: &str,
+        timing: &str,
+        event: &str,
+        table: &str,
+        body: &str,
+    ) -> String {
+        let quoted = |name: &str| {
+            let mut out = Vec::with_capacity(name.len() + 2);
+            Self::push_identifier(&mut out, name);
+            String::from_utf8(out).expect("quoting a str adds only ASCII to it")
+        };
+        let (name, table) = (quoted(name), quoted(table));
+        format!("CREATE TRIGGER {name} {timing} {event} ON {table} FOR EACH ROW {body}")
+    }
+}
 
 impl Syntax for MySql {
     const NAME: &'static str = "MySQL";
@@ -119,6 +142,50 @@ impl Syntax for MySql {
         b"\nSET FOREIGN_KEY_CHECKS=1;\n".to_vec()
     }
 
+    // A trigger keeps the `sql_mode` it was created under: MySQL reads its body by it, and runs
+    // it under it whatever the session that fires it has. So each is created under its own, and
+    // the session gets its mode back.
+    fn create_triggers(triggers: &[Trigger]) -> Vec<String> {
+        if triggers.is_empty() {
+            return Vec::new();
+        }
+        let mut statements = Vec::with_capacity(2 * triggers.len() + 2);
+        statements.push("SET @tapas_sql_mode = @@sql_mode".to_string());
+        let mut set: Option<&str> = None;
+        for trigger in triggers {
+            if set != Some(trigger.modes.as_str()) {
+                let mut statement = b"SET sql_mode = ".to_vec();
+                Self::push_text(&mut statement, trigger.modes.as_bytes());
+                statements.push(
+                    String::from_utf8(statement).expect("quoting a str adds only ASCII to it"),
+                );
+                set = Some(&trigger.modes);
+            }
+            statements.push(trigger.definition.clone());
+        }
+        statements.push("SET sql_mode = @tapas_sql_mode".to_string());
+        statements
+    }
+
+    // The `mysql` client splits a file on `;` wherever it finds one outside quotes and comments,
+    // which cuts a body of several statements short. `DELIMITER` gives it another mark to split
+    // on, one the statement doesn't hold.
+    fn end_in_file(out: &mut String, statement: &str) {
+        if !statement.contains(';') {
+            out.push_str(statement);
+            out.push_str(";\n");
+            return;
+        }
+        let mut delimiter = String::from("$$");
+        while statement.contains(&delimiter) {
+            delimiter.push('$');
+        }
+        // On a line of its own, so a comment that ends the statement doesn't hide it.
+        out.push_str(&format!(
+            "DELIMITER {delimiter}\n{statement}\n{delimiter}\nDELIMITER ;\n"
+        ));
+    }
+
     fn cutoff(amount: u32, unit: &str) -> String {
         format!("CURDATE() - INTERVAL {amount} {unit}")
     }
@@ -187,6 +254,65 @@ impl Syntax for MySql {
 mod tests {
     use super::*;
     use crate::db::Dialect;
+
+    fn trigger(definition: &str, modes: &str) -> Trigger {
+        Trigger {
+            table: "users".to_string(),
+            definition: definition.to_string(),
+            modes: modes.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_trigger_is_created_without_its_definer() {
+        assert_eq!(
+            MySql::trigger_definition("users`trim", "BEFORE", "INSERT", "users", "SET @a = 1"),
+            "CREATE TRIGGER `users``trim` BEFORE INSERT ON `users` FOR EACH ROW SET @a = 1"
+        );
+    }
+
+    #[test]
+    fn each_trigger_is_created_under_its_own_sql_mode_and_the_session_gets_its_mode_back() {
+        let triggers = [
+            trigger("CREATE TRIGGER `a`", "ANSI_QUOTES"),
+            trigger("CREATE TRIGGER `b`", "ANSI_QUOTES"),
+            trigger("CREATE TRIGGER `c`", ""),
+        ];
+        assert_eq!(
+            MySql::create_triggers(&triggers),
+            [
+                "SET @tapas_sql_mode = @@sql_mode",
+                "SET sql_mode = 'ANSI_QUOTES'",
+                "CREATE TRIGGER `a`",
+                "CREATE TRIGGER `b`",
+                "SET sql_mode = ''",
+                "CREATE TRIGGER `c`",
+                "SET sql_mode = @tapas_sql_mode",
+            ]
+        );
+        assert!(
+            MySql::create_triggers(&[]).is_empty(),
+            "no trigger, no mode to save"
+        );
+    }
+
+    #[test]
+    fn a_file_puts_a_statement_that_holds_a_semicolon_under_a_delimiter_it_does_not_hold() {
+        let ended = |statement| {
+            let mut out = String::new();
+            MySql::end_in_file(&mut out, statement);
+            out
+        };
+        assert_eq!(ended("SET sql_mode = ''"), "SET sql_mode = '';\n");
+        assert_eq!(
+            ended("CREATE TRIGGER `a` BEGIN SET @a = 1; END"),
+            "DELIMITER $$\nCREATE TRIGGER `a` BEGIN SET @a = 1; END\n$$\nDELIMITER ;\n"
+        );
+        assert_eq!(
+            ended("CREATE TRIGGER `a` BEGIN SET @a = '$$'; END"),
+            "DELIMITER $$$\nCREATE TRIGGER `a` BEGIN SET @a = '$$'; END\n$$$\nDELIMITER ;\n"
+        );
+    }
 
     #[test]
     fn names_its_types() {

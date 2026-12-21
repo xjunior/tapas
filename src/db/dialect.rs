@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 
 use super::mysql::syntax::MySql;
 use super::postgres::syntax::Postgres;
-use crate::schema::TypeFamily;
+use crate::schema::{Trigger, TypeFamily};
 use crate::sql::{Kind, OnConflict};
 
 /// The SQL literal for a missing value.
@@ -94,6 +94,13 @@ pub(crate) trait Syntax {
     /// What a SQL file of the sample ends with, after the INSERTs into `tables`: the settings put
     /// back, and whatever else the copied rows need.
     fn file_footer(tables: &[&str]) -> Vec<u8>;
+
+    /// The statements that create `triggers`, in that order, each as its source reads it.
+    fn create_triggers(triggers: &[Trigger]) -> Vec<String>;
+
+    /// Appends `statement` to `out`, the text of a SQL file, ended so the database's client runs
+    /// it as one statement even when it holds statements of its own, as a trigger's body does.
+    fn end_in_file(out: &mut String, statement: &str);
 
     /// The date `amount` `unit`s before today, as an expression.
     fn cutoff(amount: u32, unit: &str) -> String;
@@ -587,6 +594,24 @@ pub fn file_header(dialect: Dialect) -> &'static [u8] {
     match dialect {
         Dialect::MySql => MySql::FILE_HEADER,
         Dialect::Postgres => Postgres::FILE_HEADER,
+    }
+}
+
+/// Returns the statements that create `triggers`, in that order, each as its source reads it.
+#[must_use]
+pub fn create_triggers(dialect: Dialect, triggers: &[Trigger]) -> Vec<String> {
+    match dialect {
+        Dialect::MySql => MySql::create_triggers(triggers),
+        Dialect::Postgres => Postgres::create_triggers(triggers),
+    }
+}
+
+/// Appends `statement` to `out`, the text of a SQL file, ended so the database's client runs it
+/// as one statement even when it holds statements of its own, as a trigger's body does.
+pub fn end_in_file(dialect: Dialect, out: &mut String, statement: &str) {
+    match dialect {
+        Dialect::MySql => MySql::end_in_file(out, statement),
+        Dialect::Postgres => Postgres::end_in_file(out, statement),
     }
 }
 
