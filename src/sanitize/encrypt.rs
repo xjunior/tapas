@@ -17,7 +17,7 @@ use ring::{aead, hmac, pbkdf2};
 use super::Seed;
 use crate::config::{
     Cipher, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeyAndIv, KeySource, Part, Pbkdf2,
-    Pbkdf2Digest, Replacement, Sanitize, TextEncoding, Written,
+    Pbkdf2Digest, Replacement, Sanitize, TextEncoding, Variable, VariableEncoding, Written,
 };
 
 /// The values of the environment variables that encryptions read, and what to do without one.
@@ -183,13 +183,9 @@ impl<'a> Keyed<'a> {
             KeyAndIv::Separate { key, iv } => {
                 let key = match key {
                     KeySource::Env(variable) => {
-                        let held = value(variable);
-                        held.try_into().map_err(|_| {
-                            format!(
-                                "{variable} holds {} bytes, but {cipher} needs a key of {}",
-                                held.len(),
-                                Cipher::KEY_LEN
-                            )
+                        let held = decoded(variable, value(&variable.name))?;
+                        held.as_slice().try_into().map_err(|_| {
+                            wrong_length(variable, held.len(), cipher, "a key", Cipher::KEY_LEN)
                         })?
                     }
                     KeySource::Pbkdf2(derived) => {
@@ -200,15 +196,17 @@ impl<'a> Keyed<'a> {
                     IvSource::Random => Iv::Seeded,
                     IvSource::HmacSha256 => Iv::Hmac,
                     IvSource::Env(variable) => {
-                        let held = value(variable);
+                        let held = decoded(variable, value(&variable.name))?;
                         if held.len() != cipher.iv_len() {
-                            return Err(format!(
-                                "{variable} holds {} bytes, but {cipher} needs an IV of {}",
+                            return Err(wrong_length(
+                                variable,
                                 held.len(),
-                                cipher.iv_len()
+                                cipher,
+                                "an IV",
+                                cipher.iv_len(),
                             ));
                         }
-                        Iv::Fixed(held.to_vec())
+                        Iv::Fixed(held)
                     }
                 };
                 (key, iv)
@@ -278,6 +276,50 @@ impl Sealer<'_> {
         }
         written
     }
+}
+
+/// Returns the bytes that `text`, what `variable` holds, stands for. The error names the
+/// variable, never the text.
+fn decoded(variable: &Variable, text: &[u8]) -> Result<Vec<u8>, String> {
+    let name = &variable.name;
+    match variable.encoding {
+        VariableEncoding::Raw => Ok(text.to_vec()),
+        VariableEncoding::Hex => {
+            let text = text.trim_ascii();
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            let mut bytes = Vec::with_capacity(text.len() / 2);
+            for pair in text.chunks(2) {
+                let &[high, low] = pair else {
+                    return Err(format!("{name} isn't hex: it has an odd number of digits"));
+                };
+                let (Some(high), Some(low)) = (digit(high), digit(low)) else {
+                    return Err(format!("{name} isn't hex"));
+                };
+                // Two hex digits fit a byte.
+                bytes.push(u8::try_from(high * 16 + low).expect("at most 255"));
+            }
+            Ok(bytes)
+        }
+        VariableEncoding::Base64 => STANDARD
+            .decode(text.trim_ascii())
+            .map_err(|_| format!("{name} isn't base64")),
+    }
+}
+
+/// Says that `variable` holds `found` bytes where `cipher` needs `needed` for `what`.
+fn wrong_length(
+    variable: &Variable,
+    found: usize,
+    cipher: Cipher,
+    what: &str,
+    needed: usize,
+) -> String {
+    let name = &variable.name;
+    let decoded = match variable.encoding {
+        VariableEncoding::Raw => "",
+        VariableEncoding::Hex | VariableEncoding::Base64 => " once decoded",
+    };
+    format!("{name} holds {found} bytes{decoded}, but {cipher} needs {what} of {needed}")
 }
 
 /// Derives a key with PBKDF2-HMAC.
@@ -648,6 +690,48 @@ write:
             written(&hex, &values, "111111111")?,
             ["87eb7ce19a850a0ff3085c5e3f4afafb"]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_and_an_iv_can_be_given_as_hex_or_base64() -> Result<()> {
+        // The key and IV of the vector above, encoded.
+        let encoded = FIXED_IV
+            .replace("key: { env: KEY }", "key: { env: KEY, encoding: hex }")
+            .replace("iv: { env: IV }", "iv: { env: IV, encoding: base64 }");
+        let key = "6B".repeat(32);
+        let values: [(&str, &[u8]); 2] = [
+            ("KEY", key.as_bytes()),
+            ("IV", b"aWlpaWlpaWlpaWlpaWlpaQ==\n"),
+        ];
+        assert_eq!(
+            written(&encoded, &values, "111111111")?,
+            ["h+t84ZqFCg/zCFxeP0r6+w==\n"]
+        );
+
+        let secret: &[u8] = b"not-hex-and-must-not-be-shown!!!";
+        let cases: [(&Values<'_>, &str); 4] = [
+            (&[("KEY", secret), ("IV", b"aWlp")], "KEY isn't hex"),
+            (
+                &[("KEY", b"6b6"), ("IV", b"aWlp")],
+                "KEY isn't hex: it has an odd number of digits",
+            ),
+            (
+                &[("KEY", b"6b6b"), ("IV", b"aWlp")],
+                "KEY holds 2 bytes once decoded, but aes-256-cbc needs a key of 32",
+            ),
+            (
+                &[("KEY", key.as_bytes()), ("IV", b"***")],
+                "IV isn't base64",
+            ),
+        ];
+        let encryption = encryption(&encoded)?;
+        for (values, expected) in cases {
+            let error = Keyed::try_new("pii", &encryption, &secrets(values, Missing::Refuse))
+                .err()
+                .expect(expected);
+            assert_eq!(error, expected);
+        }
         Ok(())
     }
 

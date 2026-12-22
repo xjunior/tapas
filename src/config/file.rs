@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, de};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::columns::{ColumnRef, Columns};
-use super::encryption::{Cipher, EvpBytesToKey, IvSource, KeySource, Pbkdf2, TextEncoding};
+use super::encryption::{
+    Cipher, EvpBytesToKey, IvSource, KeySource, Pbkdf2, TextEncoding, Variable, VariableEncoding,
+};
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -71,6 +73,7 @@ fn variable(name: String) -> Result<String, String> {
 #[serde(deny_unknown_fields)]
 pub(super) struct KeyFile {
     env: Option<String>,
+    encoding: Option<VariableEncoding>,
     pbkdf2: Option<Pbkdf2>,
 }
 
@@ -79,13 +82,28 @@ impl TryFrom<KeyFile> for KeySource {
 
     fn try_from(key: KeyFile) -> Result<Self, Self::Error> {
         match (key.env, key.pbkdf2) {
-            (Some(name), None) => variable(name).map(Self::Env),
+            (Some(name), None) => Ok(Self::Env(Variable {
+                name: variable(name)?,
+                encoding: key.encoding.unwrap_or_default(),
+            })),
+            (None, Some(_)) if key.encoding.is_some() => {
+                Err("`encoding` goes with `env`: a derived key has none".to_string())
+            }
             (None, Some(derived)) => Ok(Self::Pbkdf2(derived)),
             (Some(_), Some(_)) | (None, None) => {
                 Err("`key` is `{ env: NAME }` or `{ pbkdf2: … }`".to_string())
             }
         }
     }
+}
+
+/// `{ env: NAME }`, with an `encoding` or without.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariableFile {
+    env: String,
+    #[serde(default)]
+    encoding: VariableEncoding,
 }
 
 impl TryFrom<Value> for IvSource {
@@ -96,18 +114,19 @@ impl TryFrom<Value> for IvSource {
         match value {
             Value::String(word) if word == "random" => Ok(Self::Random),
             Value::String(word) if word == "hmac-sha256" => Ok(Self::HmacSha256),
-            Value::Mapping(mapping) if mapping.len() == 1 => match mapping.into_iter().next() {
-                Some((Value::String(key), Value::String(name))) if key == "env" => {
-                    variable(name).map(Self::Env)
-                }
-                Some(_) | None => Err(EXPECTED.to_string()),
-            },
+            mapping @ Value::Mapping(_) => {
+                let file: VariableFile =
+                    serde_yaml_ng::from_value(mapping).map_err(|_| EXPECTED.to_string())?;
+                Ok(Self::Env(Variable {
+                    name: variable(file.env)?,
+                    encoding: file.encoding,
+                }))
+            }
             Value::Null
             | Value::Bool(_)
             | Value::Number(_)
             | Value::String(_)
             | Value::Sequence(_)
-            | Value::Mapping(_)
             | Value::Tagged(_) => Err(EXPECTED.to_string()),
         }
     }

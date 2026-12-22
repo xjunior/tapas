@@ -116,13 +116,13 @@ impl Encryption {
         match &self.key_and_iv {
             KeyAndIv::Separate { key, iv } => {
                 let mut names = match key {
-                    KeySource::Env(name) => vec![name.as_str()],
+                    KeySource::Env(variable) => vec![variable.name.as_str()],
                     KeySource::Pbkdf2(derived) => {
                         vec![derived.password.as_str(), derived.salt.as_str()]
                     }
                 };
                 match iv {
-                    IvSource::Env(name) => names.push(name),
+                    IvSource::Env(variable) => names.push(&variable.name),
                     IvSource::Random | IvSource::HmacSha256 => {}
                 }
                 names
@@ -184,10 +184,33 @@ pub enum KeyAndIv {
 /// Where a key comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySource {
-    /// `{ env: NAME }`: the variable's bytes, as they are.
-    Env(String),
+    /// `{ env: NAME }`: the variable's bytes.
+    Env(Variable),
     /// `{ pbkdf2: … }`: derived from a password and a salt.
     Pbkdf2(Pbkdf2),
+}
+
+/// An environment variable that holds a key or an IV.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variable {
+    /// The variable's name.
+    pub name: String,
+    /// How its text stands for the bytes.
+    pub encoding: VariableEncoding,
+}
+
+/// How a variable's text stands for a key's or an IV's bytes. A variable can't hold every byte,
+/// so a key of any bytes needs one of the encodings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VariableEncoding {
+    /// The text's own bytes.
+    #[default]
+    Raw,
+    /// Hexadecimal, in either case.
+    Hex,
+    /// Base64, with padding.
+    Base64,
 }
 
 /// A key derived with PBKDF2-HMAC, as a file writes it.
@@ -227,7 +250,7 @@ pub enum IvSource {
     /// so the same value always encrypts to the same bytes.
     HmacSha256,
     /// `{ env: NAME }`: the variable's bytes, the same for every value.
-    Env(String),
+    Env(Variable),
 }
 
 /// A key and an IV derived together from one password, as OpenSSL's `EVP_BytesToKey` does with
@@ -279,6 +302,14 @@ mod tests {
         format!("{SAMPLERS}sanitize:\n  encryption:\n    ssn:\n      {recipe}\n")
     }
 
+    /// A variable read as it is.
+    fn raw(name: &str) -> Variable {
+        Variable {
+            name: name.to_string(),
+            encoding: VariableEncoding::Raw,
+        }
+    }
+
     fn iterations(count: u32) -> NonZeroU32 {
         NonZeroU32::new(count).expect("not zero")
     }
@@ -301,7 +332,7 @@ write:
         assert_eq!(
             ssn.key_and_iv,
             KeyAndIv::Separate {
-                key: KeySource::Env("TAPAS_KEY".to_string()),
+                key: KeySource::Env(raw("TAPAS_KEY")),
                 iv: IvSource::Random,
             }
         );
@@ -411,8 +442,8 @@ write:
         assert_eq!(
             ssn.key_and_iv,
             KeyAndIv::Separate {
-                key: KeySource::Env("KEY".to_string()),
-                iv: IvSource::Env("IV".to_string()),
+                key: KeySource::Env(raw("KEY")),
+                iv: IvSource::Env(raw("IV")),
             }
         );
         assert_eq!(ssn.variables(), ["KEY", "IV"]);
@@ -420,8 +451,33 @@ write:
     }
 
     #[test]
+    fn a_key_and_an_iv_can_be_encoded_in_their_variables() -> Result<()> {
+        let recipe = PER_VALUE_IV
+            .replace(
+                "key: { env: TAPAS_KEY }",
+                "key: { env: KEY, encoding: hex }",
+            )
+            .replace("iv: random", "iv: { env: IV, encoding: base64 }");
+        let config: Config = with_recipe(&recipe).parse()?;
+        assert_eq!(
+            config.sanitize.encryption["ssn"].key_and_iv,
+            KeyAndIv::Separate {
+                key: KeySource::Env(Variable {
+                    name: "KEY".to_string(),
+                    encoding: VariableEncoding::Hex,
+                }),
+                iv: IvSource::Env(Variable {
+                    name: "IV".to_string(),
+                    encoding: VariableEncoding::Base64,
+                }),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rejects_a_recipe_that_cannot_work() {
-        let cases: [(&str, &str, &str); 16] = [
+        let cases: [(&str, &str, &str); 17] = [
             (
                 "key: { env: TAPAS_KEY }\n",
                 "",
@@ -444,6 +500,12 @@ write:
                 "key: { env: A, pbkdf2: { password: { env: P }, salt: { env: S }, iterations: 1, \
                  digest: sha1 } }",
                 "`key` is `{ env: NAME }` or `{ pbkdf2: … }`",
+            ),
+            (
+                "key: { env: TAPAS_KEY }",
+                "key: { encoding: hex, pbkdf2: { password: { env: P }, salt: { env: S }, \
+                 iterations: 1, digest: sha1 } }",
+                "`encoding` goes with `env`: a derived key has none",
             ),
             (
                 "iv: random",
@@ -533,7 +595,7 @@ write:
             (
                 "key: { env: TAPAS_KEY }",
                 "key: { value: secret }",
-                "unknown field `value`, expected `env` or `pbkdf2`",
+                "unknown field `value`, expected one of `env`, `encoding`, `pbkdf2`",
             ),
             (
                 "iv: random",

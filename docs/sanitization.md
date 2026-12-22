@@ -140,9 +140,10 @@ loads the sample, such as development or QA, so production keys never leave prod
 | `encoding` | How bytes become text: `base64`, `base64_wrapped` (a newline after every 60 characters and at the end, as Ruby's `pack("m")` writes) or `hex`. |
 | `write` | What lands in which column. |
 
-- Keys, passwords and salts come only from environment variables, never from the YAML. tapas reads them as bytes,
-  with no decoding, so a key kept as hex or base64 must be decoded before it is exported. An environment variable
-  can't hold a zero byte, so a key or IV with one in it can't be given this way.
+- Keys, passwords and salts come only from environment variables, never from the YAML.
+- A `key` or `iv` variable holds the bytes as they are, unless it says how they are written:
+  `{ env: TAPAS_KEY, encoding: hex }` or `encoding: base64`. Use one for a key of random bytes, since an environment
+  variable can't hold a zero byte. A password or salt is always read as it is.
 - `iv: random` gives each value its own IV. It is an HMAC-SHA256 of [`--sanitize-seed`](cli.md#--sanitize-seed) and
   the plain value under the key, so a re-run with the same seed writes the same bytes, and the IV, which anyone
   with the sample can read, says nothing about the seed. `tapas sanitize --yes` uses `--secret` as the seed.
