@@ -193,10 +193,10 @@ pub async fn sanitize_in_place_writes_values_the_keys_decrypt<D: Database>() -> 
         !refused.status.success(),
         "a sanitize without the keys must fail"
     );
+    let said = stderr(&refused);
     assert!(
-        stderr(&refused).contains("isn't set"),
-        "{}",
-        stderr(&refused)
+        said.contains(&format!("sanitize.encryption.with_iv: {KEY} isn't set")),
+        "{said}"
     );
 
     let done = tapas(&apply, true)?;

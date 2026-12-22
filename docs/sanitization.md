@@ -141,12 +141,14 @@ loads the sample, such as development or QA, so production keys never leave prod
 | `write` | What lands in which column. |
 
 - Keys, passwords and salts come only from environment variables, never from the YAML. tapas reads them as bytes,
-  with no decoding, so a key kept as hex or base64 must be decoded before it is exported.
+  with no decoding, so a key kept as hex or base64 must be decoded before it is exported. An environment variable
+  can't hold a zero byte, so a key or IV with one in it can't be given this way.
 - `iv: random` gives each value its own IV. It is an HMAC-SHA256 of [`--sanitize-seed`](cli.md#--sanitize-seed) and
   the plain value under the key, so a re-run with the same seed writes the same bytes, and the IV, which anyone
   with the sample can read, says nothing about the seed. `tapas sanitize --yes` uses `--secret` as the seed.
 - `iv: hmac-sha256` is the HMAC-SHA256 of the plain value under the key, cut to the cipher's IV length. The same
   value always encrypts to the same bytes, which is what lets an app look a value up.
+- The value is text, in quotes: `{ encrypted: "42" }`, not `{ encrypted: 42 }`.
 - A rule says which encryption it uses with `using`, as in `{ encrypted: "x", using: ssn }`. With one encryption
   defined, leave it out.
 
@@ -162,6 +164,8 @@ itself. Its value is what the column holds:
   above, or mappings.
 
 `aes-256-gcm` makes a 16-byte tag, so `write` must use `{tag}` or `{ciphertext+tag}`. `aes-256-cbc` makes none.
+With `iv: random` or `iv: hmac-sha256` each value has an IV of its own, so `write` must use `{iv}`. No column may be
+written twice.
 
 A column that `write` names besides the rule's own, such as `"{column}_iv"`, belongs to the rule. A glob that matches
 it yields to the rule, and another rule that names it is an error.
@@ -236,8 +240,9 @@ started on Rails 7.0.
   `marshal: true` or Active Record's compression, needs the wrapped bytes, which tapas doesn't make.
 - Each column keeps its own gaps. A `NULL` or empty `encrypted_number_iv` stays so, even in a row whose
   `encrypted_number` is replaced.
-- A run, and `tapas sanitize --yes`, refuse to start when a variable that an encryption in use needs isn't set, or
-  holds a key or IV of the wrong length. The error names the variable and never what it holds:
+- A run, and `tapas sanitize --yes`, refuse to start, before they read anything, when a variable isn't set or holds
+  a key or IV of the wrong length. Only the encryptions that a rule uses count. The error names the variable and
+  never what it holds:
 
   ```text
   shared.yml sanitize.encryption.ssn: TAPAS_SSN_KEY isn't set
@@ -332,6 +337,7 @@ when any of these happens.
 - A `value` is longer than its column.
 - An `encrypted` rule's encryption writes a column the table doesn't have, one that another rule names, one that
   holds numbers or bits, or one too short for what is written there.
+- A template uses a column that an `encrypted` rule writes, such as its `_iv`.
 - A template uses a column that is missing, or sanitized too. A sanitized column would put its original value back.
 
 `tapas validate` doesn't make these checks; only a run does. `tapas plan` lists each table's own rules, but not which
