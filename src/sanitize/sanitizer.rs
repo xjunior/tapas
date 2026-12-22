@@ -46,6 +46,11 @@ impl Sanitizer {
     /// per table and the `dialect` it speaks. Fails on a rule that names a column the table
     /// lacks, would break a reference, or writes something the column can't hold. `keys` holds
     /// the key of each encryption the rules use.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `keys` wasn't made from the plan's rules, so an encryption a rule uses has
+    /// no key.
     pub fn try_new(
         plan: &Plan,
         columns: &BTreeMap<String, Vec<Column>>,
@@ -67,6 +72,10 @@ impl Sanitizer {
 
     /// Like [`Sanitizer::try_new`], for any `tables`, with `references` saying which columns of
     /// a table a reference follows.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `keys` wasn't made from `rules`, so an encryption a rule uses has no key.
     pub fn try_new_for<'tables, 'refs>(
         rules: &Sanitize,
         tables: impl IntoIterator<Item = &'tables str>,

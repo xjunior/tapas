@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use super::secrets;
 use crate::config::Config;
@@ -146,18 +146,22 @@ async fn work_out(
     slice_rows: u64,
 ) -> Result<Pending> {
     let config = Config::load_rules(configs)?;
-    // SQL that is only printed or written can be read without the keys. The secret seeds the
-    // IVs marked `random`, so a second run with it writes the same bytes.
-    let (seed, missing) = match mode {
-        Mode::Apply { secret } => {
-            let seed: Seed = secret
-                .parse()
-                .map_err(|_| anyhow!("--secret can't be empty"))?;
-            (seed, Missing::Refuse)
-        }
-        Mode::DryRun | Mode::File(_) => (Seed::random(), Missing::Placeholder),
+    // SQL that is only printed or written can be read without the keys.
+    let missing = match mode {
+        Mode::Apply { .. } => Missing::Refuse,
+        Mode::DryRun | Mode::File(_) => Missing::Placeholder,
     };
     let keys = Keys::try_new(&config.sanitize, &secrets::read(&config.sanitize, missing))?;
+    // The secret seeds the IVs marked `random`, so a second run with it writes the same bytes.
+    // Only an encrypted rule reads the seed: without one, an empty secret runs as it always did.
+    let seed = match mode {
+        Mode::Apply { secret } => match secret.parse() {
+            Ok(seed) => seed,
+            Err(_) if keys.is_empty() => Seed::random(),
+            Err(_) => bail!("--secret can't be empty: an `encrypted` rule makes its IVs from it"),
+        },
+        Mode::DryRun | Mode::File(_) => Seed::random(),
+    };
     // Read like a source, but it is the target: its errors say so.
     let source = Source::open(Side::Target, target, 1)?;
     let dialect = source.dialect();

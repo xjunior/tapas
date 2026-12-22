@@ -13,6 +13,7 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   [Bit columns](sanitization.md#bit-columns).
 - An [encrypted column](sanitization.md#encrypted-columns) takes only a fixed value, the same in every row, under
   `aes-256-gcm` or `aes-256-cbc`. tapas never decrypts, so it can't keep or fake what such a column held.
+  It is written as text, which a text column takes. A binary column, such as `bytea` or `BLOB`, is untested.
 - tapas doesn't scan free text. A `notes` column that mentions an email keeps it, unless a rule replaces the whole
   column.
 - There is no single snapshot. Each query runs in its own transaction and sees the source as it is then. If the source

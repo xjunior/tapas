@@ -745,8 +745,8 @@ fn sanitize_yes_refuses_to_run_without_a_secret() {
     assert!(stderr.contains("--secret <SECRET>"), "{stderr}");
 }
 
-/// A config whose one rule encrypts under a key in `TAPAS_TEST_UNSET_KEY`, written where a
-/// command can read it. Returns its path.
+/// A config whose one rule encrypts under a key in `TAPAS_TEST_UNSET_KEY`, which a test sets
+/// only when it needs the key, written where a command can read it. Returns its path.
 fn encrypting_config(name: &str) -> String {
     let path = std::env::temp_dir().join(format!("tapas-cli-{name}-{}.yml", std::process::id()));
     let config = r#"
@@ -815,6 +815,30 @@ fn an_unset_encryption_key_is_refused_before_anything_connects() {
 #[test]
 fn sanitize_yes_refuses_an_empty_secret_before_it_connects() {
     let config = encrypting_config("empty-secret");
+    let output = tapas_command()
+        .args(["sanitize", &config, "--target", "mysql://127.0.0.1:1/shop"])
+        .args(["--yes", "--secret", ""])
+        .env("TAPAS_TEST_UNSET_KEY", "0123456789abcdef0123456789abcdef")
+        .env("TAPAS_TEST_UNSET_IV", "0123456789abcdef")
+        .output()
+        .expect("the tapas binary runs");
+    std::fs::remove_file(&config).expect("the config is removed");
+    assert!(!output.status.success(), "an empty secret is refused");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--secret can't be empty: an `encrypted` rule makes its IVs from it"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("refused"), "{stderr}");
+}
+
+#[test]
+fn sanitize_yes_takes_an_empty_secret_when_no_rule_encrypts() {
+    // Nothing listens on the target: reaching it means the empty secret was let through.
+    let path = std::env::temp_dir().join(format!("tapas-cli-plain-{}.yml", std::process::id()));
+    std::fs::write(&path, "sanitize:\n  columns:\n    notes: null\n")
+        .expect("the config is written");
+    let config = path.display().to_string();
     let output = tapas(&[
         "sanitize",
         &config,
@@ -824,11 +848,10 @@ fn sanitize_yes_refuses_an_empty_secret_before_it_connects() {
         "--secret",
         "",
     ]);
-    std::fs::remove_file(&config).expect("the config is removed");
-    assert!(!output.status.success(), "an empty secret is refused");
+    std::fs::remove_file(&path).expect("the config is removed");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--secret can't be empty"), "{stderr}");
-    assert!(!stderr.contains("refused"), "{stderr}");
+    assert!(!stderr.contains("--secret"), "{stderr}");
+    assert!(stderr.contains("refused"), "{stderr}");
 }
 
 #[test]

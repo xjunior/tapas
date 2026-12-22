@@ -98,6 +98,12 @@ impl<'a> Keys<'a> {
         self.keyed.values().filter_map(Keyed::unset).collect()
     }
 
+    /// Returns whether no rule uses an encryption, so there is no key.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.keyed.is_empty()
+    }
+
     /// Returns the key of the encryption named `name`.
     ///
     /// # Panics
