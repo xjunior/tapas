@@ -4,8 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
 
 use serde::{Deserialize, Deserializer, de};
+use serde_yaml_ng::{Mapping, Value};
 
 use super::columns::{ColumnRef, Columns};
+use super::encryption::{
+    Cipher, EvpBytesToKey, IvSource, KeySource, Pbkdf2, TextEncoding, Variable, VariableEncoding,
+};
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -28,6 +32,111 @@ pub(super) struct SanitizeFile {
     pub(super) columns: RuleList,
     #[serde(default)]
     pub(super) tables: BTreeMap<String, RuleList>,
+    #[serde(default)]
+    pub(super) encryption: BTreeMap<String, EncryptionFile>,
+}
+
+/// A `sanitize.encryption` entry as a file writes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EncryptionFile {
+    pub(super) cipher: Cipher,
+    pub(super) key: Option<KeyFile>,
+    pub(super) iv: Option<Value>,
+    pub(super) key_and_iv: Option<KeyAndIvFile>,
+    pub(super) encoding: TextEncoding,
+    pub(super) write: Mapping,
+}
+
+/// `{ env: NAME }`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvFile {
+    env: String,
+}
+
+/// Reads `{ env: NAME }` as the variable's name.
+pub(super) fn env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let file = EnvFile::deserialize(deserializer)?;
+    variable(file.env).map_err(de::Error::custom)
+}
+
+/// Returns `name`, the name of an environment variable, unless it is blank.
+fn variable(name: String) -> Result<String, String> {
+    if name.trim().is_empty() {
+        return Err("`env` needs the name of a variable".to_string());
+    }
+    Ok(name)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyFile {
+    env: Option<String>,
+    encoding: Option<VariableEncoding>,
+    pbkdf2: Option<Pbkdf2>,
+}
+
+impl TryFrom<KeyFile> for KeySource {
+    type Error = String;
+
+    fn try_from(key: KeyFile) -> Result<Self, Self::Error> {
+        match (key.env, key.pbkdf2) {
+            (Some(name), None) => Ok(Self::Env(Variable {
+                name: variable(name)?,
+                encoding: key.encoding.unwrap_or_default(),
+            })),
+            (None, Some(_)) if key.encoding.is_some() => {
+                Err("`encoding` goes with `env`: a derived key has none".to_string())
+            }
+            (None, Some(derived)) => Ok(Self::Pbkdf2(derived)),
+            (Some(_), Some(_)) | (None, None) => {
+                Err("`key` is `{ env: NAME }` or `{ pbkdf2: … }`".to_string())
+            }
+        }
+    }
+}
+
+/// `{ env: NAME }`, with an `encoding` or without.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariableFile {
+    env: String,
+    #[serde(default)]
+    encoding: VariableEncoding,
+}
+
+impl TryFrom<Value> for IvSource {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        const EXPECTED: &str = "`iv` is `random`, `hmac-sha256` or `{ env: NAME }`";
+        match value {
+            Value::String(word) if word == "random" => Ok(Self::Random),
+            Value::String(word) if word == "hmac-sha256" => Ok(Self::HmacSha256),
+            mapping @ Value::Mapping(_) => {
+                // serde's own words say which field or encoding it doesn't know.
+                let file: VariableFile =
+                    serde_yaml_ng::from_value(mapping).map_err(|error| format!("`iv`: {error}"))?;
+                Ok(Self::Env(Variable {
+                    name: variable(file.env)?,
+                    encoding: file.encoding,
+                }))
+            }
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Sequence(_)
+            | Value::Tagged(_) => Err(EXPECTED.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyAndIvFile {
+    pub(super) evp_bytes_to_key: EvpBytesToKey,
 }
 
 /// The entries of a `column: replacement` map, in the order the file lists them, since the first

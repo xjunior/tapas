@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
-use super::rules::{Sanitized, resolve};
+use super::encrypt::Keys;
+use super::rules::{Encrypting, Resolving, Sanitized, resolve};
 use super::seed::Seed;
 use crate::config::{Rule, Sanitize};
 use crate::db::Dialect;
@@ -43,12 +44,19 @@ impl Default for Sanitizer {
 impl Sanitizer {
     /// Works out what the plan's rules do to each of its tables, given the source's `columns`
     /// per table and the `dialect` it speaks. Fails on a rule that names a column the table
-    /// lacks, would break a reference, or writes something the column can't hold.
+    /// lacks, would break a reference, or writes something the column can't hold. `keys` holds
+    /// the key of each encryption the rules use.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `keys` wasn't made from the plan's rules, so an encryption a rule uses has
+    /// no key.
     pub fn try_new(
         plan: &Plan,
         columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
+        keys: &Keys<'_>,
     ) -> Result<Self> {
         let tables = plan.tables.keys().map(String::as_str);
         Self::try_new_for(
@@ -58,11 +66,16 @@ impl Sanitizer {
             columns,
             dialect,
             seed,
+            keys,
         )
     }
 
     /// Like [`Sanitizer::try_new`], for any `tables`, with `references` saying which columns of
     /// a table a reference follows.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `keys` wasn't made from `rules`, so an encryption a rule uses has no key.
     pub fn try_new_for<'tables, 'refs>(
         rules: &Sanitize,
         tables: impl IntoIterator<Item = &'tables str>,
@@ -70,7 +83,13 @@ impl Sanitizer {
         columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
+        keys: &Keys<'_>,
     ) -> Result<Self> {
+        let encrypting = Encrypting {
+            sanitize: rules,
+            keys,
+            seed,
+        };
         let mut sanitized_tables = BTreeMap::new();
         for table in tables {
             let own: &[Rule] = rules.tables.get(table).map_or(&[], Vec::as_slice);
@@ -86,14 +105,15 @@ impl Sanitizer {
                 }
                 continue;
             };
-            let sanitized = resolve(
+            let resolving = Resolving {
                 dialect,
                 table,
                 own,
-                &rules.columns,
-                &references(table),
-                table_columns,
-            )?;
+                global: &rules.columns,
+                references: &references(table),
+                columns: table_columns,
+            };
+            let sanitized = resolve(resolving, &encrypting)?;
             if !sanitized.is_empty() {
                 sanitized_tables.insert(table.to_string(), sanitized);
             }

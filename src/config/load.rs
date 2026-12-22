@@ -1,12 +1,13 @@
 //! Loading the config files: finding them, reading each, and merging what they hold.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::encryption::Encryption;
 use super::file::File;
 use super::rules::Sanitize;
 use super::sampler::Sampler;
@@ -87,6 +88,7 @@ impl Config {
                 }
             }
         }
+        merged.sanitize.check_encryptions()?;
         Ok((merged, files))
     }
 
@@ -104,7 +106,14 @@ impl Config {
             sampler.check_reach()?;
             sampler.check_batch_rows()?;
         }
+        let mut encryption = BTreeMap::new();
+        for (key, recipe) in file.sanitize.encryption {
+            let recipe = Encryption::try_new(recipe, name)
+                .map_err(|error| anyhow!("{name} sanitize.encryption.{key}: {error}"))?;
+            encryption.insert(key, recipe);
+        }
         let sanitize = Sanitize {
+            encryption,
             columns: file.sanitize.columns.into_rules(name),
             tables: file
                 .sanitize
@@ -127,6 +136,7 @@ impl FromStr for Config {
 
     fn from_str(text: &str) -> Result<Self> {
         let config = Self::parse_named(text, "config")?;
+        config.sanitize.check_encryptions()?;
         if config.samplers.is_empty() {
             bail!("no samplers defined");
         }

@@ -107,7 +107,13 @@ fn people_seeded(seed: Seed) -> Result<Sanitizer> {
             vec![number("id"), text("email_address", 255), text("notes", 255)],
         ),
     ]);
-    Sanitizer::try_new(&plan(PEOPLE)?, &columns, Dialect::MySql, seed)
+    Sanitizer::try_new(
+        &plan(PEOPLE)?,
+        &columns,
+        Dialect::MySql,
+        seed,
+        &Keys::default(),
+    )
 }
 
 fn typed(dialect: Dialect, name: &str, data_type: &str, max_chars: Option<u64>) -> Column {
@@ -116,7 +122,7 @@ fn typed(dialect: Dialect, name: &str, data_type: &str, max_chars: Option<u64>) 
 
 fn assignments(yaml: &str, dialect: Dialect, columns: Vec<Column>) -> Result<Vec<Assignment>> {
     let columns = BTreeMap::from([("users".to_string(), columns)]);
-    let sanitizer = Sanitizer::try_new(&plan(yaml)?, &columns, dialect, seed())?;
+    let sanitizer = Sanitizer::try_new(&plan(yaml)?, &columns, dialect, seed(), &Keys::default())?;
     Ok(sanitizer.assignments("users"))
 }
 
@@ -205,7 +211,13 @@ fn writes_the_value_of_a_bit_column_as_a_number() -> Result<()> {
     );
 
     let columns = BTreeMap::from([("users".to_string(), columns)]);
-    let sanitizer = Sanitizer::try_new(&plan(&yaml)?, &columns, Dialect::MySql, seed())?;
+    let sanitizer = Sanitizer::try_new(
+        &plan(&yaml)?,
+        &columns,
+        Dialect::MySql,
+        seed(),
+        &Keys::default(),
+    )?;
     let names = ["flags".to_string(), "mask".to_string()];
     let placed = sanitizer.place("users", &names, &[Kind::Binary; 2])?;
     let mut row = vec![b"X'f0'".to_vec(), b"X'01'".to_vec()];
@@ -421,7 +433,7 @@ fn redact(dialect: Dialect, family: TypeFamily, kind: Kind, value: &[u8]) -> Res
         ..Column::default()
     };
     let columns = BTreeMap::from([("t".to_string(), vec![token])]);
-    let sanitizer = Sanitizer::try_new(&config, &columns, dialect, seed())?;
+    let sanitizer = Sanitizer::try_new(&config, &columns, dialect, seed(), &Keys::default())?;
     let placed = sanitizer.place("t", &["token".to_string()], &[kind])?;
     let mut row = [value.to_vec()];
     placed.apply(&mut row, &mut Scratch::default());
@@ -502,7 +514,8 @@ fn reads_binary_and_numeric_values_by_what_they_hold() -> Result<()> {
         "t".to_string(),
         vec![number("a"), text("b", 20), text("c", 20)],
     )]);
-    let sanitizer = Sanitizer::try_new(&config, &columns, Dialect::MySql, seed())?;
+    let sanitizer =
+        Sanitizer::try_new(&config, &columns, Dialect::MySql, seed(), &Keys::default())?;
     let names = ["a".to_string(), "b".to_string(), "c".to_string()];
     let placed = sanitizer.place("t", &names, &[Kind::Number, Kind::Text, Kind::Binary])?;
     // 123456789 as a number, as text, and as binary.
@@ -522,7 +535,8 @@ fn cuts_fakes_to_fit() -> Result<()> {
         "samplers:\n  - table: t\n    limit: all\nsanitize:\n  columns:\n    email: { fake: email }\n",
     )?;
     let columns = BTreeMap::from([("t".to_string(), vec![text("email", 6)])]);
-    let sanitizer = Sanitizer::try_new(&config, &columns, Dialect::MySql, seed())?;
+    let sanitizer =
+        Sanitizer::try_new(&config, &columns, Dialect::MySql, seed(), &Keys::default())?;
     let rows = sanitize(&sanitizer, "t", &["email"], &[&["'someone@x.com'"]])?;
     assert_eq!(
         rows[0][0].len(),
@@ -534,8 +548,9 @@ fn cuts_fakes_to_fit() -> Result<()> {
 
 fn error(yaml: &str, columns: Vec<Column>) -> String {
     let columns = BTreeMap::from([("users".to_string(), columns)]);
-    let result =
-        plan(yaml).and_then(|plan| Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed()));
+    let result = plan(yaml).and_then(|plan| {
+        Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed(), &Keys::default())
+    });
     match result {
         Ok(sanitizer) => panic!("expected an error, got {sanitizer:?}"),
         Err(error) => error.to_string(),
@@ -685,7 +700,7 @@ fn rejects_globs_from_two_files_on_one_column() -> Result<()> {
     }
     let plan = Plan::try_new(config, None)?;
     let columns = BTreeMap::from([("users".to_string(), vec![text("email", 255)])]);
-    let error = Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed())
+    let error = Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed(), &Keys::default())
         .expect_err("an unordered clash");
     assert_eq!(
         error.to_string(),
@@ -700,8 +715,14 @@ fn rejects_tables_missing_from_the_source() -> Result<()> {
     let plan = plan(
         "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n      email: null\n",
     )?;
-    let error = Sanitizer::try_new(&plan, &BTreeMap::new(), Dialect::MySql, seed())
-        .expect_err("the source has no users");
+    let error = Sanitizer::try_new(
+        &plan,
+        &BTreeMap::new(),
+        Dialect::MySql,
+        seed(),
+        &Keys::default(),
+    )
+    .expect_err("the source has no users");
     assert_eq!(
         error.to_string(),
         "config: sanitize.tables.users: the source has no table users"
@@ -731,7 +752,13 @@ fn writes_postgres_replacements() -> Result<()> {
     let columns = typed_columns(Dialect::MySql, "bigint", "varchar");
     let names = ["id", "login", "bio", "email"];
     let postgres_columns = typed_columns(Dialect::Postgres, "bigint", "character varying");
-    let postgres = Sanitizer::try_new(&config, &postgres_columns, Dialect::Postgres, seed())?;
+    let postgres = Sanitizer::try_new(
+        &config,
+        &postgres_columns,
+        Dialect::Postgres,
+        seed(),
+        &Keys::default(),
+    )?;
     let rows = sanitize(
         &postgres,
         "users",
@@ -748,7 +775,7 @@ fn writes_postgres_replacements() -> Result<()> {
     assert_eq!(rows[0][2], "'it''s'");
     assert_eq!(rows[1][3], "''", "empty values stay empty");
 
-    let mysql = Sanitizer::try_new(&config, &columns, Dialect::MySql, seed())?;
+    let mysql = Sanitizer::try_new(&config, &columns, Dialect::MySql, seed(), &Keys::default())?;
     let mysql_rows = sanitize(
         &mysql,
         "users",
@@ -760,4 +787,301 @@ fn writes_postgres_replacements() -> Result<()> {
         "a value gets the same fake whichever database it comes from"
     );
     Ok(())
+}
+
+/// A config whose `ids` table has the encryptions `legacy`, which writes one column, and
+/// `with_iv`, which writes two, and then `rules`.
+fn encrypting(rules: &str) -> String {
+    format!(
+        r#"
+samplers:
+  - table: ids
+    limit: all
+sanitize:
+  encryption:
+    legacy:
+      cipher: aes-256-cbc
+      key: {{ env: KEY }}
+      iv: {{ env: IV }}
+      encoding: base64_wrapped
+      write:
+        "{{column}}": "{{ciphertext}}"
+    with_iv:
+      cipher: aes-256-gcm
+      key: {{ env: KEY }}
+      iv: random
+      encoding: base64
+      write:
+        "{{column}}": "{{ciphertext+tag}}"
+        "{{column}}_iv": "{{iv}}"
+{rules}"#
+    )
+}
+
+fn secrets(missing: Missing) -> Secrets {
+    let values = BTreeMap::from([
+        ("KEY".to_string(), vec![b'k'; 32]),
+        ("IV".to_string(), vec![b'i'; 16]),
+    ]);
+    Secrets::new(values, missing)
+}
+
+fn id_columns() -> Vec<Column> {
+    vec![
+        number("id"),
+        text("encrypted_ssn", 255),
+        text("encrypted_number", 255),
+        text("encrypted_number_iv", 255),
+    ]
+}
+
+fn encrypting_sanitizer(rules: &str, columns: Vec<Column>, secrets: &Secrets) -> Result<Sanitizer> {
+    sanitizer_of(&encrypting(rules), columns, secrets)
+}
+
+/// The sanitizer of `yaml`'s rules for an `ids` table of `columns`, with keys from `secrets`.
+fn sanitizer_of(yaml: &str, columns: Vec<Column>, secrets: &Secrets) -> Result<Sanitizer> {
+    let columns = BTreeMap::from([("ids".to_string(), columns)]);
+    let plan = plan(yaml)?;
+    let keys = Keys::try_new(&plan.sanitize, secrets)?;
+    Sanitizer::try_new(&plan, &columns, Dialect::MySql, seed(), &keys)
+}
+
+fn encrypting_error(rules: &str, columns: Vec<Column>, secrets: &Secrets) -> String {
+    match encrypting_sanitizer(rules, columns, secrets) {
+        Ok(sanitizer) => panic!("expected an error, got {sanitizer:?}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+const ID_NAMES: [&str; 4] = [
+    "id",
+    "encrypted_ssn",
+    "encrypted_number",
+    "encrypted_number_iv",
+];
+
+#[test]
+fn an_encrypted_value_is_one_literal_for_every_row_and_blanks_stay() -> Result<()> {
+    let rules =
+        "  tables:\n    ids:\n      encrypted_ssn: { encrypted: \"111111111\", using: legacy }\n";
+    let sanitizer = encrypting_sanitizer(rules, id_columns(), &secrets(Missing::Refuse))?;
+    let rows = sanitize(
+        &sanitizer,
+        "ids",
+        &ID_NAMES,
+        &[
+            &["1", "'a'", "'b'", "'c'"],
+            &["2", "NULL", "'b'", "'c'"],
+            &["3", "''", "'b'", "'c'"],
+        ],
+    )?;
+    // What the same key, IV and value make outside tapas.
+    let encrypted = "'h+t84ZqFCg/zCFxeP0r6+w==\\n'";
+    assert_eq!(rows[0], ["1", encrypted, "'b'", "'c'"]);
+    assert_eq!(rows[1], ["2", "NULL", "'b'", "'c'"]);
+    assert_eq!(rows[2], ["3", "''", "'b'", "'c'"]);
+
+    let assignments = sanitizer.assignments("ids");
+    assert_eq!(assignments.len(), 1);
+    assert_eq!(assignments[0].column, "encrypted_ssn");
+    assert_eq!(
+        assignments[0].expression,
+        format!(
+            "CASE WHEN `encrypted_ssn` IS NULL OR `encrypted_ssn` = '' THEN `encrypted_ssn` \
+             ELSE {encrypted} END"
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn an_encrypted_rule_writes_its_other_columns_too() -> Result<()> {
+    // The glob would null the IV: the column belongs to the rule that writes it instead.
+    let rules = "  columns:\n    \"*encrypted*\": null\n  tables:\n    ids:\n      \
+                 encrypted_number: { encrypted: \"42\", using: with_iv }\n";
+    let sanitizer = encrypting_sanitizer(rules, id_columns(), &secrets(Missing::Refuse))?;
+    let rows = sanitize(
+        &sanitizer,
+        "ids",
+        &ID_NAMES,
+        &[&["1", "'a'", "'b'", "'c'"], &["2", "'a'", "'d'", "'e'"]],
+    )?;
+    assert_eq!(rows[0][1], "NULL", "the glob still nulls the rest");
+    assert!(
+        rows[0][2].len() > 20 && rows[0][3].len() == 18,
+        "the value with its tag, and 12 bytes of IV in base64 and quotes: {rows:?}"
+    );
+    assert_eq!(rows[0][2..], rows[1][2..], "the same in every row");
+    let columns: Vec<String> = sanitizer
+        .assignments("ids")
+        .into_iter()
+        .map(|assignment| assignment.column)
+        .collect();
+    assert_eq!(
+        columns,
+        ["encrypted_ssn", "encrypted_number", "encrypted_number_iv"]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_an_encrypted_rule_whose_columns_cannot_take_it() {
+    let rule = |rest: &str| {
+        format!(
+            "  tables:\n    ids:\n      encrypted_number: {{ encrypted: \"42\", using: with_iv }}\n{rest}"
+        )
+    };
+    let refuse = secrets(Missing::Refuse);
+    let origin = "config sanitize.tables.ids.encrypted_number";
+    let without_iv = vec![number("id"), text("encrypted_number", 255)];
+    assert_eq!(
+        encrypting_error(&rule(""), without_iv, &refuse),
+        format!("{origin}: the encryption `with_iv` writes encrypted_number_iv, which ids lacks")
+    );
+    for other in ["null", "keep"] {
+        assert_eq!(
+            encrypting_error(
+                &rule(&format!("      encrypted_number_iv: {other}\n")),
+                id_columns(),
+                &refuse
+            ),
+            format!(
+                "config sanitize.tables.ids.encrypted_number_iv: ids.encrypted_number_iv is \
+                 written by {origin}, so no other rule may set it"
+            )
+        );
+    }
+    let narrow = vec![
+        text("encrypted_number", 255),
+        text("encrypted_number_iv", 15),
+    ];
+    assert_eq!(
+        encrypting_error(&rule(""), narrow, &refuse),
+        format!(
+            "{origin}: the encrypted value has 16 characters, but ids.encrypted_number_iv holds 15"
+        )
+    );
+    let numeric = vec![text("encrypted_number", 255), number("encrypted_number_iv")];
+    assert_eq!(
+        encrypting_error(&rule(""), numeric, &refuse),
+        format!("{origin}: ids.encrypted_number_iv holds numbers, but an encrypted value is text")
+    );
+}
+
+#[test]
+fn rejects_an_encrypted_column_that_a_reference_follows() {
+    let rules =
+        "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n";
+    let yaml = encrypting(rules).replace(
+        "    limit: all\n",
+        "    limit: all\n  - table: others\n    deps:\n      number_iv: ids.encrypted_number_iv\n",
+    );
+    let error = sanitizer_of(&yaml, id_columns(), &secrets(Missing::Refuse))
+        .expect_err("a reference follows the IV column");
+    assert_eq!(
+        error.to_string(),
+        "config sanitize.tables.ids.encrypted_number: the encryption `with_iv` writes \
+         ids.encrypted_number_iv, which can't be sanitized, because a reference follows it"
+    );
+}
+
+#[test]
+fn an_unset_key_stops_the_run_or_leaves_a_placeholder() -> Result<()> {
+    let rules =
+        "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n";
+    let none = Secrets::default();
+    assert_eq!(
+        encrypting_error(rules, id_columns(), &none),
+        "config sanitize.encryption.with_iv: KEY isn't set"
+    );
+    let short = Secrets::new(
+        BTreeMap::from([("KEY".to_string(), b"hunter2".to_vec())]),
+        Missing::Refuse,
+    );
+    let error = encrypting_error(rules, id_columns(), &short);
+    assert_eq!(
+        error,
+        "config sanitize.encryption.with_iv: KEY holds 7 bytes, but aes-256-gcm needs a key of 32"
+    );
+
+    let placeholder = Secrets::new(BTreeMap::new(), Missing::Placeholder);
+    // The placeholder is longer than the IV column, which only the real value has to fit.
+    let narrow = vec![
+        number("id"),
+        text("encrypted_ssn", 255),
+        text("encrypted_number", 255),
+        text("encrypted_number_iv", 16),
+    ];
+    let plan = plan(&encrypting(rules))?;
+    let keys = Keys::try_new(&plan.sanitize, &placeholder)?;
+    assert_eq!(Vec::from_iter(keys.unset_variables()), ["KEY"]);
+    let sanitizer = encrypting_sanitizer(rules, narrow, &placeholder)?;
+    let rows = sanitize(&sanitizer, "ids", &ID_NAMES, &[&["1", "'a'", "'b'", "'c'"]])?;
+    assert_eq!(
+        rows[0],
+        [
+            "1",
+            "'a'",
+            "'<encrypted with KEY>'",
+            "'<encrypted with KEY>'"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_encryption_no_rule_uses_needs_no_key() -> Result<()> {
+    let rules = "  tables:\n    ids:\n      encrypted_ssn: null\n";
+    let sanitizer = encrypting_sanitizer(rules, id_columns(), &Secrets::default())?;
+    assert_eq!(sanitizer.assignments("ids").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn rejects_two_encrypted_rules_that_write_one_column() -> Result<()> {
+    let rules = "  tables:\n    ids:\n      encrypted_ssn: { encrypted: \"1\", using: with_iv }\n      \
+                 encrypted_number: { encrypted: \"2\", using: with_iv }\n";
+    let yaml = encrypting(rules).replace("\"{column}_iv\"", "\"encrypted_number_iv\"");
+    let error = sanitizer_of(&yaml, id_columns(), &secrets(Missing::Refuse))
+        .expect_err("both rules write encrypted_number_iv");
+    assert_eq!(
+        error.to_string(),
+        "config sanitize.tables.ids.encrypted_number: ids.encrypted_number_iv is already \
+         written by config sanitize.tables.ids.encrypted_ssn"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_an_encryption_that_writes_one_column_twice() {
+    let rules =
+        "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n";
+    let origin = "config sanitize.tables.ids.encrypted_number";
+    for (twin, column) in [
+        ("\"encrypted_number\": \"{iv}\"", "encrypted_number"),
+        ("\"{column}_IV\": \"{iv}\"", "encrypted_number_iv"),
+    ] {
+        let yaml = encrypting(rules).replace(
+            "        \"{column}_iv\": \"{iv}\"\n",
+            &format!("        \"{{column}}_iv\": \"{{iv}}\"\n        {twin}\n"),
+        );
+        let error = sanitizer_of(&yaml, id_columns(), &secrets(Missing::Refuse))
+            .expect_err("one column is written twice");
+        assert_eq!(
+            error.to_string(),
+            format!("{origin}: the encryption `with_iv` writes ids.{column} twice")
+        );
+    }
+}
+
+#[test]
+fn rejects_a_template_that_reads_a_column_an_encrypted_rule_writes() {
+    let rules = "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n      \
+                 encrypted_ssn: { template: \"{encrypted_number_iv}\" }\n";
+    assert_eq!(
+        encrypting_error(rules, id_columns(), &secrets(Missing::Refuse)),
+        "config sanitize.tables.ids.encrypted_ssn: the template uses encrypted_number_iv, which \
+         is sanitized too, so its original value would leak"
+    );
 }

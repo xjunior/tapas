@@ -6,13 +6,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use super::secrets;
 use crate::config::Config;
 use crate::db::{Dialect, Session, Side, Source};
 use crate::interrupt::{self, CtrlC, Interrupt, Interrupted};
 use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
 use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::sanitize::in_place::{Mode, TableWork, groups, script, slicing_key, table_work};
-use crate::sanitize::{Sanitizer, Seed, followed_columns};
+use crate::sanitize::{Keys, Missing, Sanitizer, Seed, followed_columns};
 use crate::sql;
 
 /// What `sanitize_command` did.
@@ -24,6 +25,8 @@ pub struct SanitizeReport {
     pub already_done: Vec<String>,
     /// The SQL that `Mode::DryRun` prints, and nothing in the other modes.
     pub script: Option<String>,
+    /// What the user should know about the SQL, for stderr.
+    pub warnings: Vec<String>,
 }
 
 /// Sanitizes the database at `target` with the rules of `configs`: every table they cover, whole,
@@ -66,6 +69,7 @@ pub async fn sanitize_command(
         dialect,
         work,
         already_done,
+        warnings,
     } = pending;
 
     let mut printed = None;
@@ -109,6 +113,7 @@ pub async fn sanitize_command(
         tables: work.into_iter().map(|table| table.table).collect(),
         already_done,
         script: printed,
+        warnings,
     })
 }
 
@@ -127,6 +132,8 @@ struct Pending {
     work: Vec<TableWork>,
     /// The tables a past run already sanitized.
     already_done: Vec<String>,
+    /// What the user should know about the statements.
+    warnings: Vec<String>,
 }
 
 /// Works out what sanitizing the database at `target` with the rules of `configs` takes, from
@@ -139,6 +146,22 @@ async fn work_out(
     slice_rows: u64,
 ) -> Result<Pending> {
     let config = Config::load_rules(configs)?;
+    // SQL that is only printed or written can be read without the keys.
+    let missing = match mode {
+        Mode::Apply { .. } => Missing::Refuse,
+        Mode::DryRun | Mode::File(_) => Missing::Placeholder,
+    };
+    let keys = Keys::try_new(&config.sanitize, &secrets::read(&config.sanitize, missing))?;
+    // The secret seeds the IVs marked `random`, so a second run with it writes the same bytes.
+    // Only an encrypted rule reads the seed: without one, an empty secret runs as it always did.
+    let seed = match mode {
+        Mode::Apply { secret } => match secret.parse() {
+            Ok(seed) => seed,
+            Err(_) if keys.is_empty() => Seed::random(),
+            Err(_) => bail!("--secret can't be empty: an `encrypted` rule makes its IVs from it"),
+        },
+        Mode::DryRun | Mode::File(_) => Seed::random(),
+    };
     // Read like a source, but it is the target: its errors say so.
     let source = Source::open(Side::Target, target, 1)?;
     let dialect = source.dialect();
@@ -180,8 +203,19 @@ async fn work_out(
         |table| followed.get(table).cloned().unwrap_or_default(),
         &columns,
         dialect,
-        Seed::random(),
+        seed,
+        &keys,
     )?;
+    let warnings = keys
+        .unset_variables()
+        .into_iter()
+        .map(|variable| {
+            format!(
+                "{variable} isn't set: `<encrypted with {variable}>` stands for each value it \
+                 encrypts, so this SQL can't run as written"
+            )
+        })
+        .collect();
 
     let mut session = Session::connect(dialect, target, Purpose::Sanitizing).await?;
     let mut done = BTreeSet::new();
@@ -219,6 +253,7 @@ async fn work_out(
         dialect,
         work,
         already_done,
+        warnings,
     })
 }
 

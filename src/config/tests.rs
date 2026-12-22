@@ -583,7 +583,8 @@ fn rejects_bad_sanitize_rules() {
     for (rules, message) in [
         (
             "email: keepit",
-            "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }` or `{ template: … }`",
+            "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }`, `{ template: … }` or \
+             `{ encrypted: … }`",
         ),
         (
             "email: { fake: e-mail }",
@@ -683,6 +684,45 @@ fn rejects_sanitize_rules_that_clash_across_files() -> Result<()> {
     Ok(())
 }
 
+/// The lines of one encryption, under its name.
+const RECIPE: &str = "      cipher: aes-256-cbc\n      key: { env: KEY }\n      iv: { env: IV }\n      \
+                      encoding: hex\n      write:\n        \"{column}\": \"{ciphertext}\"\n";
+
+#[test]
+fn one_file_holds_the_encryptions_that_every_file_uses() -> Result<()> {
+    let encryption = format!("sanitize:\n  encryption:\n    ssn:\n{RECIPE}");
+    let dir = TempDir::new("sanitize-encryption")?;
+    let shared = dir.write("shared.yml", &encryption)?;
+
+    let users = dir.write(
+        "users.yml",
+        "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n      \
+         ssn: { encrypted: x }\n",
+    )?;
+    let config = Config::load(&[users.clone(), shared.clone()])?;
+    assert_eq!(config.sanitize.encryption["ssn"].file, shared);
+
+    let other = dir.write("other.yml", &encryption)?;
+    let error = Config::load(&[users.clone(), shared.clone(), other.clone()])
+        .expect_err("two files define encryptions");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "sanitize.encryption is in both {shared} and {other}; keep the encryptions in one file"
+        )
+    );
+
+    let error = Config::load(slice::from_ref(&users)).expect_err("no file defines the encryption");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{users} sanitize.tables.users.ssn: an `encrypted` value needs an encryption: add \
+             one under sanitize.encryption"
+        )
+    );
+    Ok(())
+}
+
 #[test]
 fn rejects_when_no_file_has_samplers() -> Result<()> {
     let dir = TempDir::new("all-empty")?;
@@ -769,4 +809,108 @@ fn sanitizing_needs_rules() -> Result<()> {
         format!("no sanitize rules in {path}: add a `sanitize:` section")
     );
     Ok(())
+}
+
+/// A config whose `users.ssn` is `rule`, with the encryptions `names`.
+fn with_rule(rule: &str, names: &[&str]) -> String {
+    let mut yaml = "samplers:\n  - table: users\n    limit: all\nsanitize:\n".to_string();
+    if !names.is_empty() {
+        yaml.push_str("  encryption:\n");
+    }
+    for name in names {
+        yaml.push_str(&format!("    {name}:\n{RECIPE}"));
+    }
+    yaml.push_str(&format!("  tables:\n    users:\n      ssn: {rule}\n"));
+    yaml
+}
+
+#[test]
+fn an_encrypted_rule_uses_the_only_encryption_or_the_one_it_names() -> Result<()> {
+    let config: Config = with_rule("{ encrypted: \"Plain Value\" }", &["ssn"]).parse()?;
+    let rule = &config.sanitize.tables["users"][0];
+    let Replacement::Encrypted(encrypted) = &rule.replacement else {
+        panic!("an encrypted rule, not {:?}", rule.replacement);
+    };
+    assert_eq!(
+        encrypted,
+        &Encrypted {
+            plain: "Plain Value".to_string(),
+            using: None,
+        }
+    );
+    assert_eq!(rule.replacement.to_string(), "encrypted");
+    let (name, _) = config.sanitize.encryption_for(encrypted);
+    assert_eq!(name, "ssn");
+
+    let config: Config = with_rule("{ encrypted: \"42\", using: pii }", &["ssn", "pii"]).parse()?;
+    let Replacement::Encrypted(encrypted) = &config.sanitize.tables["users"][0].replacement else {
+        panic!("an encrypted rule");
+    };
+    assert_eq!(encrypted.plain, "42");
+    let (name, _) = config.sanitize.encryption_for(encrypted);
+    assert_eq!(name, "pii");
+    Ok(())
+}
+
+#[test]
+fn rejects_an_encrypted_rule_whose_encryption_cannot_be_told() {
+    for (rule, names, expected) in [
+        (
+            "{ encrypted: x }",
+            &[][..],
+            "config sanitize.tables.users.ssn: an `encrypted` value needs an encryption: add \
+             one under sanitize.encryption",
+        ),
+        (
+            "{ encrypted: x }",
+            &["ssn", "pii"][..],
+            "config sanitize.tables.users.ssn: say which encryption with `using:`: \
+             sanitize.encryption has `pii`, `ssn`",
+        ),
+        (
+            "{ encrypted: x, using: pi }",
+            &["ssn", "pii"][..],
+            "config sanitize.tables.users.ssn: `using: pi` names no encryption: \
+             sanitize.encryption has `pii`, `ssn`",
+        ),
+        (
+            "{ encrypted: x, using: pii }",
+            &[][..],
+            "config sanitize.tables.users.ssn: `using: pii` names an encryption, but \
+             sanitize.encryption has none",
+        ),
+    ] {
+        let error = with_rule(rule, names)
+            .parse::<Config>()
+            .expect_err(expected);
+        assert_eq!(error.to_string(), expected);
+    }
+    for (rule, expected) in [
+        (
+            "{ encrypted: { fake: email } }",
+            "an encrypted value is `{ encrypted: \"text\" }`, with `using: <encryption>` when \
+             sanitize.encryption has several",
+        ),
+        (
+            "{ encrypted: 1.50 }",
+            "an encrypted value is text: put it in quotes",
+        ),
+        (
+            "{ encrypted: \"\" }",
+            "an encrypted value can't be empty: use `{ value: \"\" }`",
+        ),
+        (
+            "{ encryptd: x }",
+            "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }`, \
+             `{ template: … }` or `{ encrypted: … }`",
+        ),
+    ] {
+        let error = with_rule(rule, &["ssn"])
+            .parse::<Config>()
+            .expect_err(expected);
+        assert!(
+            error.to_string().contains(expected),
+            "{error} should say: {expected}"
+        );
+    }
 }

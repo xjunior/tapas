@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
+use super::Seed;
+use super::encrypt::Keys;
 use super::fake::Fake;
-use crate::config::{Columns, Replacement, Rule, Sampler, TemplatePart};
+use crate::config::{Columns, Encrypted, Replacement, Rule, Sampler, Sanitize, TemplatePart};
 use crate::db::Dialect;
 use crate::schema::{Column, ForeignKey, Holds, TypeFamily};
 use crate::sql::{self, Kind};
@@ -114,18 +116,58 @@ pub fn followed_columns<'a>(
     followed_by(keys.chain(declared))
 }
 
-/// Works out the sanitized columns of `table`, from its `own` rules and the `global` ones.
+/// What `encrypted` rules need: the encryptions, their keys and the seed IVs start from.
+pub(super) struct Encrypting<'a> {
+    /// The rules, which name the encryptions.
+    pub(super) sanitize: &'a Sanitize,
+    /// The key of each encryption a rule uses.
+    pub(super) keys: &'a Keys<'a>,
+    /// Where `random` IVs start from.
+    pub(super) seed: Seed,
+}
+
+/// A table whose rules are being resolved.
+#[derive(Clone, Copy)]
+pub(super) struct Resolving<'a> {
+    pub(super) dialect: Dialect,
+    /// The table's name.
+    pub(super) table: &'a str,
+    /// The table's own rules.
+    pub(super) own: &'a [Rule],
+    /// The rules for every table.
+    pub(super) global: &'a [Rule],
+    /// The columns of the table that a reference follows.
+    pub(super) references: &'a BTreeSet<&'a str>,
+    /// The table's columns.
+    pub(super) columns: &'a [Column],
+}
+
+/// Works out the sanitized columns of a table, from its own rules and the global ones.
 pub(super) fn resolve(
-    dialect: Dialect,
-    table: &str,
-    own: &[Rule],
-    global: &[Rule],
-    references: &BTreeSet<&str>,
-    columns: &[Column],
+    resolving: Resolving<'_>,
+    encrypting: &Encrypting<'_>,
 ) -> Result<Vec<Sanitized>> {
+    let Resolving {
+        dialect,
+        table,
+        own,
+        global,
+        references,
+        columns,
+    } = resolving;
     check_named_columns(table, own, columns)?;
     let chosen = choose(table, own, global, references, columns)?;
+    let chosen = without_written_columns(resolving, encrypting, chosen);
     let mut sanitized = Vec::with_capacity(chosen.len());
+    // Every column a rule changes, the ones an encrypted rule writes besides its own included:
+    // a template that read one would put its original value back.
+    let mut changed: Vec<String> = Vec::with_capacity(chosen.len());
+    for column in &chosen {
+        changed.push(column.column.name.clone());
+        changed.extend(written_names(encrypting, column));
+    }
+    // The columns an encrypted rule writes besides its own, and the rule that does.
+    let mut written: BTreeMap<String, &str> = BTreeMap::new();
     for column in &chosen {
         let action = match &column.rule.replacement {
             Replacement::Keep => continue,
@@ -133,7 +175,25 @@ pub(super) fn resolve(
             Replacement::Value(text) => value(dialect, table, column, text)?,
             Replacement::Fake(fake) => fake_of(table, column, *fake)?,
             Replacement::Template(template) => {
-                template_of(dialect, table, column, &template.parts, &chosen, columns)?
+                template_of(dialect, table, column, &template.parts, &changed, columns)?
+            }
+            Replacement::Encrypted(encrypted) => {
+                let all = encrypted_columns(resolving, encrypting, column, encrypted)?;
+                for other in all
+                    .iter()
+                    .filter(|other| other.column != column.column.name)
+                {
+                    let name = other.column.to_lowercase();
+                    if let Some(first) = written.insert(name, &column.origin) {
+                        bail!(
+                            "{}: {table}.{} is already written by {first}",
+                            column.origin,
+                            other.column
+                        );
+                    }
+                }
+                sanitized.extend(all);
+                continue;
             }
         };
         sanitized.push(Sanitized {
@@ -142,6 +202,142 @@ pub(super) fn resolve(
             max_chars: column.column.max_chars,
             family: column.column.family,
             data_type: column.column.data_type.clone(),
+        });
+    }
+    Ok(sanitized)
+}
+
+/// Returns the names of the columns `chosen`'s rule writes, when it is an `encrypted` one.
+fn written_names(encrypting: &Encrypting<'_>, chosen: &Chosen<'_>) -> Vec<String> {
+    let Replacement::Encrypted(encrypted) = &chosen.rule.replacement else {
+        return Vec::new();
+    };
+    let (_, encryption) = encrypting.sanitize.encryption_for(encrypted);
+    encryption
+        .write
+        .iter()
+        .map(|column| column.name_for(&chosen.column.name))
+        .collect()
+}
+
+/// Leaves out of `chosen` the columns that an `encrypted` rule on another column writes, such
+/// as its `_iv`, when only a glob chose them: the column belongs to that rule. One that a rule
+/// names is refused later, by [`encrypted_columns`].
+fn without_written_columns<'a>(
+    resolving: Resolving<'_>,
+    encrypting: &Encrypting<'_>,
+    chosen: Vec<Chosen<'a>>,
+) -> Vec<Chosen<'a>> {
+    let mut written: Vec<String> = Vec::new();
+    for column in &chosen {
+        let names = written_names(encrypting, column);
+        written.extend(
+            names
+                .into_iter()
+                .filter(|name| !name.eq_ignore_ascii_case(&column.column.name))
+                // A column the table lacks is refused later, and matches nothing here.
+                .filter(|name| named(resolving.columns, name).is_some()),
+        );
+    }
+    chosen
+        .into_iter()
+        .filter(|column| {
+            column.rule.pattern.is_exact()
+                || !written
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&column.column.name))
+        })
+        .collect()
+}
+
+/// Returns the column of `columns` named `name`, ignoring case.
+fn named<'a>(columns: &'a [Column], name: &str) -> Option<&'a Column> {
+    columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(name))
+}
+
+/// Returns every column the `encrypted` rule of `chosen` writes, with its literal. Fails when
+/// the table lacks one, another rule names one, a reference follows one, or one can't hold what
+/// is written there.
+fn encrypted_columns(
+    resolving: Resolving<'_>,
+    encrypting: &Encrypting<'_>,
+    chosen: &Chosen<'_>,
+    encrypted: &Encrypted,
+) -> Result<Vec<Sanitized>> {
+    let Resolving {
+        dialect,
+        table,
+        own,
+        global,
+        references,
+        columns,
+    } = resolving;
+    let origin = &chosen.origin;
+    let (name, encryption) = encrypting.sanitize.encryption_for(encrypted);
+    let keyed = encrypting.keys.of(name);
+    let texts = keyed.written(&encrypted.plain, encrypting.seed);
+    let mut sanitized = Vec::with_capacity(texts.len());
+    for (written, text) in encryption.write.iter().zip(texts) {
+        let wanted = written.name_for(&chosen.column.name);
+        let Some(column) = named(columns, &wanted) else {
+            bail!("{origin}: the encryption `{name}` writes {wanted}, which {table} lacks");
+        };
+        let column_name = &column.name;
+        if sanitized
+            .iter()
+            .any(|other: &Sanitized| &other.column == column_name)
+        {
+            bail!("{origin}: the encryption `{name}` writes {table}.{column_name} twice");
+        }
+        if column.name != chosen.column.name {
+            if let Some((rule, other)) = pick(table, column_name, own, global)?
+                && rule.pattern.is_exact()
+            {
+                bail!(
+                    "{other}: {table}.{column_name} is written by {origin}, so no other rule \
+                     may set it"
+                );
+            }
+            if references
+                .iter()
+                .any(|reference| reference.eq_ignore_ascii_case(column_name))
+            {
+                bail!(
+                    "{origin}: the encryption `{name}` writes {table}.{column_name}, which \
+                     can't be sanitized, because a reference follows it"
+                );
+            }
+        }
+        match column.family.holds() {
+            Holds::Numbers | Holds::NumberAsBits => {
+                bail!(
+                    "{origin}: {table}.{column_name} holds numbers, but an encrypted value is text"
+                );
+            }
+            Holds::Bits => {
+                bail!("{origin}: {table}.{column_name} holds bits, but an encrypted value is text");
+            }
+            Holds::Other => {}
+        }
+        let length = text.chars().count();
+        // A placeholder stands for a value whose length only its key can tell.
+        if let Some(max) = column.max_chars
+            && keyed.unset().is_none()
+            && length > max
+        {
+            bail!(
+                "{origin}: the encrypted value has {length} characters, but \
+                 {table}.{column_name} holds {max}"
+            );
+        }
+        sanitized.push(Sanitized {
+            column: column.name.clone(),
+            action: Action::Literal(sql::literal(dialect, Kind::Text, Some(text.as_bytes()))),
+            max_chars: column.max_chars,
+            family: column.family,
+            data_type: column.data_type.clone(),
         });
     }
     Ok(sanitized)
@@ -164,7 +360,7 @@ fn check_named_columns(table: &str, own: &[Rule], columns: &[Column]) -> Result<
         {
             bail!(
                 "{}: {table} has no column {}",
-                origin(rule, Some(table)),
+                rule.origin(Some(table)),
                 rule.pattern
             );
         }
@@ -191,7 +387,8 @@ fn choose<'a>(
             Replacement::Null
             | Replacement::Value(_)
             | Replacement::Fake(_)
-            | Replacement::Template(_) => {}
+            | Replacement::Template(_)
+            | Replacement::Encrypted(_) => {}
         }
         if references
             .iter()
@@ -299,7 +496,7 @@ fn template_of(
     table: &str,
     chosen: &Chosen<'_>,
     parts: &[TemplatePart],
-    all: &[Chosen<'_>],
+    changed: &[String],
     columns: &[Column],
 ) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
@@ -326,7 +523,10 @@ fn template_of(
                 else {
                     bail!("{origin}: the template uses {wanted}, which {table} lacks");
                 };
-                if all.iter().any(|other| other.column.name == found.name) {
+                if changed
+                    .iter()
+                    .any(|other| other.eq_ignore_ascii_case(&found.name))
+                {
                     bail!(
                         "{origin}: the template uses {wanted}, which is sanitized too, so its \
                          original value would leak"
@@ -352,7 +552,7 @@ fn pick<'rules>(
     let glob = |rule: &&Rule| !rule.pattern.is_exact() && rule.pattern.matches(column);
 
     if let Some(rule) = own.iter().find(exact) {
-        return Ok(Some((rule, origin(rule, Some(table)))));
+        return Ok(Some((rule, rule.origin(Some(table)))));
     }
     let mut globs = own.iter().filter(glob);
     if let Some(first) = globs.next() {
@@ -366,22 +566,13 @@ fn pick<'rules>(
                 other.file
             );
         }
-        return Ok(Some((first, origin(first, Some(table)))));
+        return Ok(Some((first, first.origin(Some(table)))));
     }
     let rule = global
         .iter()
         .find(exact)
         .or_else(|| global.iter().find(glob));
-    Ok(rule.map(|rule| (rule, origin(rule, None))))
-}
-
-/// Says where a rule is defined: `shop.yml sanitize.tables.users.email`.
-#[must_use]
-fn origin(rule: &Rule, table: Option<&str>) -> String {
-    match table {
-        Some(table) => format!("{} sanitize.tables.{table}.{}", rule.file, rule.pattern),
-        None => format!("{} sanitize.columns.{}", rule.file, rule.pattern),
-    }
+    Ok(rule.map(|rule| (rule, rule.origin(None))))
 }
 
 #[cfg(test)]

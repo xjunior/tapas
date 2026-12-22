@@ -6,6 +6,7 @@ mod plan;
 mod prepared;
 mod run;
 mod sanitize;
+mod secrets;
 mod validate;
 
 pub use dispatch::dispatch;
