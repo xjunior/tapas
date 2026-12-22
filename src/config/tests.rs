@@ -845,7 +845,7 @@ fn an_encrypted_rule_uses_the_only_encryption_or_the_one_it_names() -> Result<()
         .map_err(anyhow::Error::msg)?;
     assert_eq!(name, "ssn");
 
-    let config: Config = with_rule("{ encrypted: 42, using: pii }", &["ssn", "pii"]).parse()?;
+    let config: Config = with_rule("{ encrypted: \"42\", using: pii }", &["ssn", "pii"]).parse()?;
     let Replacement::Encrypted(encrypted) = &config.sanitize.tables["users"][0].replacement else {
         panic!("an encrypted rule");
     };
@@ -896,6 +896,10 @@ fn rejects_an_encrypted_rule_whose_encryption_cannot_be_told() {
             "{ encrypted: { fake: email } }",
             "an encrypted value is `{ encrypted: \"text\" }`, with `using: <encryption>` when \
              sanitize.encryption has several",
+        ),
+        (
+            "{ encrypted: 1.50 }",
+            "an encrypted value is text: put it in quotes",
         ),
         (
             "{ encrypted: \"\" }",

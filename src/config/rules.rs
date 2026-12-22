@@ -296,7 +296,10 @@ impl TryFrom<Mapping> for Encrypted {
         for (key, value) in mapping {
             match (key.as_str(), value) {
                 (Some("encrypted"), Value::String(text)) => plain = Some(text),
-                (Some("encrypted"), Value::Number(number)) => plain = Some(number.to_string()),
+                // A number would be encrypted as YAML reads it, `1.5` for `1.50`, not as written.
+                (Some("encrypted"), Value::Number(_)) => {
+                    return Err("an encrypted value is text: put it in quotes".to_string());
+                }
                 (Some("using"), Value::String(name)) => using = Some(name),
                 _ => return Err(EXPECTED.to_string()),
             }

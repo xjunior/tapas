@@ -72,6 +72,20 @@ impl Encryption {
                     .to_string(),
             );
         }
+        // An IV that differs from value to value is in no config: a reader needs it written.
+        let iv_per_value = match &secret {
+            KeyAndIv::Separate { iv, .. } => match iv {
+                IvSource::Random | IvSource::HmacSha256 => true,
+                IvSource::Env(_) => false,
+            },
+            KeyAndIv::Derived(_) => false,
+        };
+        if iv_per_value && !uses(Part::Iv) {
+            return Err(
+                "each value gets an IV of its own, which no reader can do without: write `{iv}`"
+                    .to_string(),
+            );
+        }
         let tagged = uses(Part::Tag) || uses(Part::CiphertextAndTag);
         match cipher {
             Cipher::Aes256Gcm if !tagged => {
@@ -407,7 +421,7 @@ write:
 
     #[test]
     fn rejects_a_recipe_that_cannot_work() {
-        let cases: [(&str, &str, &str); 13] = [
+        let cases: [(&str, &str, &str); 16] = [
             (
                 "key: { env: TAPAS_KEY }\n",
                 "",
@@ -463,6 +477,21 @@ write:
                 "{ p: \"{ciphertext+tag}\", n: 1 }",
                 "a value of `write` is text, or a mapping of text, which is written as a JSON \
                  object",
+            ),
+            (
+                "\"{column}_iv\": \"{iv}\"",
+                "\"{column}_iv\": \"v1\"",
+                "each value gets an IV of its own, which no reader can do without: write `{iv}`",
+            ),
+            (
+                "key: { env: TAPAS_KEY }",
+                "key: { env: \"\" }",
+                "`env` needs the name of a variable",
+            ),
+            (
+                "iv: random",
+                "iv: { env: \" \" }",
+                "`env` needs the name of a variable",
             ),
             (
                 "\"{column}\": \"{ciphertext+tag}\"",

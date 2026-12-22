@@ -55,7 +55,16 @@ struct EnvFile {
 
 /// Reads `{ env: NAME }` as the variable's name.
 pub(super) fn env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    EnvFile::deserialize(deserializer).map(|file| file.env)
+    let file = EnvFile::deserialize(deserializer)?;
+    variable(file.env).map_err(de::Error::custom)
+}
+
+/// Returns `name`, the name of an environment variable, unless it is blank.
+fn variable(name: String) -> Result<String, String> {
+    if name.trim().is_empty() {
+        return Err("`env` needs the name of a variable".to_string());
+    }
+    Ok(name)
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,7 +79,7 @@ impl TryFrom<KeyFile> for KeySource {
 
     fn try_from(key: KeyFile) -> Result<Self, Self::Error> {
         match (key.env, key.pbkdf2) {
-            (Some(name), None) => Ok(Self::Env(name)),
+            (Some(name), None) => variable(name).map(Self::Env),
             (None, Some(derived)) => Ok(Self::Pbkdf2(derived)),
             (Some(_), Some(_)) | (None, None) => {
                 Err("`key` is `{ env: NAME }` or `{ pbkdf2: … }`".to_string())
@@ -89,7 +98,7 @@ impl TryFrom<Value> for IvSource {
             Value::String(word) if word == "hmac-sha256" => Ok(Self::HmacSha256),
             Value::Mapping(mapping) if mapping.len() == 1 => match mapping.into_iter().next() {
                 Some((Value::String(key), Value::String(name))) if key == "env" => {
-                    Ok(Self::Env(name))
+                    variable(name).map(Self::Env)
                 }
                 Some(_) | None => Err(EXPECTED.to_string()),
             },
