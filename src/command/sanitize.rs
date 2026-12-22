@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use super::secrets;
 use crate::config::Config;
@@ -13,7 +13,7 @@ use crate::interrupt::{self, CtrlC, Interrupt, Interrupted};
 use crate::output::{self, Encoding, Outcome, PartialFile, Transaction};
 use crate::report::{self, Kept, NoTables, Note, Purpose, SanitizeProgress, Step};
 use crate::sanitize::in_place::{Mode, TableWork, groups, script, slicing_key, table_work};
-use crate::sanitize::{Missing, Sanitizer, Seed, followed_columns};
+use crate::sanitize::{Keys, Missing, Sanitizer, Seed, followed_columns};
 use crate::sql;
 
 /// What `sanitize_command` did.
@@ -146,6 +146,18 @@ async fn work_out(
     slice_rows: u64,
 ) -> Result<Pending> {
     let config = Config::load_rules(configs)?;
+    // SQL that is only printed or written can be read without the keys. The secret seeds the
+    // IVs marked `random`, so a second run with it writes the same bytes.
+    let (seed, missing) = match mode {
+        Mode::Apply { secret } => {
+            let seed: Seed = secret
+                .parse()
+                .map_err(|_| anyhow!("--secret can't be empty"))?;
+            (seed, Missing::Refuse)
+        }
+        Mode::DryRun | Mode::File(_) => (Seed::random(), Missing::Placeholder),
+    };
+    let keys = Keys::try_new(&config.sanitize, &secrets::read(&config.sanitize, missing))?;
     // Read like a source, but it is the target: its errors say so.
     let source = Source::open(Side::Target, target, 1)?;
     let dialect = source.dialect();
@@ -181,15 +193,6 @@ async fn work_out(
         }
     }
     let followed = followed_columns(&config.samplers, &schema.foreign_keys);
-    // SQL that is only printed or written can be read without the keys. The secret seeds the
-    // IVs marked `random`, so a second run with it writes the same bytes.
-    let (seed, missing) = match mode {
-        Mode::Apply { secret } => (
-            secret.parse().unwrap_or_else(|_| Seed::random()),
-            Missing::Refuse,
-        ),
-        Mode::DryRun | Mode::File(_) => (Seed::random(), Missing::Placeholder),
-    };
     let sanitizer = Sanitizer::try_new_for(
         &config.sanitize,
         names.iter().copied(),
@@ -197,11 +200,11 @@ async fn work_out(
         &columns,
         dialect,
         seed,
-        &secrets::read(&config.sanitize, missing),
+        &keys,
     )?;
-    let warnings = sanitizer
+    let warnings = keys
         .unset_variables()
-        .iter()
+        .into_iter()
         .map(|variable| {
             format!(
                 "{variable} isn't set: `<encrypted with {variable}>` stands for each value it \

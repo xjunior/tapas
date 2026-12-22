@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, bail};
 
 use super::Seed;
-use super::encrypt::Keyed;
+use super::encrypt::Keys;
 use super::fake::Fake;
 use crate::config::{Columns, Encrypted, Replacement, Rule, Sampler, Sanitize, TemplatePart};
 use crate::db::Dialect;
@@ -120,8 +120,8 @@ pub fn followed_columns<'a>(
 pub(super) struct Encrypting<'a> {
     /// The rules, which name the encryptions.
     pub(super) sanitize: &'a Sanitize,
-    /// Each encryption a rule uses, by name, with its key.
-    pub(super) keyed: &'a BTreeMap<&'a str, Keyed<'a>>,
+    /// The key of each encryption a rule uses.
+    pub(super) keys: &'a Keys<'a>,
     /// Where `random` IVs start from.
     pub(super) seed: Seed,
 }
@@ -269,10 +269,7 @@ fn encrypted_columns(
     } = resolving;
     let origin = &chosen.origin;
     let (name, encryption) = encrypting.sanitize.encryption_for(encrypted);
-    let keyed = encrypting
-        .keyed
-        .get(name)
-        .expect("every encryption a rule uses has its key worked out");
+    let keyed = encrypting.keys.of(name);
     let texts = keyed.written(&encrypted.plain, encrypting.seed);
     let mut sanitized = Vec::with_capacity(texts.len());
     for (written, text) in encryption.write.iter().zip(texts) {

@@ -1,11 +1,12 @@
 //! Encrypts the value of an `encrypted` rule, as its encryption says. Runs once per rule, when
 //! the sanitizer is built: the outcome is a literal like any other. Nothing here decrypts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Formatter, Write};
 use std::num::NonZeroU32;
 
 use aes::Aes256;
+use anyhow::{Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cbc::cipher::block_padding::Pkcs7;
@@ -16,7 +17,7 @@ use ring::{aead, hmac, pbkdf2};
 use super::Seed;
 use crate::config::{
     Cipher, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeyAndIv, KeySource, Part, Pbkdf2,
-    Pbkdf2Digest, TextEncoding, Written,
+    Pbkdf2Digest, Replacement, Sanitize, TextEncoding, Written,
 };
 
 /// The values of the environment variables that encryptions read, and what to do without one.
@@ -54,6 +55,59 @@ pub enum Missing {
     /// Writes a placeholder that names the variable where the encrypted value would go, for SQL
     /// that is only read.
     Placeholder,
+}
+
+/// The key of each encryption that a rule uses, by the encryption's name.
+#[derive(Default)]
+pub struct Keys<'a> {
+    keyed: BTreeMap<&'a str, Keyed<'a>>,
+}
+
+impl<'a> Keys<'a> {
+    /// Works out the key of each encryption that a rule of `rules` uses, once each, since
+    /// deriving one can take thousands of digests. An encryption no rule uses needs no key.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a variable isn't set, unless `secrets` say a placeholder will do, or holds a
+    /// key or an IV of the wrong length. The error names the variable, never what it holds.
+    pub fn try_new(rules: &'a Sanitize, secrets: &Secrets) -> Result<Self> {
+        let mut keyed = BTreeMap::new();
+        let all = rules.columns.iter().chain(rules.tables.values().flatten());
+        for rule in all {
+            let Replacement::Encrypted(encrypted) = &rule.replacement else {
+                continue;
+            };
+            let (name, encryption) = rules.encryption_for(encrypted);
+            if keyed.contains_key(name) {
+                continue;
+            }
+            let found = Keyed::try_new(name, encryption, secrets).map_err(|error| {
+                anyhow!("{} sanitize.encryption.{name}: {error}", encryption.file)
+            })?;
+            keyed.insert(name, found);
+        }
+        Ok(Self { keyed })
+    }
+
+    /// Returns the variables an encryption needs that aren't set, each once. A placeholder
+    /// that names the variable stands for each value they would encrypt, so the SQL can't run
+    /// as written.
+    #[must_use]
+    pub fn unset_variables(&self) -> BTreeSet<&'a str> {
+        self.keyed.values().filter_map(Keyed::unset).collect()
+    }
+
+    /// Returns the key of the encryption named `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no rule uses that encryption, so `try_new` worked out no key for it.
+    pub(super) fn of(&self, name: &str) -> &Keyed<'a> {
+        self.keyed
+            .get(name)
+            .expect("every encryption a rule uses has its key worked out")
+    }
 }
 
 /// An encryption with its key, unless a variable it needs isn't set and a placeholder will do.

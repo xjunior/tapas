@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 
-use super::encrypt::{Keyed, Secrets};
+use super::encrypt::Keys;
 use super::rules::{Encrypting, Resolving, Sanitized, resolve};
 use super::seed::Seed;
-use crate::config::{Replacement, Rule, Sanitize};
+use crate::config::{Rule, Sanitize};
 use crate::db::Dialect;
 use crate::plan::Plan;
 use crate::schema::Column;
@@ -28,9 +28,6 @@ pub struct Sanitizer {
     pub(super) seed: Seed,
     pub(super) dialect: Dialect,
     pub(super) tables: BTreeMap<String, Vec<Sanitized>>,
-    /// The variables an encryption needs that aren't set, where a placeholder stands for the
-    /// encrypted value.
-    pub(super) unset: Vec<String>,
 }
 
 impl Default for Sanitizer {
@@ -40,7 +37,6 @@ impl Default for Sanitizer {
             seed: Seed(0),
             dialect: Dialect::default(),
             tables: BTreeMap::new(),
-            unset: Vec::new(),
         }
     }
 }
@@ -48,14 +44,14 @@ impl Default for Sanitizer {
 impl Sanitizer {
     /// Works out what the plan's rules do to each of its tables, given the source's `columns`
     /// per table and the `dialect` it speaks. Fails on a rule that names a column the table
-    /// lacks, would break a reference, or writes something the column can't hold, and on an
-    /// encryption whose key `secrets` lacks or holds at the wrong length.
+    /// lacks, would break a reference, or writes something the column can't hold. `keys` holds
+    /// the key of each encryption the rules use.
     pub fn try_new(
         plan: &Plan,
         columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
-        secrets: &Secrets,
+        keys: &Keys<'_>,
     ) -> Result<Self> {
         let tables = plan.tables.keys().map(String::as_str);
         Self::try_new_for(
@@ -65,7 +61,7 @@ impl Sanitizer {
             columns,
             dialect,
             seed,
-            secrets,
+            keys,
         )
     }
 
@@ -78,12 +74,11 @@ impl Sanitizer {
         columns: &BTreeMap<String, Vec<Column>>,
         dialect: Dialect,
         seed: Seed,
-        secrets: &Secrets,
+        keys: &Keys<'_>,
     ) -> Result<Self> {
-        let keyed = keyed(rules, secrets)?;
         let encrypting = Encrypting {
             sanitize: rules,
-            keyed: &keyed,
+            keys,
             seed,
         };
         let mut sanitized_tables = BTreeMap::new();
@@ -114,24 +109,11 @@ impl Sanitizer {
                 sanitized_tables.insert(table.to_string(), sanitized);
             }
         }
-        let unset = keyed
-            .values()
-            .filter_map(Keyed::unset)
-            .map(str::to_string)
-            .collect();
         Ok(Self {
             seed,
             dialect,
             tables: sanitized_tables,
-            unset,
         })
-    }
-
-    /// Returns the variables an encryption needs that aren't set. A placeholder that names
-    /// the variable stands for each value they would encrypt, so the SQL can't run as written.
-    #[must_use]
-    pub fn unset_variables(&self) -> &[String] {
-        &self.unset
     }
 
     /// Returns the tables that have a sanitized column, in name order.
@@ -153,24 +135,4 @@ impl Sanitizer {
             })
             .collect()
     }
-}
-
-/// Works out the key of each encryption that a rule of `rules` uses, by name: once each, since
-/// deriving one can take thousands of digests.
-fn keyed<'a>(rules: &'a Sanitize, secrets: &Secrets) -> Result<BTreeMap<&'a str, Keyed<'a>>> {
-    let mut keyed = BTreeMap::new();
-    let all = rules.columns.iter().chain(rules.tables.values().flatten());
-    for rule in all {
-        let Replacement::Encrypted(encrypted) = &rule.replacement else {
-            continue;
-        };
-        let (name, encryption) = rules.encryption_for(encrypted);
-        if keyed.contains_key(name) {
-            continue;
-        }
-        let found = Keyed::try_new(name, encryption, secrets)
-            .map_err(|error| anyhow!("{} sanitize.encryption.{name}: {error}", encryption.file))?;
-        keyed.insert(name, found);
-    }
-    Ok(keyed)
 }

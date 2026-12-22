@@ -24,17 +24,23 @@ use crate::progress::board::Board;
 use crate::progress::heartbeat::Progress as Counters;
 use crate::progress::run_report::RunReport;
 use crate::report::{self, Kept, Note, Step, TwoFailures};
-use crate::sanitize::{Missing, Sanitizer, Seed};
+use crate::sanitize::{Keys, Missing, Sanitizer, Seed};
 use crate::tui::Tui;
 
 /// Checks what a run is asked to do before it reads a row or opens its output: the plan's
-/// `since`, the URLs, and what `options` need. Returns the source's dialect.
+/// `since`, the URLs, what `options` need, and the keys of the encryptions its rules use, read
+/// from the environment. Returns the source's dialect and those keys.
 ///
 /// It guards the target, which is why [`run`] and its siblings check, and not only the command
 /// line: whatever calls them can't write into the source, into a database of another kind, or
 /// with fakes a re-run would change. A target that is the source under another name passes here:
 /// only the servers can tell, so the output asks them as it opens, before it writes.
-fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> Result<Dialect> {
+fn check<'plan>(
+    plan: &'plan Plan,
+    source_url: &str,
+    output: &Output,
+    options: &Options,
+) -> Result<(Dialect, Keys<'plan>)> {
     plan.check_since()?;
     let dialect = dialect_of(source_url, Side::Source)?;
     if let Output::Database(target_url) = output {
@@ -57,7 +63,11 @@ fn check(plan: &Plan, source_url: &str, output: &Output, options: &Options) -> R
             );
         }
     }
-    Ok(dialect)
+    let keys = Keys::try_new(
+        &plan.sanitize,
+        &secrets::read(&plan.sanitize, Missing::Refuse),
+    )?;
+    Ok((dialect, keys))
 }
 
 /// Extracts the sample `plan` describes from `source_url` into `output`, a SQL file or a target
@@ -147,10 +157,10 @@ async fn run_on(
     options: Options,
     progress: Progress,
 ) -> Result<BTreeMap<String, u64>> {
-    let (source, dialect) =
+    let (source, dialect, keys) =
         start_source(&plan, source_url, opened, connections, output, &options).await?;
     // Checked before the output opens, so a bad rule leaves nothing behind.
-    let sanitizer = match sanitizer(&plan, &source, options.sanitize_seed).await {
+    let sanitizer = match sanitizer(&plan, &source, options.sanitize_seed, &keys).await {
         Ok(sanitizer) => sanitizer,
         Err(error) => {
             source.disconnect().await;
@@ -284,17 +294,17 @@ async fn run_on(
 
 /// Checks the run, then takes the source the command `opened`, or opens the one at `source_url`
 /// with at most `connections` connections. A refused run closes the source it was given. Returns
-/// the source and its dialect.
-async fn start_source(
-    plan: &Plan,
+/// the source, its dialect and the keys of the plan's encryptions.
+async fn start_source<'plan>(
+    plan: &'plan Plan,
     source_url: &str,
     opened: Option<Source>,
     connections: usize,
     output: &Output,
     options: &Options,
-) -> Result<(Source, Dialect)> {
-    let dialect = match check(plan, source_url, output, options) {
-        Ok(dialect) => dialect,
+) -> Result<(Source, Dialect, Keys<'plan>)> {
+    let (dialect, keys) = match check(plan, source_url, output, options) {
+        Ok(checked) => checked,
         Err(error) => {
             if let Some(source) = opened {
                 source.disconnect().await;
@@ -306,7 +316,7 @@ async fn start_source(
         Some(source) => source,
         None => Source::open(Side::Source, source_url, connections)?,
     };
-    Ok((source, dialect))
+    Ok((source, dialect, keys))
 }
 
 /// Starts the live progress screen on `board` when `progress` asks for it, titled with where the
@@ -567,7 +577,12 @@ pub async fn run_command(
 
 /// Works out what the plan's sanitize rules do to each table, from the source's columns. Reads
 /// them in one query, and only when there are rules.
-async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<Sanitizer> {
+async fn sanitizer(
+    plan: &Plan,
+    source: &Source,
+    seed: Option<Seed>,
+    keys: &Keys<'_>,
+) -> Result<Sanitizer> {
     if plan.sanitize.is_empty() {
         return Ok(Sanitizer::default());
     }
@@ -582,7 +597,7 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
         &columns,
         source.dialect(),
         seed.unwrap_or_else(Seed::random),
-        &secrets::read(&plan.sanitize, Missing::Refuse),
+        keys,
     )
 }
 

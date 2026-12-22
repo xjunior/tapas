@@ -745,6 +745,92 @@ fn sanitize_yes_refuses_to_run_without_a_secret() {
     assert!(stderr.contains("--secret <SECRET>"), "{stderr}");
 }
 
+/// A config whose one rule encrypts under a key in `TAPAS_TEST_UNSET_KEY`, written where a
+/// command can read it. Returns its path.
+fn encrypting_config(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("tapas-cli-{name}-{}.yml", std::process::id()));
+    let config = r#"
+foreign_keys: false
+samplers:
+  - table: users
+    limit: all
+sanitize:
+  encryption:
+    ssn:
+      cipher: aes-256-cbc
+      key: { env: TAPAS_TEST_UNSET_KEY }
+      iv: { env: TAPAS_TEST_UNSET_IV }
+      encoding: hex
+      write:
+        "{column}": "{ciphertext}"
+  tables:
+    users:
+      ssn: { encrypted: "000-00-0000" }
+"#;
+    std::fs::write(&path, config).expect("the config is written");
+    path.display().to_string()
+}
+
+#[test]
+fn an_unset_encryption_key_is_refused_before_anything_connects() {
+    // Nothing listens on these ports, so a refused connection would mean tapas got past the
+    // check.
+    let config = encrypting_config("unset-key");
+    let run = [
+        config.as_str(),
+        "--source",
+        "mysql://127.0.0.1:1/shop",
+        "--target",
+        "mysql://127.0.0.1:2/shop",
+    ];
+    let sanitize = [
+        "sanitize",
+        config.as_str(),
+        "--target",
+        "mysql://127.0.0.1:1/shop",
+        "--yes",
+        "--secret",
+        "s3cret",
+    ];
+    for args in [&run[..], &sanitize[..]] {
+        let output = tapas_command()
+            .args(args)
+            .env_remove("TAPAS_TEST_UNSET_KEY")
+            .env_remove("TAPAS_TEST_UNSET_IV")
+            .output()
+            .expect("the tapas binary runs");
+        assert!(!output.status.success(), "{args:?} needs the key");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "{config} sanitize.encryption.ssn: TAPAS_TEST_UNSET_KEY isn't set"
+            )),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("refused"), "{stderr}");
+    }
+    std::fs::remove_file(&config).expect("the config is removed");
+}
+
+#[test]
+fn sanitize_yes_refuses_an_empty_secret_before_it_connects() {
+    let config = encrypting_config("empty-secret");
+    let output = tapas(&[
+        "sanitize",
+        &config,
+        "--target",
+        "mysql://127.0.0.1:1/shop",
+        "--yes",
+        "--secret",
+        "",
+    ]);
+    std::fs::remove_file(&config).expect("the config is removed");
+    assert!(!output.status.success(), "an empty secret is refused");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--secret can't be empty"), "{stderr}");
+    assert!(!stderr.contains("refused"), "{stderr}");
+}
+
 #[test]
 fn a_refused_connection_is_reported_once() {
     // Nothing listens on port 1.

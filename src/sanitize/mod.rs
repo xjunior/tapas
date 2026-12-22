@@ -13,7 +13,7 @@ mod seed;
 mod tests;
 mod values;
 
-pub use self::encrypt::{Missing, Secrets};
+pub use self::encrypt::{Keys, Missing, Secrets};
 pub(crate) use self::rules::{Action, Piece, Sanitized};
 pub use self::rules::{ReferenceEnd, followed_by, followed_columns};
 pub use self::sanitizer::{Assignment, Sanitizer};
