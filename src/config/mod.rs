@@ -14,7 +14,8 @@ mod written;
 
 pub use columns::{ColumnRef, Columns};
 pub use encryption::{
-    Cipher, Encoding, Encryption, EvpBytesToKey, IvSource, KeySource, Pbkdf2, Pbkdf2Digest, Secret,
+    Cipher, Encoding, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeySource, Pbkdf2,
+    Pbkdf2Digest, Secret,
 };
 pub use load::Config;
 pub use rules::{Encrypted, Replacement, Rule, Sanitize, TemplatePart};

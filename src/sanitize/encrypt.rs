@@ -16,8 +16,8 @@ use xxhash_rust::xxh3;
 
 use super::Seed;
 use crate::config::{
-    Cipher, Encoding, Encryption, EvpBytesToKey, IvSource, KeySource, Part, Pbkdf2, Pbkdf2Digest,
-    Secret, Written,
+    Cipher, Encoding, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeySource, Part, Pbkdf2,
+    Pbkdf2Digest, Secret, Written,
 };
 
 /// The values of the environment variables that encryptions read, and what to do without one.
@@ -227,7 +227,7 @@ fn derive_key(derived: &Pbkdf2, password: &[u8], salt: &[u8]) -> [u8; Cipher::KE
 }
 
 /// Derives a key and an IV of `iv_len` bytes from one password, as OpenSSL's `EVP_BytesToKey`
-/// does with MD5 and no salt: each block is the digest of the block before it and the password,
+/// does with no salt: each block is the digest of the block before it and the password,
 /// digested `iterations` times over.
 fn evp_bytes_to_key(
     derived: &EvpBytesToKey,
@@ -235,15 +235,23 @@ fn evp_bytes_to_key(
     iv_len: usize,
 ) -> ([u8; Cipher::KEY_LEN], Vec<u8>) {
     let iterations: NonZeroU32 = derived.iterations;
+    let digest = |parts: [&[u8]; 2]| -> Vec<u8> {
+        match derived.digest {
+            EvpDigest::Md5 => {
+                let mut digest = Md5::new();
+                for part in parts {
+                    digest.update(part);
+                }
+                digest.finalize().to_vec()
+            }
+        }
+    };
     let mut made: Vec<u8> = Vec::with_capacity(Cipher::KEY_LEN + iv_len + 16);
     let mut block: Vec<u8> = Vec::new();
     while made.len() < Cipher::KEY_LEN + iv_len {
-        let mut digest = Md5::new();
-        digest.update(&block);
-        digest.update(password);
-        block = digest.finalize().to_vec();
+        block = digest([&block, password]);
         for _ in 1..iterations.get() {
-            block = Md5::digest(&block).to_vec();
+            block = digest([&block, &[]]);
         }
         made.extend_from_slice(&block);
     }

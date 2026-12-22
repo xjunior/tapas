@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
-use super::file::EncryptionFile;
+use super::file::{self, EncryptionFile};
 use super::written::{Part, Written, WrittenColumn};
 
 /// One entry of `sanitize.encryption`: a cipher, where its key and IV come from, and what lands
@@ -35,7 +35,7 @@ impl Encryption {
                 key: key.try_into()?,
                 iv: iv.try_into()?,
             },
-            (None, None, Some(both)) => Secret::Together(both.evp_bytes_to_key.into()),
+            (None, None, Some(both)) => Secret::Together(both.evp_bytes_to_key),
             (Some(_), None, None) => return Err("`key` needs an `iv` next to it".to_string()),
             (None, Some(_), None) => return Err("`iv` needs a `key` next to it".to_string()),
             (None, None, None) => {
@@ -176,12 +176,15 @@ pub enum KeySource {
     Pbkdf2(Pbkdf2),
 }
 
-/// A key derived with PBKDF2-HMAC.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A key derived with PBKDF2-HMAC, as a file writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pbkdf2 {
     /// The variable that holds the password.
+    #[serde(deserialize_with = "file::env")]
     pub password: String,
     /// The variable that holds the salt.
+    #[serde(deserialize_with = "file::env")]
     pub salt: String,
     /// How many times the digest runs.
     pub iterations: NonZeroU32,
@@ -212,13 +215,25 @@ pub enum IvSource {
 }
 
 /// A key and an IV derived together from one password, as OpenSSL's `EVP_BytesToKey` does with
-/// MD5 and no salt: the key is the first bytes it makes, the IV the next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// no salt: the key is the first bytes it makes, the IV the next. As a file writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EvpBytesToKey {
     /// The variable that holds the password.
+    #[serde(deserialize_with = "file::env")]
     pub password: String,
+    /// The digest that makes each block.
+    pub digest: EvpDigest,
     /// How many times the digest runs for each block.
     pub iterations: NonZeroU32,
+}
+
+/// The digest `EVP_BytesToKey` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvpDigest {
+    /// MD5.
+    Md5,
 }
 
 /// How an encryption writes bytes as text.
@@ -364,6 +379,7 @@ write:
             ssn.secret,
             Secret::Together(EvpBytesToKey {
                 password: "PASSWORD".to_string(),
+                digest: EvpDigest::Md5,
                 iterations: iterations(2048),
             })
         );

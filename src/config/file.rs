@@ -2,15 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
-use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, de};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::columns::{ColumnRef, Columns};
-use super::encryption::{
-    Cipher, Encoding, EvpBytesToKey, IvSource, KeySource, Pbkdf2, Pbkdf2Digest,
-};
+use super::encryption::{Cipher, Encoding, EvpBytesToKey, IvSource, KeySource, Pbkdf2};
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -56,11 +53,16 @@ struct EnvFile {
     env: String,
 }
 
+/// Reads `{ env: NAME }` as the variable's name.
+pub(super) fn env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    EnvFile::deserialize(deserializer).map(|file| file.env)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct KeyFile {
     env: Option<String>,
-    pbkdf2: Option<Pbkdf2File>,
+    pbkdf2: Option<Pbkdf2>,
 }
 
 impl TryFrom<KeyFile> for KeySource {
@@ -69,26 +71,12 @@ impl TryFrom<KeyFile> for KeySource {
     fn try_from(key: KeyFile) -> Result<Self, Self::Error> {
         match (key.env, key.pbkdf2) {
             (Some(name), None) => Ok(Self::Env(name)),
-            (None, Some(derived)) => Ok(Self::Pbkdf2(Pbkdf2 {
-                password: derived.password.env,
-                salt: derived.salt.env,
-                iterations: derived.iterations,
-                digest: derived.digest,
-            })),
+            (None, Some(derived)) => Ok(Self::Pbkdf2(derived)),
             (Some(_), Some(_)) | (None, None) => {
                 Err("`key` is `{ env: NAME }` or `{ pbkdf2: … }`".to_string())
             }
         }
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pbkdf2File {
-    password: EnvFile,
-    salt: EnvFile,
-    iterations: NonZeroU32,
-    digest: Pbkdf2Digest,
 }
 
 impl TryFrom<Value> for IvSource {
@@ -119,32 +107,7 @@ impl TryFrom<Value> for IvSource {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct KeyAndIvFile {
-    pub(super) evp_bytes_to_key: EvpBytesToKeyFile,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct EvpBytesToKeyFile {
-    password: EnvFile,
-    // Read so a file says which digest it means, and so another one can be added later.
-    #[serde(rename = "digest")]
-    _digest: EvpDigest,
-    iterations: NonZeroU32,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum EvpDigest {
-    Md5,
-}
-
-impl From<EvpBytesToKeyFile> for EvpBytesToKey {
-    fn from(derived: EvpBytesToKeyFile) -> Self {
-        Self {
-            password: derived.password.env,
-            iterations: derived.iterations,
-        }
-    }
+    pub(super) evp_bytes_to_key: EvpBytesToKey,
 }
 
 /// The entries of a `column: replacement` map, in the order the file lists them, since the first
