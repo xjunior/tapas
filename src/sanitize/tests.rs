@@ -1052,3 +1052,36 @@ fn rejects_two_encrypted_rules_that_write_one_column() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn rejects_an_encryption_that_writes_one_column_twice() {
+    let rules =
+        "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n";
+    let origin = "config sanitize.tables.ids.encrypted_number";
+    for (twin, column) in [
+        ("\"encrypted_number\": \"{iv}\"", "encrypted_number"),
+        ("\"{column}_IV\": \"{iv}\"", "encrypted_number_iv"),
+    ] {
+        let yaml = encrypting(rules).replace(
+            "        \"{column}_iv\": \"{iv}\"\n",
+            &format!("        \"{{column}}_iv\": \"{{iv}}\"\n        {twin}\n"),
+        );
+        let error = sanitizer_of(&yaml, id_columns(), &secrets(Missing::Refuse))
+            .expect_err("one column is written twice");
+        assert_eq!(
+            error.to_string(),
+            format!("{origin}: the encryption `with_iv` writes ids.{column} twice")
+        );
+    }
+}
+
+#[test]
+fn rejects_a_template_that_reads_a_column_an_encrypted_rule_writes() {
+    let rules = "  tables:\n    ids:\n      encrypted_number: { encrypted: \"42\", using: with_iv }\n      \
+                 encrypted_ssn: { template: \"{encrypted_number_iv}\" }\n";
+    assert_eq!(
+        encrypting_error(rules, id_columns(), &secrets(Missing::Refuse)),
+        "config sanitize.tables.ids.encrypted_ssn: the template uses encrypted_number_iv, which \
+         is sanitized too, so its original value would leak"
+    );
+}

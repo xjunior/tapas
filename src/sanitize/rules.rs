@@ -159,6 +159,13 @@ pub(super) fn resolve(
     let chosen = choose(table, own, global, references, columns)?;
     let chosen = without_written_columns(resolving, encrypting, chosen);
     let mut sanitized = Vec::with_capacity(chosen.len());
+    // Every column a rule changes, the ones an encrypted rule writes besides its own included:
+    // a template that read one would put its original value back.
+    let mut changed: Vec<String> = Vec::with_capacity(chosen.len());
+    for column in &chosen {
+        changed.push(column.column.name.clone());
+        changed.extend(written_names(encrypting, column));
+    }
     // The columns an encrypted rule writes besides its own, and the rule that does.
     let mut written: BTreeMap<String, &str> = BTreeMap::new();
     for column in &chosen {
@@ -168,7 +175,7 @@ pub(super) fn resolve(
             Replacement::Value(text) => value(dialect, table, column, text)?,
             Replacement::Fake(fake) => fake_of(table, column, *fake)?,
             Replacement::Template(template) => {
-                template_of(dialect, table, column, &template.parts, &chosen, columns)?
+                template_of(dialect, table, column, &template.parts, &changed, columns)?
             }
             Replacement::Encrypted(encrypted) => {
                 let all = encrypted_columns(resolving, encrypting, column, encrypted)?;
@@ -278,6 +285,12 @@ fn encrypted_columns(
             bail!("{origin}: the encryption `{name}` writes {wanted}, which {table} lacks");
         };
         let column_name = &column.name;
+        if sanitized
+            .iter()
+            .any(|other: &Sanitized| &other.column == column_name)
+        {
+            bail!("{origin}: the encryption `{name}` writes {table}.{column_name} twice");
+        }
         if column.name != chosen.column.name {
             if let Some((rule, other)) = pick(table, column_name, own, global)?
                 && rule.pattern.is_exact()
@@ -483,7 +496,7 @@ fn template_of(
     table: &str,
     chosen: &Chosen<'_>,
     parts: &[TemplatePart],
-    all: &[Chosen<'_>],
+    changed: &[String],
     columns: &[Column],
 ) -> Result<Action> {
     let Chosen { column, origin, .. } = chosen;
@@ -510,7 +523,10 @@ fn template_of(
                 else {
                     bail!("{origin}: the template uses {wanted}, which {table} lacks");
                 };
-                if all.iter().any(|other| other.column.name == found.name) {
+                if changed
+                    .iter()
+                    .any(|other| other.eq_ignore_ascii_case(&found.name))
+                {
                     bail!(
                         "{origin}: the template uses {wanted}, which is sanitized too, so its \
                          original value would leak"
