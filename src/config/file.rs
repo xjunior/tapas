@@ -2,11 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, de};
+use serde_yaml_ng::{Mapping, Value};
 
 use super::columns::{ColumnRef, Columns};
-use super::encryption::EncryptionFile;
+use super::encryption::{
+    Cipher, Encoding, EvpBytesToKey, IvSource, KeySource, Pbkdf2, Pbkdf2Digest,
+};
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -31,6 +35,116 @@ pub(super) struct SanitizeFile {
     pub(super) tables: BTreeMap<String, RuleList>,
     #[serde(default)]
     pub(super) encryption: BTreeMap<String, EncryptionFile>,
+}
+
+/// A `sanitize.encryption` entry as a file writes it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EncryptionFile {
+    pub(super) cipher: Cipher,
+    pub(super) key: Option<KeyFile>,
+    pub(super) iv: Option<Value>,
+    pub(super) key_and_iv: Option<KeyAndIvFile>,
+    pub(super) encoding: Encoding,
+    pub(super) write: Mapping,
+}
+
+/// `{ env: NAME }`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvFile {
+    env: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyFile {
+    env: Option<String>,
+    pbkdf2: Option<Pbkdf2File>,
+}
+
+impl TryFrom<KeyFile> for KeySource {
+    type Error = String;
+
+    fn try_from(key: KeyFile) -> Result<Self, Self::Error> {
+        match (key.env, key.pbkdf2) {
+            (Some(name), None) => Ok(Self::Env(name)),
+            (None, Some(derived)) => Ok(Self::Pbkdf2(Pbkdf2 {
+                password: derived.password.env,
+                salt: derived.salt.env,
+                iterations: derived.iterations,
+                digest: derived.digest,
+            })),
+            (Some(_), Some(_)) | (None, None) => {
+                Err("`key` is `{ env: NAME }` or `{ pbkdf2: … }`".to_string())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pbkdf2File {
+    password: EnvFile,
+    salt: EnvFile,
+    iterations: NonZeroU32,
+    digest: Pbkdf2Digest,
+}
+
+impl TryFrom<Value> for IvSource {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        const EXPECTED: &str = "`iv` is `random`, `hmac-sha256` or `{ env: NAME }`";
+        match value {
+            Value::String(word) if word == "random" => Ok(Self::Random),
+            Value::String(word) if word == "hmac-sha256" => Ok(Self::HmacSha256),
+            Value::Mapping(mapping) if mapping.len() == 1 => match mapping.into_iter().next() {
+                Some((Value::String(key), Value::String(name))) if key == "env" => {
+                    Ok(Self::Env(name))
+                }
+                Some(_) | None => Err(EXPECTED.to_string()),
+            },
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Sequence(_)
+            | Value::Mapping(_)
+            | Value::Tagged(_) => Err(EXPECTED.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeyAndIvFile {
+    pub(super) evp_bytes_to_key: EvpBytesToKeyFile,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EvpBytesToKeyFile {
+    password: EnvFile,
+    // Read so a file says which digest it means, and so another one can be added later.
+    #[serde(rename = "digest")]
+    _digest: EvpDigest,
+    iterations: NonZeroU32,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EvpDigest {
+    Md5,
+}
+
+impl From<EvpBytesToKeyFile> for EvpBytesToKey {
+    fn from(derived: EvpBytesToKeyFile) -> Self {
+        Self {
+            password: derived.password.env,
+            iterations: derived.iterations,
+        }
+    }
 }
 
 /// The entries of a `column: replacement` map, in the order the file lists them, since the first
