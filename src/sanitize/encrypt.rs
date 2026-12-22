@@ -402,7 +402,10 @@ mod tests {
             .expect("the encryption"))
     }
 
-    fn secrets(values: &[(&str, &[u8])], missing: Missing) -> Secrets {
+    /// Variables and what they hold.
+    type Values<'a> = [(&'a str, &'a [u8])];
+
+    fn secrets(values: &Values<'_>, missing: Missing) -> Secrets {
         let values = values
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_vec()))
@@ -415,7 +418,7 @@ mod tests {
     }
 
     /// What `recipe` writes for `plain` with the variables `values`.
-    fn written(recipe: &str, values: &[(&str, &[u8])], plain: &str) -> Result<Vec<String>> {
+    fn written(recipe: &str, values: &Values<'_>, plain: &str) -> Result<Vec<String>> {
         let encryption = encryption(recipe)?;
         let keyed = Keyed::try_new("pii", &encryption, &secrets(values, Missing::Refuse))
             .map_err(anyhow::Error::msg)?;
@@ -509,7 +512,11 @@ write:
         let values: [(&str, &[u8]); 3] =
             [("PASSWORD", b"primary-key-for-tests"), SALT, ("IV", &iv)];
         assert_eq!(
-            written(&recipe.replace("digest: sha256", "digest: sha1"), &values, "Plain Value")?,
+            written(
+                &recipe.replace("digest: sha256", "digest: sha1"),
+                &values,
+                "Plain Value"
+            )?,
             [
                 r#"{"p":"00pHUtX+GuRCjN8=","h":{"iv":"Xdp5SUb3BYFlSHkf","at":"J3X5SLlISPO/ABj7/8GMCQ=="}}"#
             ]
@@ -534,7 +541,11 @@ write:
             ]
         );
         assert_eq!(
-            written(&recipe.replace("digest: sha256", "digest: sha1"), &values, "Plain Value")?,
+            written(
+                &recipe.replace("digest: sha256", "digest: sha1"),
+                &values,
+                "Plain Value"
+            )?,
             [
                 r#"{"p":"u8ofUGLaNZA0RYs=","h":{"iv":"ZTpNSH2xjPFvJE87","at":"zqinPn+URU0BsOIBQQMx/w=="}}"#
             ]
@@ -586,7 +597,7 @@ write:
     #[test]
     fn names_the_variable_that_is_unset_or_of_the_wrong_length() -> Result<()> {
         let secret: &[u8] = b"a-secret-that-must-not-be-shown";
-        let cases: [(&str, &[(&str, &[u8])], &str); 5] = [
+        let cases: [(&str, &Values<'_>, &str); 5] = [
             (IV_COLUMN, &[], "KEY isn't set"),
             (
                 IV_COLUMN,

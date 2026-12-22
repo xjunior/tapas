@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use super::prepared::Prepared;
+use super::secrets;
 use crate::db::endpoint::dialect_of;
 use crate::db::identity::refuse_same_url;
 use crate::db::{Dialect, Side, Source};
@@ -23,7 +24,7 @@ use crate::progress::board::Board;
 use crate::progress::heartbeat::Progress as Counters;
 use crate::progress::run_report::RunReport;
 use crate::report::{self, Kept, Note, Step, TwoFailures};
-use crate::sanitize::{Sanitizer, Seed};
+use crate::sanitize::{Missing, Sanitizer, Seed};
 use crate::tui::Tui;
 
 /// Checks what a run is asked to do before it reads a row or opens its output: the plan's
@@ -581,6 +582,7 @@ async fn sanitizer(plan: &Plan, source: &Source, seed: Option<Seed>) -> Result<S
         &columns,
         source.dialect(),
         seed.unwrap_or_else(Seed::random),
+        &secrets::read(&plan.sanitize, Missing::Refuse),
     )
 }
 

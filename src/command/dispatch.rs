@@ -215,6 +215,7 @@ async fn sanitize(args: SanitizeArgs, started: Instant) -> Result<()> {
     if let Some(script) = &sanitized.script {
         print_stdout(script)?;
     }
+    print_warnings(&sanitized.warnings);
     for table in &sanitized.already_done {
         eprintln!("skipped {table}: a past run already sanitized it");
     }

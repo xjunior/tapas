@@ -55,6 +55,13 @@ impl Encryption {
                 value: Written::try_from(value)?,
             });
         }
+        // Without it the rule's own column would keep the value it has.
+        if !write.iter().any(|column| column.pattern == "{column}") {
+            return Err(
+                "`write` must set `\"{column}\"`, the rule's own column, or its value would stay"
+                    .to_string(),
+            );
+        }
         let uses = |part: Part| write.iter().any(|column| column.value.uses(&part));
         if !uses(Part::Ciphertext) && !uses(Part::CiphertextAndTag) {
             return Err(
@@ -650,7 +657,7 @@ write:
 
     #[test]
     fn rejects_a_recipe_that_cannot_work() {
-        let cases: [(&str, &str, &str); 12] = [
+        let cases: [(&str, &str, &str); 13] = [
             (
                 "key: { env: TAPAS_KEY }\n",
                 "",
@@ -706,6 +713,11 @@ write:
                 "{ p: \"{ciphertext+tag}\", n: 1 }",
                 "a value of `write` is text, or a mapping of text, which is written as a JSON \
                  object",
+            ),
+            (
+                "\"{column}\": \"{ciphertext+tag}\"",
+                "\"{column}_data\": \"{ciphertext+tag}\"",
+                "`write` must set `\"{column}\"`, the rule's own column, or its value would stay",
             ),
             (
                 "\"{column}_iv\": \"{iv}\"",

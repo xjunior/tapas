@@ -709,7 +709,7 @@ fn one_file_holds_the_encryptions_that_every_file_uses() -> Result<()> {
         )
     );
 
-    let error = Config::load(&[users.clone()]).expect_err("no file defines the encryption");
+    let error = Config::load(slice::from_ref(&users)).expect_err("no file defines the encryption");
     assert_eq!(
         error.to_string(),
         format!(

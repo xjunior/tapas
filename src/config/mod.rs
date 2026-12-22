@@ -14,7 +14,7 @@ mod tests;
 pub use columns::{ColumnRef, Columns};
 pub use encryption::{
     Cipher, Encoding, Encryption, EvpBytesToKey, IvSource, KeySource, Part, Pbkdf2, Pbkdf2Digest,
-    Secret, Written, WrittenColumn,
+    Secret, Written,
 };
 pub use load::Config;
 pub use rules::{Encrypted, Replacement, Rule, Sanitize, TemplatePart};
