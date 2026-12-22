@@ -26,6 +26,20 @@ pub struct SourceTable {
     pub estimated_rows: Option<u64>,
 }
 
+/// A trigger of a table, as the source has it, to create once the table's rows are in. One
+/// that is made with its table is a [`TriggerDefinition`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trigger {
+    /// The table it fires on.
+    pub table: String,
+    /// The statement that creates it. It names no owner, so the trigger belongs to whoever runs
+    /// the statement.
+    pub definition: String,
+    /// The modes of the session that created it, as the database lists them, which decide how
+    /// its body reads and runs. Empty where the database keeps none.
+    pub modes: String,
+}
+
 /// One column of a table, as a catalog describes it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Column {

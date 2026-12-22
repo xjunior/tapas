@@ -1,7 +1,7 @@
 //! What Postgres's SQL looks like.
 
 use crate::db::dialect::Syntax;
-use crate::schema::TypeFamily;
+use crate::schema::{Trigger, TypeFamily};
 use crate::sql::OnConflict;
 
 /// Postgres's [`Syntax`].
@@ -138,6 +138,17 @@ impl Syntax for Postgres {
         }
         out.extend_from_slice(b"\nRESET session_replication_role;\n");
         out
+    }
+
+    fn create_triggers(triggers: &[Trigger]) -> Vec<String> {
+        let definitions = triggers.iter().map(|trigger| trigger.definition.clone());
+        definitions.collect()
+    }
+
+    // psql reads a body between dollar quotes as part of its statement.
+    fn end_in_file(out: &mut String, statement: &str) {
+        out.push_str(statement);
+        out.push_str(";\n");
     }
 
     fn cutoff(amount: u32, unit: &str) -> String {

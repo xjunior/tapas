@@ -229,7 +229,8 @@ tapas tapas.yml --source mysql://user:password@host:3306/shop \
 tapas tapas.yml --source mysql://user:password@host:3306/shop -o sample.sql --force-create
 ```
 
-- MySQL tables come from `SHOW CREATE TABLE`, so they have every index and foreign key.
+- MySQL tables come from `SHOW CREATE TABLE`, so they have every index and foreign key, and they get the source's
+  triggers once their rows are in. See [MySQL triggers](#mysql-triggers).
 - Postgres tables are built from the catalogs: the columns, their types, defaults and `NOT NULL`, identity columns (a
   `serial` becomes one) and the primary key, then the other indexes, the unique, check and exclusion constraints and
   the triggers, as `pg_get_indexdef`, `pg_get_constraintdef` and `pg_get_triggerdef` define them. The foreign keys go
@@ -291,6 +292,54 @@ CREATE TABLE `users` (...);
   it.
 - A Postgres file made with `--create` creates each table in a `DO` block, and notes the ones it made in a temporary
   table, `_tapas_created`, so that only those get foreign keys. Load the file over one session.
+
+#### MySQL triggers
+
+A MySQL table that tapas creates gets the triggers its source table has, after the last row. A trigger that existed
+while the rows went in would fire on each of them, and could change a value or add rows to another table. So no
+trigger fires on the sample, and every trigger fires on the rows you add later.
+
+| Run | Triggers |
+| --- | --- |
+| `--force-create` | Every table of the plan gets its triggers, with `--target` and with `--output`. |
+| `--create --target` | Only the tables the target lacked when the run started. A table that was there stays as it was, triggers included. |
+| `--create --output` | None. Only the database that loads the file knows which tables the file makes, and MySQL has no statement that creates a trigger only then. The log and the file say how many were left out. |
+
+A SQL file ends with them, under a comment. A body of several statements holds `;`, which the `mysql` client splits
+on, so that trigger goes between `DELIMITER` lines, with a delimiter its body doesn't hold:
+
+```sql
+-- tapas: these statements create the triggers of the tables above, now that their rows are in.
+SET @tapas_sql_mode = @@sql_mode;
+SET sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';
+CREATE TRIGGER `users_trim` BEFORE INSERT ON `users` FOR EACH ROW SET NEW.name = TRIM(NEW.name);
+DELIMITER $$
+CREATE TRIGGER `orders_audit` AFTER INSERT ON `orders` FOR EACH ROW BEGIN
+  INSERT INTO audit (note) VALUES (NEW.id);
+END
+$$
+DELIMITER ;
+SET sql_mode = @tapas_sql_mode;
+```
+
+- **Load the file with the `mysql` client.** `DELIMITER` is the client's command, not the server's, so a tool that
+  sends the file to the server as it is fails on that line.
+- Each trigger is created under the `sql_mode` it has on the source, and fires in the same order.
+- A trigger belongs to the user who creates it: tapas leaves out the source's `DEFINER`, who may not exist on the
+  target, and whom only a privileged user may name. That user needs the `TRIGGER` privilege on the table, and on a
+  server that writes a binary log, `SUPER` or `log_bin_trust_function_creators = 1`. If the trigger must run as
+  someone else, create it again as that user.
+- The source's user needs the `TRIGGER` privilege too. MySQL shows it no trigger of a table it lacks that on, so
+  those tables arrive without them and nothing says so.
+- Creating a trigger commits, as creating a table does. With `--target` and [`--transaction run`](#--transaction),
+  the rows commit when the first trigger is created, so a trigger the target refuses fails the run with every row
+  kept. The error says so.
+- MySQL reads the tables a trigger's body names only when it fires. A trigger that writes to a table outside the
+  plan is created, and fails the first `INSERT` that fires it on a target that lacks that table.
+- `--create` gives a table its triggers in the run that makes it. A later `--create` run finds the table and adds
+  none, also when that first run failed before it reached them. `--force-create` makes it again, triggers included.
+- A trigger the target's table has already, on a table `--create` keeps or that only `--truncate` empties, fires on
+  the sampled rows as on any other `INSERT`.
 
 ### Stuck transactions
 

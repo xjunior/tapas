@@ -11,8 +11,9 @@ pub mod source;
 pub(crate) mod timeouts;
 
 pub use dialect::{
-    Dialect, NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier,
-    literal, primary_keys_query, push_literal, push_raw, schema_query, split_insert,
+    Dialect, NULL, columns_query, create_triggers, end_in_file, file_footer, file_header,
+    foreign_keys_query, identifier, literal, primary_keys_query, push_literal, push_raw,
+    schema_query, split_insert,
 };
 pub use endpoint::{Endpoint, Side};
 pub use session::Session;

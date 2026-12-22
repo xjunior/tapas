@@ -1,7 +1,9 @@
 //! What the MySQL tests share: the server's URL, and sampling a seeded database into an empty one.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::ops::RangeInclusive;
+use std::process::{Command, Stdio};
 use std::{env, fs, process};
 
 use anyhow::{Context, Result};
@@ -38,6 +40,49 @@ pub async fn recreate(connection: &mut Conn, name: &str) -> Result<()> {
         ))
         .await?;
     Ok(())
+}
+
+/// Loads `sql` into `database` with the `mysql` client, as a user loads a SQL file. Returns
+/// whether it did: with no client to run, a test skips itself, unless CI is set.
+pub fn load_with_the_client(base: &str, database: &str, sql: &str) -> Result<bool> {
+    use std::io::Write;
+
+    let opts = Opts::from_url(base)?;
+    let mut command = Command::new("mysql");
+    command
+        .arg("--protocol=tcp")
+        .args(["--host", opts.ip_or_hostname()])
+        .args(["--port", &opts.tcp_port().to_string()])
+        .args(["--user", opts.user().unwrap_or("root")])
+        .env("MYSQL_PWD", opts.pass().unwrap_or(""))
+        .arg(database)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut client = match command.spawn() {
+        Ok(client) => client,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            assert!(
+                env::var_os("CI").is_none(),
+                "CI needs the mysql client on its PATH"
+            );
+            eprintln!("no mysql client on the PATH, skipping");
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    client
+        .stdin
+        .take()
+        .context("the client reads the file from its input")?
+        .write_all(sql.as_bytes())?;
+    let output = client.wait_with_output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "the mysql client refused the file: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(true)
 }
 
 /// The ids of `table`, in order.

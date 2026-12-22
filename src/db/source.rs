@@ -13,7 +13,7 @@ use crate::db::identity::Identity;
 use crate::db::{Endpoint, Side};
 use crate::db::{mysql, postgres};
 use crate::report::{At, AtExt, Catalog, ParsingUrl, Purpose, Step};
-use crate::schema::{Column, ForeignKey, Schema, SchemaRow, TableDefinition};
+use crate::schema::{Column, ForeignKey, Schema, SchemaRow, TableDefinition, Trigger};
 use crate::sql::{self, Kind};
 
 /// Takes the rows of one query, as SQL literals, in the order the source sends them.
@@ -231,6 +231,17 @@ impl Source {
             })
             .collect();
         Ok(group_foreign_keys(rows))
+    }
+
+    /// Returns the triggers of `tables` to create once their rows are in, in that order. A
+    /// MySQL trigger fires on every row that goes in, so it can't come with its table. A
+    /// Postgres trigger can't fire while a sample loads, so it comes in the table's definition,
+    /// and there is none here.
+    pub async fn triggers(&self, tables: &[&str]) -> Result<Vec<Trigger>> {
+        match &self.pools {
+            Pools::MySql(pool) => mysql::catalog::triggers(self, pool, tables).await,
+            Pools::Postgres(_) => Ok(Vec::new()),
+        }
     }
 
     /// Returns the primary key columns of every table in the current database, in key order.

@@ -32,6 +32,9 @@ What tapas doesn't do, and what works differently than you might expect. Read it
   target lacks, such as an enum or an extension's type, makes its statement fail. A partitioned table is created as a
   plain table. A trigger comes enabled the ordinary way, whatever `ENABLE ALWAYS`, `ENABLE REPLICA` or `DISABLE` the
   source gave it. Comments, privileges, owners and row security policies stay behind.
+- `--create` and `--force-create` on MySQL bring the source's triggers over, but not into a SQL file written with
+  `--create`, not onto a table `--create` keeps, and without their `DEFINER`. A trigger that names a table outside
+  the plan fails when it fires. See [MySQL triggers](cli.md#mysql-triggers).
 - A SQL file has plain `INSERT`s unless you give [`--on-conflict`](cli.md#--on-conflict), so loading it onto rows
   that exist fails on the first duplicate. Only `--truncate` and `--force-create` clear those rows, and only when you
   load the file.

@@ -13,8 +13,9 @@ mod transaction;
 mod update;
 
 pub use crate::db::{
-    NULL, columns_query, file_footer, file_header, foreign_keys_query, identifier, literal,
-    primary_keys_query, push_literal, push_raw, schema_query, split_insert,
+    NULL, columns_query, create_triggers, end_in_file, file_footer, file_header,
+    foreign_keys_query, identifier, literal, primary_keys_query, push_literal, push_raw,
+    schema_query, split_insert,
 };
 pub(crate) use ddl::identifiers;
 pub use ddl::{drop_tables, truncate_tables};
