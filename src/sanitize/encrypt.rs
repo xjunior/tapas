@@ -16,8 +16,8 @@ use xxhash_rust::xxh3;
 
 use super::Seed;
 use crate::config::{
-    Cipher, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeySource, Part, Pbkdf2, Pbkdf2Digest,
-    Secret, TextEncoding, Written,
+    Cipher, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeyAndIv, KeySource, Part, Pbkdf2,
+    Pbkdf2Digest, TextEncoding, Written,
 };
 
 /// The values of the environment variables that encryptions read, and what to do without one.
@@ -121,7 +121,7 @@ impl<'a> Keyed<'a> {
             |variable: &str| -> &[u8] { secrets.values.get(variable).map_or(&[], Vec::as_slice) };
         let cipher = encryption.cipher;
         let (key, iv) = match &encryption.secret {
-            Secret::Separate { key, iv } => {
+            KeyAndIv::Separate { key, iv } => {
                 let key = match key {
                     KeySource::Env(variable) => {
                         let held = value(variable);
@@ -154,7 +154,7 @@ impl<'a> Keyed<'a> {
                 };
                 (key, iv)
             }
-            Secret::Together(derived) => {
+            KeyAndIv::Together(derived) => {
                 let (key, iv) =
                     evp_bytes_to_key(derived, value(&derived.password), cipher.iv_len());
                 (key, Iv::Fixed(iv))

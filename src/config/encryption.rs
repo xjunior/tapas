@@ -17,7 +17,7 @@ pub struct Encryption {
     /// The cipher that encrypts the value.
     pub cipher: Cipher,
     /// Where the key and the IV come from.
-    pub secret: Secret,
+    pub secret: KeyAndIv,
     /// How bytes are written as text.
     pub encoding: TextEncoding,
     /// What is written, column by column, in the order the file lists them.
@@ -31,11 +31,11 @@ impl Encryption {
     pub(super) fn try_new(recipe: EncryptionFile, file: &str) -> Result<Self, String> {
         let cipher = recipe.cipher;
         let secret = match (recipe.key, recipe.iv, recipe.key_and_iv) {
-            (Some(key), Some(iv), None) => Secret::Separate {
+            (Some(key), Some(iv), None) => KeyAndIv::Separate {
                 key: key.try_into()?,
                 iv: iv.try_into()?,
             },
-            (None, None, Some(both)) => Secret::Together(both.evp_bytes_to_key),
+            (None, None, Some(both)) => KeyAndIv::Together(both.evp_bytes_to_key),
             (Some(_), None, None) => return Err("`key` needs an `iv` next to it".to_string()),
             (None, Some(_), None) => return Err("`iv` needs a `key` next to it".to_string()),
             (None, None, None) => {
@@ -100,7 +100,7 @@ impl Encryption {
     #[must_use]
     pub fn variables(&self) -> Vec<&str> {
         match &self.secret {
-            Secret::Separate { key, iv } => {
+            KeyAndIv::Separate { key, iv } => {
                 let mut names = match key {
                     KeySource::Env(name) => vec![name.as_str()],
                     KeySource::Pbkdf2(derived) => {
@@ -113,7 +113,7 @@ impl Encryption {
                 }
                 names
             }
-            Secret::Together(derived) => vec![derived.password.as_str()],
+            KeyAndIv::Together(derived) => vec![derived.password.as_str()],
         }
     }
 }
@@ -155,7 +155,7 @@ impl Display for Cipher {
 /// Where an encryption's key and IV come from. Keys and passwords are only ever named by the
 /// environment variable that holds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Secret {
+pub enum KeyAndIv {
     /// `key` and `iv`: each from its own source.
     Separate {
         /// Where the key comes from.
@@ -284,7 +284,7 @@ write:
         assert_eq!(ssn.cipher, Cipher::Aes256Gcm);
         assert_eq!(
             ssn.secret,
-            Secret::Separate {
+            KeyAndIv::Separate {
                 key: KeySource::Env("TAPAS_KEY".to_string()),
                 iv: IvSource::Random,
             }
@@ -333,7 +333,7 @@ write:
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(
             ssn.secret,
-            Secret::Separate {
+            KeyAndIv::Separate {
                 key: KeySource::Pbkdf2(Pbkdf2 {
                     password: "PRIMARY".to_string(),
                     salt: "SALT".to_string(),
@@ -377,7 +377,7 @@ write:
         assert_eq!(ssn.encoding, TextEncoding::Hex);
         assert_eq!(
             ssn.secret,
-            Secret::Together(EvpBytesToKey {
+            KeyAndIv::Together(EvpBytesToKey {
                 password: "PASSWORD".to_string(),
                 digest: EvpDigest::Md5,
                 iterations: iterations(2048),
@@ -394,7 +394,7 @@ write:
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(
             ssn.secret,
-            Secret::Separate {
+            KeyAndIv::Separate {
                 key: KeySource::Env("KEY".to_string()),
                 iv: IvSource::Env("IV".to_string()),
             }
