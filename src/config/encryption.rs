@@ -17,7 +17,7 @@ pub struct Encryption {
     /// The cipher that encrypts the value.
     pub cipher: Cipher,
     /// Where the key and the IV come from.
-    pub secret: KeyAndIv,
+    pub key_and_iv: KeyAndIv,
     /// How bytes are written as text.
     pub encoding: TextEncoding,
     /// What is written, column by column, in the order the file lists them.
@@ -30,7 +30,7 @@ impl Encryption {
     /// Checks a recipe as `file` wrote it. The error says what is wrong, without where.
     pub(super) fn try_new(recipe: EncryptionFile, file: &str) -> Result<Self, String> {
         let cipher = recipe.cipher;
-        let secret = match (recipe.key, recipe.iv, recipe.key_and_iv) {
+        let key_and_iv = match (recipe.key, recipe.iv, recipe.key_and_iv) {
             (Some(key), Some(iv), None) => KeyAndIv::Separate {
                 key: key.try_into()?,
                 iv: iv.try_into()?,
@@ -73,7 +73,7 @@ impl Encryption {
             );
         }
         // An IV that differs from value to value is in no config: a reader needs it written.
-        let iv_per_value = match &secret {
+        let iv_per_value = match &key_and_iv {
             KeyAndIv::Separate { iv, .. } => match iv {
                 IvSource::Random | IvSource::HmacSha256 => true,
                 IvSource::Env(_) => false,
@@ -103,7 +103,7 @@ impl Encryption {
         }
         Ok(Self {
             cipher,
-            secret,
+            key_and_iv,
             encoding: recipe.encoding,
             write,
             file: file.to_string(),
@@ -113,7 +113,7 @@ impl Encryption {
     /// Returns the environment variables the recipe reads.
     #[must_use]
     pub fn variables(&self) -> Vec<&str> {
-        match &self.secret {
+        match &self.key_and_iv {
             KeyAndIv::Separate { key, iv } => {
                 let mut names = match key {
                     KeySource::Env(name) => vec![name.as_str()],
@@ -299,7 +299,7 @@ write:
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(ssn.cipher, Cipher::Aes256Gcm);
         assert_eq!(
-            ssn.secret,
+            ssn.key_and_iv,
             KeyAndIv::Separate {
                 key: KeySource::Env("TAPAS_KEY".to_string()),
                 iv: IvSource::Random,
@@ -348,7 +348,7 @@ write:
         let config: Config = with_recipe(recipe).parse()?;
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(
-            ssn.secret,
+            ssn.key_and_iv,
             KeyAndIv::Separate {
                 key: KeySource::Pbkdf2(Pbkdf2 {
                     password: "PRIMARY".to_string(),
@@ -392,7 +392,7 @@ write:
         assert_eq!(ssn.cipher, Cipher::Aes256Cbc);
         assert_eq!(ssn.encoding, TextEncoding::Hex);
         assert_eq!(
-            ssn.secret,
+            ssn.key_and_iv,
             KeyAndIv::Derived(EvpBytesToKey {
                 password: "PASSWORD".to_string(),
                 digest: EvpDigest::Md5,
@@ -409,7 +409,7 @@ write:
         let config: Config = with_recipe(&fixed).parse()?;
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(
-            ssn.secret,
+            ssn.key_and_iv,
             KeyAndIv::Separate {
                 key: KeySource::Env("KEY".to_string()),
                 iv: IvSource::Env("IV".to_string()),

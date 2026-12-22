@@ -173,7 +173,7 @@ impl<'a> Keyed<'a> {
         let value =
             |variable: &str| -> &[u8] { secrets.values.get(variable).map_or(&[], Vec::as_slice) };
         let cipher = encryption.cipher;
-        let (key, iv) = match &encryption.secret {
+        let (key, iv) = match &encryption.key_and_iv {
             KeyAndIv::Separate { key, iv } => {
                 let key = match key {
                     KeySource::Env(variable) => {
