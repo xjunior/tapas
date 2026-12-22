@@ -168,6 +168,8 @@ it yields to the rule, and another rule that names it is an error.
 
 ### Recipes
 
+The attr_encrypted recipes are for columns written with `encode: true`, which the gem sets for Active Record models.
+
 **attr_encrypted, `aes-256-gcm` with `mode: :per_attribute_iv`** (its default since version 3): a 32-byte key used as
 it is, the tag after the ciphertext, and the IV in a column of its own. This is the `ssn` encryption above.
 
