@@ -135,6 +135,9 @@ pub(super) fn resolve(
             Replacement::Template(template) => {
                 template_of(dialect, table, column, &template.parts, &chosen, columns)?
             }
+            Replacement::Encrypted(_) => {
+                bail!("{}: encrypted values aren't written yet", column.origin)
+            }
         };
         sanitized.push(Sanitized {
             column: column.column.name.clone(),
@@ -164,7 +167,7 @@ fn check_named_columns(table: &str, own: &[Rule], columns: &[Column]) -> Result<
         {
             bail!(
                 "{}: {table} has no column {}",
-                origin(rule, Some(table)),
+                rule.origin(Some(table)),
                 rule.pattern
             );
         }
@@ -191,7 +194,8 @@ fn choose<'a>(
             Replacement::Null
             | Replacement::Value(_)
             | Replacement::Fake(_)
-            | Replacement::Template(_) => {}
+            | Replacement::Template(_)
+            | Replacement::Encrypted(_) => {}
         }
         if references
             .iter()
@@ -352,7 +356,7 @@ fn pick<'rules>(
     let glob = |rule: &&Rule| !rule.pattern.is_exact() && rule.pattern.matches(column);
 
     if let Some(rule) = own.iter().find(exact) {
-        return Ok(Some((rule, origin(rule, Some(table)))));
+        return Ok(Some((rule, rule.origin(Some(table)))));
     }
     let mut globs = own.iter().filter(glob);
     if let Some(first) = globs.next() {
@@ -366,22 +370,13 @@ fn pick<'rules>(
                 other.file
             );
         }
-        return Ok(Some((first, origin(first, Some(table)))));
+        return Ok(Some((first, first.origin(Some(table)))));
     }
     let rule = global
         .iter()
         .find(exact)
         .or_else(|| global.iter().find(glob));
-    Ok(rule.map(|rule| (rule, origin(rule, None))))
-}
-
-/// Says where a rule is defined: `shop.yml sanitize.tables.users.email`.
-#[must_use]
-fn origin(rule: &Rule, table: Option<&str>) -> String {
-    match table {
-        Some(table) => format!("{} sanitize.tables.{table}.{}", rule.file, rule.pattern),
-        None => format!("{} sanitize.columns.{}", rule.file, rule.pattern),
-    }
+    Ok(rule.map(|rule| (rule, rule.origin(None))))
 }
 
 #[cfg(test)]

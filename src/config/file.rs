@@ -6,6 +6,7 @@ use std::fmt::{self, Formatter};
 use serde::{Deserialize, Deserializer, de};
 
 use super::columns::{ColumnRef, Columns};
+use super::encryption::EncryptionFile;
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -28,6 +29,8 @@ pub(super) struct SanitizeFile {
     pub(super) columns: RuleList,
     #[serde(default)]
     pub(super) tables: BTreeMap<String, RuleList>,
+    #[serde(default)]
+    pub(super) encryption: BTreeMap<String, EncryptionFile>,
 }
 
 /// The entries of a `column: replacement` map, in the order the file lists them, since the first

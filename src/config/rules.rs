@@ -7,8 +7,9 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
-use serde_yaml_ng::Value;
+use serde_yaml_ng::{Mapping, Value};
 
+use super::encryption::Encryption;
 use crate::sanitize::fake::Fake;
 
 /// The `sanitize:` sections of every file, merged.
@@ -19,6 +20,9 @@ pub struct Sanitize {
     /// `sanitize.tables`: rules for one table each, which win over `columns`. Several files may
     /// have rules for the same table, as long as they don't set the same column.
     pub tables: BTreeMap<String, Vec<Rule>>,
+    /// `sanitize.encryption`: how `encrypted` rules encrypt, by name. Only one file may have
+    /// them.
+    pub encryption: BTreeMap<String, Encryption>,
 }
 
 impl Sanitize {
@@ -37,8 +41,82 @@ impl Sanitize {
             .any(|rule| matches!(rule.replacement, Replacement::Fake(_)))
     }
 
-    /// Adds `other`'s rules. Fails if both have `columns`, or set the same column of a table.
+    /// Returns the encryption an `encrypted` rule uses, with its name: the one `using` names,
+    /// or the only one defined. The error says what is wrong, without where.
+    pub fn encryption_for(&self, encrypted: &Encrypted) -> Result<(&str, &Encryption), String> {
+        let defined = || {
+            let names: Vec<String> = self
+                .encryption
+                .keys()
+                .map(|name| format!("`{name}`"))
+                .collect();
+            names.join(", ")
+        };
+        let found = match &encrypted.using {
+            Some(name) => self.encryption.get_key_value(name).ok_or_else(|| {
+                if self.encryption.is_empty() {
+                    format!("`using: {name}` names an encryption, but sanitize.encryption has none")
+                } else {
+                    format!(
+                        "`using: {name}` names no encryption: sanitize.encryption has {}",
+                        defined()
+                    )
+                }
+            })?,
+            None => {
+                let mut all = self.encryption.iter();
+                match (all.next(), all.next()) {
+                    (Some(only), None) => only,
+                    (None, _) => {
+                        return Err("an `encrypted` value needs an encryption: add one under \
+                             sanitize.encryption"
+                            .to_string());
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "say which encryption with `using:`: sanitize.encryption has {}",
+                            defined()
+                        ));
+                    }
+                }
+            }
+        };
+        Ok((found.0.as_str(), found.1))
+    }
+
+    /// Fails when an `encrypted` rule's encryption can't be told, once every file is merged.
+    pub(super) fn check_encryptions(&self) -> Result<()> {
+        let global = self.columns.iter().map(|rule| (None, rule));
+        let own = self
+            .tables
+            .iter()
+            .flat_map(|(table, rules)| rules.iter().map(move |rule| (Some(table.as_str()), rule)));
+        for (table, rule) in global.chain(own) {
+            if let Replacement::Encrypted(encrypted) = &rule.replacement
+                && let Err(error) = self.encryption_for(encrypted)
+            {
+                bail!("{}: {error}", rule.origin(table));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds `other`'s rules. Fails if both have `columns` or `encryption`, or set the same
+    /// column of a table.
     pub(super) fn merge(&mut self, other: Self) -> Result<()> {
+        if let (Some(mine), Some(theirs)) = (
+            self.encryption.values().next(),
+            other.encryption.values().next(),
+        ) {
+            bail!(
+                "sanitize.encryption is in both {} and {}; keep the encryptions in one file",
+                mine.file,
+                theirs.file
+            );
+        }
+        if !other.encryption.is_empty() {
+            self.encryption = other.encryption;
+        }
         if let (Some(mine), Some(theirs)) = (self.columns.first(), other.columns.first()) {
             bail!(
                 "sanitize.columns is in both {} and {}; keep the rules for every table in one file",
@@ -79,6 +157,18 @@ pub struct Rule {
     pub replacement: Replacement,
     /// The file that has the rule, for messages.
     pub file: String,
+}
+
+impl Rule {
+    /// Says where the rule is defined: `shop.yml sanitize.tables.users.email` in `table`'s own
+    /// rules, `shop.yml sanitize.columns.email` among the ones for every table.
+    #[must_use]
+    pub fn origin(&self, table: Option<&str>) -> String {
+        match table {
+            Some(table) => format!("{} sanitize.tables.{table}.{}", self.file, self.pattern),
+            None => format!("{} sanitize.columns.{}", self.file, self.pattern),
+        }
+    }
 }
 
 /// A column name, or a glob such as `*email*`, matched against whole column names ignoring
@@ -149,17 +239,31 @@ pub enum Replacement {
     Fake(Fake),
     /// `{ template: … }`: text with the row's other values in it, such as `user_{id}`.
     Template(Template),
+    /// `{ encrypted: … }`: this text, encrypted so the app that loads the sample can read it.
+    Encrypted(Encrypted),
+}
+
+/// A value to encrypt, and the encryption that does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encrypted {
+    /// The plain text.
+    pub plain: String,
+    /// `using`: the name of an entry of `sanitize.encryption`. Without it, the only entry.
+    pub using: Option<String>,
 }
 
 impl TryFrom<Value> for Replacement {
     type Error = String;
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
-        const EXPECTED: &str = "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }` or \
-                                `{ template: … }`";
+        const EXPECTED: &str = "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }`, \
+                                `{ template: … }` or `{ encrypted: … }`";
         let mapping = match value {
             Value::Null => return Ok(Self::Null),
             Value::String(word) if word == "keep" => return Ok(Self::Keep),
+            Value::Mapping(mapping) if mapping.contains_key("encrypted") => {
+                return Encrypted::try_from(mapping).map(Self::Encrypted);
+            }
             Value::Mapping(mapping) if mapping.len() == 1 => mapping,
             Value::Bool(_)
             | Value::Number(_)
@@ -181,6 +285,30 @@ impl TryFrom<Value> for Replacement {
     }
 }
 
+impl TryFrom<Mapping> for Encrypted {
+    type Error = String;
+
+    fn try_from(mapping: Mapping) -> Result<Self, Self::Error> {
+        const EXPECTED: &str = "an encrypted value is `{ encrypted: \"text\" }`, with \
+                                `using: <encryption>` when sanitize.encryption has several";
+        let mut plain = None;
+        let mut using = None;
+        for (key, value) in mapping {
+            match (key.as_str(), value) {
+                (Some("encrypted"), Value::String(text)) => plain = Some(text),
+                (Some("encrypted"), Value::Number(number)) => plain = Some(number.to_string()),
+                (Some("using"), Value::String(name)) => using = Some(name),
+                _ => return Err(EXPECTED.to_string()),
+            }
+        }
+        let plain = plain.ok_or_else(|| EXPECTED.to_string())?;
+        if plain.is_empty() {
+            return Err("an encrypted value can't be empty: use `{ value: \"\" }`".to_string());
+        }
+        Ok(Self { plain, using })
+    }
+}
+
 impl Display for Replacement {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -189,6 +317,7 @@ impl Display for Replacement {
             Self::Value(_) => f.write_str("value"),
             Self::Fake(fake) => write!(f, "fake {fake}"),
             Self::Template(template) => write!(f, "template {template}"),
+            Self::Encrypted(_) => f.write_str("encrypted"),
         }
     }
 }

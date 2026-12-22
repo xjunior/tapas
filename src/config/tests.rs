@@ -583,7 +583,8 @@ fn rejects_bad_sanitize_rules() {
     for (rules, message) in [
         (
             "email: keepit",
-            "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }` or `{ template: … }`",
+            "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }`, `{ template: … }` or \
+             `{ encrypted: … }`",
         ),
         (
             "email: { fake: e-mail }",
@@ -679,6 +680,42 @@ fn rejects_sanitize_rules_that_clash_across_files() -> Result<()> {
     assert_eq!(
         error.to_string(),
         format!("{third}: sanitize.tables.users sets `email`, which {first} sets too")
+    );
+    Ok(())
+}
+
+#[test]
+fn one_file_holds_the_encryptions_that_every_file_uses() -> Result<()> {
+    const ENCRYPTION: &str = "sanitize:\n  encryption:\n    ssn:\n      cipher: aes-256-cbc\n      \
+                              key: { env: KEY }\n      iv: { env: IV }\n      encoding: hex\n      \
+                              write:\n        \"{column}\": \"{ciphertext}\"\n";
+    let dir = TempDir::new("sanitize-encryption")?;
+    let shared = dir.write("shared.yml", ENCRYPTION)?;
+    let users = dir.write(
+        "users.yml",
+        "samplers:\n  - table: users\n    limit: all\nsanitize:\n  tables:\n    users:\n      \
+         ssn: { encrypted: x }\n",
+    )?;
+    let config = Config::load(&[users.clone(), shared.clone()])?;
+    assert_eq!(config.sanitize.encryption["ssn"].file, shared);
+
+    let other = dir.write("other.yml", ENCRYPTION)?;
+    let error = Config::load(&[users.clone(), shared.clone(), other.clone()])
+        .expect_err("two files define encryptions");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "sanitize.encryption is in both {shared} and {other}; keep the encryptions in one file"
+        )
+    );
+
+    let error = Config::load(&[users.clone()]).expect_err("no file defines the encryption");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{users} sanitize.tables.users.ssn: an `encrypted` value needs an encryption: add \
+             one under sanitize.encryption"
+        )
     );
     Ok(())
 }
