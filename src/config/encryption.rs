@@ -477,7 +477,7 @@ write:
 
     #[test]
     fn rejects_a_recipe_that_cannot_work() {
-        let cases: [(&str, &str, &str); 17] = [
+        let cases: [(&str, &str, &str); 19] = [
             (
                 "key: { env: TAPAS_KEY }\n",
                 "",
@@ -506,6 +506,16 @@ write:
                 "key: { encoding: hex, pbkdf2: { password: { env: P }, salt: { env: S }, \
                  iterations: 1, digest: sha1 } }",
                 "`encoding` goes with `env`: a derived key has none",
+            ),
+            (
+                "iv: random",
+                "iv: { env: IV, encoding: base32 }",
+                "`iv`: unknown variant `base32`, expected one of `raw`, `hex`, `base64`",
+            ),
+            (
+                "iv: random",
+                "iv: { env: IV, encodng: hex }",
+                "`iv`: unknown field `encodng`, expected `env` or `encoding`",
             ),
             (
                 "iv: random",
@@ -601,6 +611,11 @@ write:
                 "iv: random",
                 "iv: random\nsalt: random",
                 "unknown field `salt`",
+            ),
+            (
+                "key: { env: TAPAS_KEY }",
+                "key: { env: TAPAS_KEY, encoding: base32 }",
+                "unknown variant `base32`, expected one of `raw`, `hex`, `base64`",
             ),
         ] {
             let error = with_recipe(&PER_VALUE_IV.replace(from, to))

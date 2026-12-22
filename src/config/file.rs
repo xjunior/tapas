@@ -115,8 +115,9 @@ impl TryFrom<Value> for IvSource {
             Value::String(word) if word == "random" => Ok(Self::Random),
             Value::String(word) if word == "hmac-sha256" => Ok(Self::HmacSha256),
             mapping @ Value::Mapping(_) => {
+                // serde's own words say which field or encoding it doesn't know.
                 let file: VariableFile =
-                    serde_yaml_ng::from_value(mapping).map_err(|_| EXPECTED.to_string())?;
+                    serde_yaml_ng::from_value(mapping).map_err(|error| format!("`iv`: {error}"))?;
                 Ok(Self::Env(Variable {
                     name: variable(file.env)?,
                     encoding: file.encoding,

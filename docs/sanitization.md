@@ -134,16 +134,17 @@ loads the sample, such as development or QA, so production keys never leave prod
 | Key | Values |
 | --- | --- |
 | `cipher` | `aes-256-gcm`, or `aes-256-cbc` with PKCS#7 padding. |
-| `key` | `{ env: NAME }`: the variable's 32 bytes, as they are. Or `{ pbkdf2: { password: { env: NAME }, salt: { env: NAME }, iterations: 65536, digest: sha256 } }`, with `sha1` or `sha256`. |
-| `iv` | `random`, `hmac-sha256`, or `{ env: NAME }`: the variable's bytes, 12 for GCM and 16 for CBC. |
+| `key` | `{ env: NAME, encoding: raw \| hex \| base64 }`: the variable's 32 bytes. `encoding` is optional, and `raw` when left out. Or `{ pbkdf2: { password: { env: NAME }, salt: { env: NAME }, iterations: 65536, digest: sha256 } }`, with `sha1` or `sha256`. |
+| `iv` | `random`, `hmac-sha256`, or `{ env: NAME, encoding: raw \| hex \| base64 }`: the variable's bytes, 12 for GCM and 16 for CBC. |
 | `key_and_iv` | In place of `key` and `iv`: `{ evp_bytes_to_key: { password: { env: NAME }, digest: md5, iterations: 2048 } }` derives both from one password, as OpenSSL's `EVP_BytesToKey` does without a salt. |
 | `encoding` | How bytes become text: `base64`, `base64_wrapped` (a newline after every 60 characters and at the end, as Ruby's `pack("m")` writes) or `hex`. |
 | `write` | What lands in which column. |
 
 - Keys, passwords and salts come only from environment variables, never from the YAML.
-- A `key` or `iv` variable holds the bytes as they are, unless it says how they are written:
+- A `key` or `iv` variable holds the bytes as they are (`raw`), unless it says how they are written:
   `{ env: TAPAS_KEY, encoding: hex }` or `encoding: base64`. Use one for a key of random bytes, since an environment
-  variable can't hold a zero byte. A password or salt is always read as it is.
+  variable can't hold a zero byte. Hex takes either case. Base64 is the standard alphabet with its `=` padding, not
+  the URL-safe one. A password or salt is always read as it is.
 - `iv: random` gives each value its own IV. It is an HMAC-SHA256 of [`--sanitize-seed`](cli.md#--sanitize-seed) and
   the plain value under the key, so a re-run with the same seed writes the same bytes, and the IV, which anyone
   with the sample can read, says nothing about the seed. `tapas sanitize --yes` uses `--secret` as the seed.

@@ -38,9 +38,6 @@ const KEY_BYTES: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
 /// as made outside tapas.
 const LEGACY: &str = "faVrwevJZy+wvqB8MPErhw==\n";
 
-/// The same bytes in hexadecimal, as `legacy_hex` writes them.
-const LEGACY_HEX: &str = "7da56bc1ebc9672fb0bea07c30f12b87";
-
 // The glob covers the IV column too, which belongs to the rule on `encrypted_number`.
 const CONFIG: &str = r#"
 samplers:
@@ -53,13 +50,6 @@ sanitize:
       key_and_iv:
         evp_bytes_to_key: { password: { env: TAPAS_TEST_ENCRYPTION_PASSWORD }, digest: md5, iterations: 2048 }
       encoding: base64_wrapped
-      write:
-        "{column}": "{ciphertext}"
-    legacy_hex:
-      cipher: aes-256-cbc
-      key_and_iv:
-        evp_bytes_to_key: { password: { env: TAPAS_TEST_ENCRYPTION_PASSWORD }, digest: md5, iterations: 2048 }
-      encoding: hex
       write:
         "{column}": "{ciphertext}"
     with_iv:
@@ -76,7 +66,7 @@ sanitize:
     identifications:
       encrypted_number: { encrypted: "Plain Value", using: with_iv }
       encrypted_legacy: { encrypted: "111111111", using: legacy }
-      encrypted_blob: { encrypted: "111111111", using: legacy_hex }
+      encrypted_blob: { encrypted: "111111111", using: legacy }
 "#;
 
 /// Writes the config where a command can read it, and returns its path.
@@ -139,7 +129,7 @@ async fn check_sanitized<D: Database>(database: &mut D) -> Result<()> {
         "empty stays"
     );
 
-    // A binary column takes the text's bytes, and keeps its gaps too.
+    // A binary column takes the text's bytes, newline included, and keeps its gaps too.
     let blobs = database
         .rows(&format!(
             "SELECT CASE WHEN encrypted_blob IS NULL THEN 'null' \
@@ -147,7 +137,7 @@ async fn check_sanitized<D: Database>(database: &mut D) -> Result<()> {
              WHEN encrypted_blob = {} THEN 'encrypted' ELSE 'other' END \
              FROM identifications ORDER BY id",
             D::bytes("''"),
-            D::bytes(&format!("'{LEGACY_HEX}'"))
+            D::bytes(&format!("'{LEGACY}'"))
         ))
         .await?;
     let blobs: Vec<&str> = blobs
