@@ -154,7 +154,7 @@ impl<'a> Keyed<'a> {
                 };
                 (key, iv)
             }
-            KeyAndIv::Together(derived) => {
+            KeyAndIv::Derived(derived) => {
                 let (key, iv) =
                     evp_bytes_to_key(derived, value(&derived.password), cipher.iv_len());
                 (key, Iv::Fixed(iv))

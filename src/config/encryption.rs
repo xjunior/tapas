@@ -35,7 +35,7 @@ impl Encryption {
                 key: key.try_into()?,
                 iv: iv.try_into()?,
             },
-            (None, None, Some(both)) => KeyAndIv::Together(both.evp_bytes_to_key),
+            (None, None, Some(both)) => KeyAndIv::Derived(both.evp_bytes_to_key),
             (Some(_), None, None) => return Err("`key` needs an `iv` next to it".to_string()),
             (None, Some(_), None) => return Err("`iv` needs a `key` next to it".to_string()),
             (None, None, None) => {
@@ -113,7 +113,7 @@ impl Encryption {
                 }
                 names
             }
-            KeyAndIv::Together(derived) => vec![derived.password.as_str()],
+            KeyAndIv::Derived(derived) => vec![derived.password.as_str()],
         }
     }
 }
@@ -164,7 +164,7 @@ pub enum KeyAndIv {
         iv: IvSource,
     },
     /// `key_and_iv`: both derived from one password.
-    Together(EvpBytesToKey),
+    Derived(EvpBytesToKey),
 }
 
 /// Where a key comes from.
@@ -377,7 +377,7 @@ write:
         assert_eq!(ssn.encoding, TextEncoding::Hex);
         assert_eq!(
             ssn.secret,
-            KeyAndIv::Together(EvpBytesToKey {
+            KeyAndIv::Derived(EvpBytesToKey {
                 password: "PASSWORD".to_string(),
                 digest: EvpDigest::Md5,
                 iterations: iterations(2048),
