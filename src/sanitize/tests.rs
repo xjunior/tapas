@@ -1033,7 +1033,14 @@ fn an_unset_key_stops_the_run_or_leaves_a_placeholder() -> Result<()> {
     );
 
     let placeholder = Secrets::new(BTreeMap::new(), Missing::Placeholder);
-    let sanitizer = encrypting_sanitizer(rules, id_columns(), &placeholder)?;
+    // The placeholder is longer than the IV column, which only the real value has to fit.
+    let narrow = vec![
+        number("id"),
+        text("encrypted_ssn", 255),
+        text("encrypted_number", 255),
+        text("encrypted_number_iv", 16),
+    ];
+    let sanitizer = encrypting_sanitizer(rules, narrow, &placeholder)?;
     assert_eq!(sanitizer.unset_variables(), ["KEY"]);
     let rows = sanitize(&sanitizer, "ids", &ID_NAMES, &[&["1", "'a'", "'b'", "'c'"]])?;
     assert_eq!(

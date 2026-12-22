@@ -317,7 +317,9 @@ fn encrypted_columns(
             Holds::Other => {}
         }
         let length = text.chars().count();
+        // A placeholder stands for a value whose length only its key can tell.
         if let Some(max) = column.max_chars
+            && keyed.unset().is_none()
             && length > max
         {
             bail!(

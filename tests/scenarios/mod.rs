@@ -21,6 +21,7 @@ pub mod sanitize_bit_refusals;
 pub mod sanitize_bit_values;
 pub mod sanitize_blanks;
 pub mod sanitize_command;
+pub mod sanitize_encrypted;
 pub mod sanitize_fakes;
 #[cfg(unix)]
 pub mod sanitize_interrupt;

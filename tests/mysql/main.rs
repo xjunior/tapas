@@ -30,6 +30,7 @@ mod sanitize_bit_refusals;
 mod sanitize_bit_values;
 mod sanitize_blanks;
 mod sanitize_command;
+mod sanitize_encrypted;
 mod sanitize_fakes;
 #[cfg(unix)]
 mod sanitize_interrupt;
