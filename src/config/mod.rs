@@ -10,12 +10,13 @@ mod rules;
 mod sampler;
 #[cfg(test)]
 mod tests;
+mod written;
 
 pub use columns::{ColumnRef, Columns};
 pub use encryption::{
-    Cipher, Encoding, Encryption, EvpBytesToKey, IvSource, KeySource, Part, Pbkdf2, Pbkdf2Digest,
-    Secret, Written,
+    Cipher, Encoding, Encryption, EvpBytesToKey, IvSource, KeySource, Pbkdf2, Pbkdf2Digest, Secret,
 };
 pub use load::Config;
 pub use rules::{Encrypted, Replacement, Rule, Sanitize, TemplatePart};
 pub use sampler::Sampler;
+pub use written::{Part, Written};
