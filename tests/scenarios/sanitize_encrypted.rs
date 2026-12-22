@@ -11,14 +11,24 @@ use ring::aead;
 
 use super::{Database, finish, tapas_command};
 
-const SCHEMA: &str = "CREATE TABLE identifications (id INT PRIMARY KEY, \
-                      encrypted_number VARCHAR(255), encrypted_number_iv VARCHAR(40), \
-                      encrypted_legacy VARCHAR(255));";
+/// `encrypted_blob` holds bytes, where the other columns hold text.
+fn schema<D: Database>() -> String {
+    format!(
+        "CREATE TABLE identifications (id INT PRIMARY KEY, encrypted_number VARCHAR(255), \
+         encrypted_number_iv VARCHAR(40), encrypted_legacy VARCHAR(255), encrypted_blob {});",
+        D::BINARY
+    )
+}
 
 // Row 1 is full, row 2 holds no values and row 3 empty ones.
-const SEED: &str = "INSERT INTO identifications VALUES \
-                    (1, 'original', 'original', 'original'), (2, NULL, NULL, NULL), \
-                    (3, '', '', '');";
+fn seed<D: Database>() -> String {
+    format!(
+        "INSERT INTO identifications VALUES (1, 'original', 'original', 'original', {}), \
+         (2, NULL, NULL, NULL, NULL), (3, '', '', '', {});",
+        D::bytes("'original'"),
+        D::bytes("''")
+    )
+}
 
 const PASSWORD: &str = "TAPAS_TEST_ENCRYPTION_PASSWORD";
 const KEY: &str = "TAPAS_TEST_ENCRYPTION_KEY";
@@ -27,6 +37,9 @@ const KEY_BYTES: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
 /// What the `legacy` encryption makes of `111111111` under the password `test-key-not-a-secret`,
 /// as made outside tapas.
 const LEGACY: &str = "faVrwevJZy+wvqB8MPErhw==\n";
+
+/// The same bytes in hexadecimal, as `legacy_hex` writes them.
+const LEGACY_HEX: &str = "7da56bc1ebc9672fb0bea07c30f12b87";
 
 // The glob covers the IV column too, which belongs to the rule on `encrypted_number`.
 const CONFIG: &str = r#"
@@ -40,6 +53,13 @@ sanitize:
       key_and_iv:
         evp_bytes_to_key: { password: { env: TAPAS_TEST_ENCRYPTION_PASSWORD }, digest: md5, iterations: 2048 }
       encoding: base64_wrapped
+      write:
+        "{column}": "{ciphertext}"
+    legacy_hex:
+      cipher: aes-256-cbc
+      key_and_iv:
+        evp_bytes_to_key: { password: { env: TAPAS_TEST_ENCRYPTION_PASSWORD }, digest: md5, iterations: 2048 }
+      encoding: hex
       write:
         "{column}": "{ciphertext}"
     with_iv:
@@ -56,6 +76,7 @@ sanitize:
     identifications:
       encrypted_number: { encrypted: "Plain Value", using: with_iv }
       encrypted_legacy: { encrypted: "111111111", using: legacy }
+      encrypted_blob: { encrypted: "111111111", using: legacy_hex }
 "#;
 
 /// Writes the config where a command can read it, and returns its path.
@@ -117,15 +138,32 @@ async fn check_sanitized<D: Database>(database: &mut D) -> Result<()> {
         [empty.clone(), empty.clone(), empty],
         "empty stays"
     );
+
+    // A binary column takes the text's bytes, and keeps its gaps too.
+    let blobs = database
+        .rows(&format!(
+            "SELECT CASE WHEN encrypted_blob IS NULL THEN 'null' \
+             WHEN encrypted_blob = {} THEN 'empty' \
+             WHEN encrypted_blob = {} THEN 'encrypted' ELSE 'other' END \
+             FROM identifications ORDER BY id",
+            D::bytes("''"),
+            D::bytes(&format!("'{LEGACY_HEX}'"))
+        ))
+        .await?;
+    let blobs: Vec<&str> = blobs
+        .iter()
+        .map(|row| row[0].as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(blobs, ["encrypted", "null", "empty"]);
     Ok(())
 }
 
 pub async fn a_run_writes_values_the_keys_decrypt<D: Database>() -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
     let name = "encrypted_run";
-    let mut source = D::create(&base, &format!("tapas_{name}_source"), SCHEMA).await?;
-    source.execute(SEED).await?;
-    let mut target = D::create(&base, &format!("tapas_{name}_target"), SCHEMA).await?;
+    let mut source = D::create(&base, &format!("tapas_{name}_source"), &schema::<D>()).await?;
+    source.execute(&seed::<D>()).await?;
+    let mut target = D::create(&base, &format!("tapas_{name}_target"), &schema::<D>()).await?;
     let config = config(name)?;
     let source_url = format!("{base}/tapas_{name}_source");
     let target_url = format!("{base}/tapas_{name}_target");
@@ -163,8 +201,8 @@ pub async fn a_run_writes_values_the_keys_decrypt<D: Database>() -> Result<()> {
 pub async fn sanitize_in_place_writes_values_the_keys_decrypt<D: Database>() -> Result<()> {
     let Some(base) = D::url() else { return Ok(()) };
     let name = "tapas_encrypted_place";
-    let mut database = D::create(&base, name, SCHEMA).await?;
-    database.execute(SEED).await?;
+    let mut database = D::create(&base, name, &schema::<D>()).await?;
+    database.execute(&seed::<D>()).await?;
     let config = config(name)?;
     let url = format!("{base}/{name}");
 
