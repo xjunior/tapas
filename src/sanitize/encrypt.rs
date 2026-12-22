@@ -12,7 +12,6 @@ use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
 use md5::{Digest, Md5};
 use ring::{aead, hmac, pbkdf2};
-use xxhash_rust::xxh3;
 
 use super::Seed;
 use crate::config::{
@@ -83,7 +82,7 @@ pub(super) struct Sealer<'a> {
 enum Iv {
     /// The same bytes for every value.
     Fixed(Vec<u8>),
-    /// From the run's seed and the plain value.
+    /// From the run's seed and the plain value, under the key.
     Seeded,
     /// From the key and the plain value.
     Hmac,
@@ -192,12 +191,18 @@ impl Sealer<'_> {
         let cipher = self.encryption.cipher;
         let iv = match &self.iv {
             Iv::Fixed(iv) => iv.clone(),
-            // The encryption's name is mixed in, so two encryptions that share a key by mistake
-            // still never share an IV.
+            // An HMAC under the encryption's key, so the IV, which anyone with the sample reads,
+            // says nothing about the seed that fakes start from too. The label keeps it apart
+            // from an `hmac-sha256` IV, and the name from another encryption's with the same key.
             Iv::Seeded => {
-                let seed = seed.0 ^ xxh3::xxh3_64(self.name.as_bytes());
-                let hash = xxh3::xxh3_128_with_seed(plain.as_bytes(), seed);
-                hash.to_le_bytes()[..cipher.iv_len()].to_vec()
+                let key = hmac::Key::new(hmac::HMAC_SHA256, &self.key);
+                let mut context = hmac::Context::with_key(&key);
+                context.update(b"tapas random iv\0");
+                context.update(&seed.0.to_le_bytes());
+                context.update(self.name.as_bytes());
+                context.update(b"\0");
+                context.update(plain.as_bytes());
+                context.sign().as_ref()[..cipher.iv_len()].to_vec()
             }
             Iv::Hmac => {
                 let key = hmac::Key::new(hmac::HMAC_SHA256, &self.key);
@@ -587,7 +592,7 @@ write:
     }
 
     #[test]
-    fn a_random_iv_comes_from_the_seed_and_the_value() -> Result<()> {
+    fn a_random_iv_comes_from_the_key_the_seed_and_the_value() -> Result<()> {
         let encryption = encryption(IV_COLUMN)?;
         let values = secrets(&[("KEY", &[b'k'; 32])], Missing::Refuse);
         let keyed = Keyed::try_new("pii", &encryption, &values).map_err(anyhow::Error::msg)?;
@@ -598,6 +603,18 @@ write:
         assert_ne!(first[1], keyed.written("a", other_seed)[1], "another seed");
         let other_name = Keyed::try_new("ssn", &encryption, &values).map_err(anyhow::Error::msg)?;
         assert_ne!(first[1], other_name.written("a", seed())[1], "another name");
+        let other_key = secrets(&[("KEY", &[b'j'; 32])], Missing::Refuse);
+        let other_key =
+            Keyed::try_new("pii", &encryption, &other_key).map_err(anyhow::Error::msg)?;
+        assert_ne!(first[1], other_key.written("a", seed())[1], "another key");
+        let deterministic = self::encryption(&IV_COLUMN.replace("iv: random", "iv: hmac-sha256"))?;
+        let deterministic =
+            Keyed::try_new("pii", &deterministic, &values).map_err(anyhow::Error::msg)?;
+        assert_ne!(
+            first[1],
+            deterministic.written("a", seed())[1],
+            "not the IV `hmac-sha256` makes"
+        );
         assert_eq!(STANDARD.decode(first[1].trim_end())?.len(), 12);
         Ok(())
     }

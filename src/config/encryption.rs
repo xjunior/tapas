@@ -205,7 +205,9 @@ pub enum Pbkdf2Digest {
 /// Where an IV comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IvSource {
-    /// `random`: differs from value to value. The same seed and value make the same one.
+    /// `random`: differs from value to value. It is an HMAC of the seed and the value under the
+    /// key, so the same seed, key and value make the same one, and it gives the seed away to
+    /// nobody.
     Random,
     /// `hmac-sha256`: the HMAC of the plain value under the key, cut to the cipher's IV length,
     /// so the same value always encrypts to the same bytes.

@@ -142,9 +142,9 @@ loads the sample, such as development or QA, so production keys never leave prod
 
 - Keys, passwords and salts come only from environment variables, never from the YAML. tapas reads them as bytes,
   with no decoding, so a key kept as hex or base64 must be decoded before it is exported.
-- `iv: random` gives each value its own IV. tapas derives it from [`--sanitize-seed`](cli.md#--sanitize-seed) and the
-  plain value, so a re-run with the same seed writes the same bytes. `tapas sanitize --yes` derives it from
-  `--secret`.
+- `iv: random` gives each value its own IV. It is an HMAC-SHA256 of [`--sanitize-seed`](cli.md#--sanitize-seed) and
+  the plain value under the key, so a re-run with the same seed writes the same bytes, and the IV, which anyone
+  with the sample can read, says nothing about the seed. `tapas sanitize --yes` uses `--secret` as the seed.
 - `iv: hmac-sha256` is the HMAC-SHA256 of the plain value under the key, cut to the cipher's IV length. The same
   value always encrypts to the same bytes, which is what lets an app look a value up.
 - A rule says which encryption it uses with `using`, as in `{ encrypted: "x", using: ssn }`. With one encryption
