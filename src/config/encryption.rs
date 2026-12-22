@@ -253,7 +253,7 @@ mod tests {
     use anyhow::Result;
 
     use super::*;
-    use crate::config::{Config, Encrypted, Replacement};
+    use crate::config::Config;
 
     const SAMPLERS: &str = "samplers:\n  - table: users\n    limit: all\n";
 
@@ -511,114 +511,6 @@ write:
             ),
         ] {
             let error = with_recipe(&PER_VALUE_IV.replace(from, to))
-                .parse::<Config>()
-                .expect_err(expected);
-            assert!(
-                error.to_string().contains(expected),
-                "{error} should say: {expected}"
-            );
-        }
-    }
-
-    /// A config whose `users.ssn` is `rule`, with the encryptions `names`.
-    fn with_rule(rule: &str, names: &[&str]) -> String {
-        let mut yaml = format!("{SAMPLERS}sanitize:\n");
-        if !names.is_empty() {
-            yaml.push_str("  encryption:\n");
-        }
-        for name in names {
-            let recipe = PER_VALUE_IV.trim_matches('\n').replace('\n', "\n      ");
-            yaml.push_str(&format!("    {name}:\n      {recipe}\n"));
-        }
-        yaml.push_str(&format!("  tables:\n    users:\n      ssn: {rule}\n"));
-        yaml
-    }
-
-    #[test]
-    fn an_encrypted_rule_uses_the_only_encryption_or_the_one_it_names() -> Result<()> {
-        let config: Config = with_rule("{ encrypted: \"Plain Value\" }", &["ssn"]).parse()?;
-        let rule = &config.sanitize.tables["users"][0];
-        let Replacement::Encrypted(encrypted) = &rule.replacement else {
-            panic!("an encrypted rule, not {:?}", rule.replacement);
-        };
-        assert_eq!(
-            encrypted,
-            &Encrypted {
-                plain: "Plain Value".to_string(),
-                using: None,
-            }
-        );
-        assert_eq!(rule.replacement.to_string(), "encrypted");
-        let (name, _) = config
-            .sanitize
-            .encryption_for(encrypted)
-            .map_err(anyhow::Error::msg)?;
-        assert_eq!(name, "ssn");
-
-        let config: Config = with_rule("{ encrypted: 42, using: pii }", &["ssn", "pii"]).parse()?;
-        let Replacement::Encrypted(encrypted) = &config.sanitize.tables["users"][0].replacement
-        else {
-            panic!("an encrypted rule");
-        };
-        assert_eq!(encrypted.plain, "42");
-        let (name, _) = config
-            .sanitize
-            .encryption_for(encrypted)
-            .map_err(anyhow::Error::msg)?;
-        assert_eq!(name, "pii");
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_an_encrypted_rule_whose_encryption_cannot_be_told() {
-        for (rule, names, expected) in [
-            (
-                "{ encrypted: x }",
-                &[][..],
-                "config sanitize.tables.users.ssn: an `encrypted` value needs an encryption: add \
-                 one under sanitize.encryption",
-            ),
-            (
-                "{ encrypted: x }",
-                &["ssn", "pii"][..],
-                "config sanitize.tables.users.ssn: say which encryption with `using:`: \
-                 sanitize.encryption has `pii`, `ssn`",
-            ),
-            (
-                "{ encrypted: x, using: pi }",
-                &["ssn", "pii"][..],
-                "config sanitize.tables.users.ssn: `using: pi` names no encryption: \
-                 sanitize.encryption has `pii`, `ssn`",
-            ),
-            (
-                "{ encrypted: x, using: pii }",
-                &[][..],
-                "config sanitize.tables.users.ssn: `using: pii` names an encryption, but \
-                 sanitize.encryption has none",
-            ),
-        ] {
-            let error = with_rule(rule, names)
-                .parse::<Config>()
-                .expect_err(expected);
-            assert_eq!(error.to_string(), expected);
-        }
-        for (rule, expected) in [
-            (
-                "{ encrypted: { fake: email } }",
-                "an encrypted value is `{ encrypted: \"text\" }`, with `using: <encryption>` when \
-                 sanitize.encryption has several",
-            ),
-            (
-                "{ encrypted: \"\" }",
-                "an encrypted value can't be empty: use `{ value: \"\" }`",
-            ),
-            (
-                "{ encryptd: x }",
-                "a replacement is `keep`, `null`, `{ value: … }`, `{ fake: … }`, \
-                 `{ template: … }` or `{ encrypted: … }`",
-            ),
-        ] {
-            let error = with_rule(rule, &["ssn"])
                 .parse::<Config>()
                 .expect_err(expected);
             assert!(

@@ -95,7 +95,7 @@ How tapas works inside, for people changing it. The user-facing story is in [How
 
 | Module | Role |
 | --- | --- |
-| `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. `load.rs` finds, reads and merges the files. `file.rs` holds the shapes of a file and how serde reads them, and is private to the folder. `sampler.rs`, `limit.rs`, `columns.rs`, `rules.rs` and `encryption.rs` hold the types the rest of tapas reads. |
+| `config` | Loads the YAML files, expands globs, and labels each sampler with where it came from. `load.rs` finds, reads and merges the files. `file.rs` holds the shapes of a file and how serde reads them, and is private to the folder. `sampler.rs`, `limit.rs`, `columns.rs`, `rules.rs`, `encryption.rs` and `written.rs` hold the types the rest of tapas reads. |
 | `since` | Parses `--since`, and says whether a span leaves out rows of a sampler with a `limit.since`. |
 | `plan` | Validates the samplers, turns `deps` into samplers, finds cycles, and orders the tables. `build.rs` holds the `Plan`, with the planner's `Notes` on each sampler, and builds it in named steps. `references.rs` works out which references to follow, `cycles.rs` finds the cycles, `describe.rs` shows the plan and `warnings.rs` gives the tips. |
 | `sql` | Builds the queries with their `--since` condition and `LIMIT`, the `INSERT`s, the `UPDATE`s of an in-place sanitize, the expression each sanitized column is assigned and the fakes inside it, and the file's first and last lines, and writes values as literals, sanitized ones included (`replacement.rs`). It asks `Dialect` how each database spells a statement, and names no database itself. |
