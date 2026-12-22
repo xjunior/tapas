@@ -2,6 +2,15 @@
 
 Every notable change to tapas lands here. Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0](https://github.com/xjunior/tapas/compare/v3.0.2...v3.1.0) (2026-12-22)
+
+
+### Features
+
+* create Postgres tables with their indexes, keys and triggers ([#124](https://github.com/xjunior/tapas/issues/124)) ([2013191](https://github.com/xjunior/tapas/commit/2013191d0d07c99c067f52a32d760d83773cc7d8))
+* **mysql:** bring triggers over with --create and --force-create ([#125](https://github.com/xjunior/tapas/issues/125)) ([0fe4b41](https://github.com/xjunior/tapas/commit/0fe4b41d38560218e0404cc76f2a06899e72923c))
+* sanitize encrypted columns with values the app can read ([#127](https://github.com/xjunior/tapas/issues/127)) ([fcdb6c2](https://github.com/xjunior/tapas/commit/fcdb6c28fd73e07fd1bfdd0b9620d8de081d8b9b))
+
 ## [3.0.2](https://github.com/xjunior/tapas/compare/v3.0.1...v3.0.2) (2026-12-10)
 
 
