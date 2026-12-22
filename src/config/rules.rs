@@ -42,8 +42,20 @@ impl Sanitize {
     }
 
     /// Returns the encryption an `encrypted` rule uses, with its name: the one `using` names,
-    /// or the only one defined. The error says what is wrong, without where.
-    pub fn encryption_for(&self, encrypted: &Encrypted) -> Result<(&str, &Encryption), String> {
+    /// or the only one defined.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the rule's encryption can't be told, which loading the config refuses.
+    #[must_use]
+    pub fn encryption_for(&self, encrypted: &Encrypted) -> (&str, &Encryption) {
+        self.find_encryption(encrypted)
+            .expect("loading the config checked which encryption each rule uses")
+    }
+
+    /// Finds the encryption an `encrypted` rule uses. The error says what is wrong, without
+    /// where.
+    fn find_encryption(&self, encrypted: &Encrypted) -> Result<(&str, &Encryption), String> {
         let defined = || {
             let names: Vec<String> = self
                 .encryption
@@ -93,7 +105,7 @@ impl Sanitize {
             .flat_map(|(table, rules)| rules.iter().map(move |rule| (Some(table.as_str()), rule)));
         for (table, rule) in global.chain(own) {
             if let Replacement::Encrypted(encrypted) = &rule.replacement
-                && let Err(error) = self.encryption_for(encrypted)
+                && let Err(error) = self.find_encryption(encrypted)
             {
                 bail!("{}: {error}", rule.origin(table));
             }

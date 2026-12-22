@@ -839,10 +839,7 @@ fn an_encrypted_rule_uses_the_only_encryption_or_the_one_it_names() -> Result<()
         }
     );
     assert_eq!(rule.replacement.to_string(), "encrypted");
-    let (name, _) = config
-        .sanitize
-        .encryption_for(encrypted)
-        .map_err(anyhow::Error::msg)?;
+    let (name, _) = config.sanitize.encryption_for(encrypted);
     assert_eq!(name, "ssn");
 
     let config: Config = with_rule("{ encrypted: \"42\", using: pii }", &["ssn", "pii"]).parse()?;
@@ -850,10 +847,7 @@ fn an_encrypted_rule_uses_the_only_encryption_or_the_one_it_names() -> Result<()
         panic!("an encrypted rule");
     };
     assert_eq!(encrypted.plain, "42");
-    let (name, _) = config
-        .sanitize
-        .encryption_for(encrypted)
-        .map_err(anyhow::Error::msg)?;
+    let (name, _) = config.sanitize.encryption_for(encrypted);
     assert_eq!(name, "pii");
     Ok(())
 }

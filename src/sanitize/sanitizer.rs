@@ -164,10 +164,7 @@ fn keyed<'a>(rules: &'a Sanitize, secrets: &Secrets) -> Result<BTreeMap<&'a str,
         let Replacement::Encrypted(encrypted) = &rule.replacement else {
             continue;
         };
-        // A rule whose encryption can't be told is refused where the rule is resolved.
-        let Ok((name, encryption)) = rules.encryption_for(encrypted) else {
-            continue;
-        };
+        let (name, encryption) = rules.encryption_for(encrypted);
         if keyed.contains_key(name) {
             continue;
         }

@@ -205,9 +205,7 @@ fn written_names(encrypting: &Encrypting<'_>, chosen: &Chosen<'_>) -> Vec<String
     let Replacement::Encrypted(encrypted) = &chosen.rule.replacement else {
         return Vec::new();
     };
-    let Ok((_, encryption)) = encrypting.sanitize.encryption_for(encrypted) else {
-        return Vec::new();
-    };
+    let (_, encryption) = encrypting.sanitize.encryption_for(encrypted);
     encryption
         .write
         .iter()
@@ -270,10 +268,7 @@ fn encrypted_columns(
         columns,
     } = resolving;
     let origin = &chosen.origin;
-    let (name, encryption) = match encrypting.sanitize.encryption_for(encrypted) {
-        Ok(found) => found,
-        Err(error) => bail!("{origin}: {error}"),
-    };
+    let (name, encryption) = encrypting.sanitize.encryption_for(encrypted);
     let keyed = encrypting
         .keyed
         .get(name)
