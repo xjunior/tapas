@@ -20,6 +20,8 @@ sanitize:                         # what to replace on the way out
       email: { fake: email }
 ```
 
+`sanitize` holds `columns`, `tables` and `encryption`, which [Sanitization](sanitization.md) describes.
+
 [tapas.example.yml](../tapas.example.yml) uses every key, with a comment on each.
 
 - [Files](#files) · [Sampler keys](#sampler-keys) · [Limits](#limits) · [Foreign keys](#foreign-keys) ·

@@ -64,9 +64,22 @@ sanitize:
   columns:
     "*_id": keep
     "*email*": { fake: email }
+  # How `encrypted` rules encrypt, by a name you pick. The key comes from the environment, never from this file.
+  encryption:
+    tax_id:
+      cipher: aes-256-gcm
+      key: { env: TAPAS_TAX_ID_KEY }
+      iv: random
+      encoding: base64_wrapped
+      # What lands in which column: `{column}` is the rule's column.
+      write:
+        "{column}": "{ciphertext+tag}"
+        "{column}_iv": "{iv}"
   # Rules for one table, which win over `columns`.
   tables:
     users:
+      # A value the app that loads the sample can decrypt. With several encryptions, add `using: tax_id`.
+      encrypted_tax_id: { encrypted: "000-00-0000" }
       first_name: { fake: first_name }
       last_name: { fake: last_name }
       phone: { fake: phone }
