@@ -16,8 +16,8 @@ use xxhash_rust::xxh3;
 
 use super::Seed;
 use crate::config::{
-    Cipher, Encoding, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeySource, Part, Pbkdf2,
-    Pbkdf2Digest, Secret, Written,
+    Cipher, Encryption, EvpBytesToKey, EvpDigest, IvSource, KeySource, Part, Pbkdf2, Pbkdf2Digest,
+    Secret, TextEncoding, Written,
 };
 
 /// The values of the environment variables that encryptions read, and what to do without one.
@@ -302,7 +302,7 @@ fn seal(cipher: Cipher, key: &[u8; Cipher::KEY_LEN], iv: Vec<u8>, plain: &[u8]) 
 }
 
 /// Appends what `written` holds for `sealed` to `out`.
-fn render(written: &Written, sealed: &Sealed, encoding: Encoding, out: &mut String) {
+fn render(written: &Written, sealed: &Sealed, encoding: TextEncoding, out: &mut String) {
     match written {
         Written::Text(parts) => {
             for part in parts {
@@ -342,10 +342,10 @@ fn render(written: &Written, sealed: &Sealed, encoding: Encoding, out: &mut Stri
 }
 
 /// Appends `bytes` to `out` as `encoding` writes them.
-fn encode(encoding: Encoding, bytes: &[u8], out: &mut String) {
+fn encode(encoding: TextEncoding, bytes: &[u8], out: &mut String) {
     match encoding {
-        Encoding::Base64 => STANDARD.encode_string(bytes, out),
-        Encoding::Base64Wrapped => {
+        TextEncoding::Base64 => STANDARD.encode_string(bytes, out),
+        TextEncoding::Base64Wrapped => {
             let encoded = STANDARD.encode(bytes);
             // Base64 is ASCII, so any byte offset is between characters.
             let mut rest = encoded.as_str();
@@ -356,7 +356,7 @@ fn encode(encoding: Encoding, bytes: &[u8], out: &mut String) {
                 rest = after;
             }
         }
-        Encoding::Hex => {
+        TextEncoding::Hex => {
             for byte in bytes {
                 // Writing to a `String` can't fail.
                 let _ = write!(out, "{byte:02x}");

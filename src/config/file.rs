@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, de};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::columns::{ColumnRef, Columns};
-use super::encryption::{Cipher, Encoding, EvpBytesToKey, IvSource, KeySource, Pbkdf2};
+use super::encryption::{Cipher, EvpBytesToKey, IvSource, KeySource, Pbkdf2, TextEncoding};
 use super::rules::{ColumnPattern, Replacement, Rule};
 use super::sampler::Sampler;
 
@@ -42,7 +42,7 @@ pub(super) struct EncryptionFile {
     pub(super) key: Option<KeyFile>,
     pub(super) iv: Option<Value>,
     pub(super) key_and_iv: Option<KeyAndIvFile>,
-    pub(super) encoding: Encoding,
+    pub(super) encoding: TextEncoding,
     pub(super) write: Mapping,
 }
 

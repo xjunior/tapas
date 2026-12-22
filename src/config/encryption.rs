@@ -19,7 +19,7 @@ pub struct Encryption {
     /// Where the key and the IV come from.
     pub secret: Secret,
     /// How bytes are written as text.
-    pub encoding: Encoding,
+    pub encoding: TextEncoding,
     /// What is written, column by column, in the order the file lists them.
     pub write: Vec<WrittenColumn>,
     /// The file that has the recipe, for messages.
@@ -239,7 +239,7 @@ pub enum EvpDigest {
 /// How an encryption writes bytes as text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Encoding {
+pub enum TextEncoding {
     /// Base64 on one line, with padding.
     Base64,
     /// Base64 with a newline after every 60 characters and at the end.
@@ -289,7 +289,7 @@ write:
                 iv: IvSource::Random,
             }
         );
-        assert_eq!(ssn.encoding, Encoding::Base64Wrapped);
+        assert_eq!(ssn.encoding, TextEncoding::Base64Wrapped);
         assert_eq!(ssn.file, "config");
         assert_eq!(ssn.variables(), ["TAPAS_KEY"]);
         let written: Vec<(String, &Written)> = ssn
@@ -374,7 +374,7 @@ write:
         let config: Config = with_recipe(together).parse()?;
         let ssn = &config.sanitize.encryption["ssn"];
         assert_eq!(ssn.cipher, Cipher::Aes256Cbc);
-        assert_eq!(ssn.encoding, Encoding::Hex);
+        assert_eq!(ssn.encoding, TextEncoding::Hex);
         assert_eq!(
             ssn.secret,
             Secret::Together(EvpBytesToKey {
